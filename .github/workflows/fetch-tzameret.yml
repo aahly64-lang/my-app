@@ -1,0 +1,56 @@
+name: Fetch Tzameret (temporary)
+
+on:
+  push:
+    branches: [claude/project-thread-f0ycbj]
+    paths: [.github/workflows/fetch-tzameret.yml]
+
+permissions:
+  contents: write
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download from data.gov.il
+        run: |
+          mkdir -p data/tzameret
+          cd data/tzameret
+          UA="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36"
+          for q in "%D7%A6%D7%9E%D7%A8%D7%AA" "tzameret" "food%20composition"; do
+            curl -sSL -A "$UA" "https://data.gov.il/api/3/action/package_search?q=$q&rows=10" -o "search-$RANDOM.json" || true
+          done
+          ls -la
+          python3 - <<'PY'
+          import json, glob, subprocess, os
+          seen = set()
+          out = []
+          for fn in glob.glob('search-*.json'):
+              try:
+                  d = json.load(open(fn))
+              except Exception as e:
+                  print('bad json', fn, e); print(open(fn, errors='ignore').read()[:500]); continue
+              for p in d.get('result', {}).get('results', []):
+                  for r in p.get('resources', []):
+                      if r['id'] in seen: continue
+                      seen.add(r['id'])
+                      out.append({'pkg': p.get('name'), 'pkgTitle': p.get('title'), 'id': r['id'], 'name': r.get('name'), 'format': r.get('format'), 'url': r.get('url'), 'size': r.get('size')})
+          json.dump(out, open('resources.json', 'w'), ensure_ascii=False, indent=1)
+          for r in out:
+              print(r)
+              t = (r['pkgTitle'] or '') + (r['name'] or '')
+              if ('צמרת' in t or 'tzameret' in t.lower() or 'מזון' in t) and (r['format'] or '').upper() in ('CSV', 'XLSX', 'XLS', 'JSON', 'ZIP'):
+                  fn = r['id'] + '.' + (r['format'] or 'bin').lower()
+                  subprocess.run(['curl', '-sSL', '-A', os.environ.get('UA', 'Mozilla/5.0'), '-m', '300', r['url'], '-o', fn])
+                  print('downloaded', fn, os.path.getsize(fn) if os.path.exists(fn) else -1)
+          PY
+          ls -la
+      - name: Commit
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          find data/tzameret -size +60M -delete
+          git add data/tzameret
+          git commit -m "data: Tzameret raw download [skip ci]" || echo nothing
+          git push
