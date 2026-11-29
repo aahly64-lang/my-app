@@ -1,43 +1,27 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Alert, Linking, ScrollView, StyleSheet, Switch, Text, TextInput, TouchableOpacity, Vibration, View } from 'react-native';
+import { Alert, Linking, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, Vibration, View } from 'react-native';
 import { useAppStyles } from './appStyles';
 import { useTheme } from './theme';
 import { PopupShell, confirm } from './ui';
 import { DAY_LETTERS, parseYMD } from './pickers';
 import {
   Exercise,
-  TrainingPrefs,
   WorkoutEntry,
   WorkoutGroup,
   WorkoutLink,
   WorkoutSet,
   loadExercises,
   loadGroups,
-  loadRestPresets,
-  loadTrainingPrefs,
   loadWorkoutLog,
+  loadRestPresets,
   localDateString,
   newId,
   saveExercises,
   saveRestPresets,
-  saveTrainingPrefs,
   saveWorkoutLog,
 } from './storage';
 
 const MONTHS = ['ינואר', 'פברואר', 'מרץ', 'אפריל', 'מאי', 'יוני', 'יולי', 'אוגוסט', 'ספטמבר', 'אוקטובר', 'נובמבר', 'דצמבר'];
-const OTHER = 'אחר';
-const DEFAULT_GROUPS = ['חזה', 'גב', 'כתפיים', 'יד קדמית', 'יד אחורית', 'רגליים', 'בטן', 'כושר כללי'];
-/** Ready-made exercises for a quick start (tap to add). */
-const SUGGESTIONS: [string, string[]][] = [
-  ['חזה', ['לחיצת חזה', 'לחיצת חזה בשיפוע', 'פרפר', 'שכיבות סמיכה']],
-  ['גב', ['מתח', 'חתירה', 'פולי עליון', 'דדליפט']],
-  ['כתפיים', ['לחיצת כתפיים', 'הרחקה לצדדים', 'פייס פול']],
-  ['יד קדמית', ['כפיפת מרפקים', 'פטישים']],
-  ['יד אחורית', ['פשיטת מרפקים בכבל', 'מקבילים']],
-  ['רגליים', ['סקוואט', 'לחיצת רגליים', 'לאנג׳ים', 'דדליפט רומני', 'תאומים']],
-  ['בטן', ['כפיפות בטן', 'פלאנק', 'הרמות רגליים']],
-];
-
 const restLabel = (s: number) => (s % 60 === 0 ? `${s / 60} דק׳` : s > 60 ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : `${s} שנ׳`);
 
 /** "12.5" / "12,5" → 12.5; empty or bad → undefined */
@@ -72,91 +56,163 @@ function dayTitle(ymd: string): string {
   return d ? `יום ${DAY_LETTERS[d.getDay()]}׳, ${shortDate(ymd)}` : ymd;
 }
 
-/** What a session is measured by: the heaviest weight, or total reps when there is no weight. */
-const usesWeight = (entries: WorkoutEntry[]) => entries.some((e) => e.sets.some((x) => x.weight));
-const entryValue = (e: WorkoutEntry, byWeight: boolean) =>
-  byWeight ? Math.max(0, ...e.sets.map((x) => x.weight ?? 0)) : e.sets.reduce((a, x) => a + x.reps, 0);
-
-/** "🏆 שיא חדש!" / "⬆️ +2.5 ק״ג" for the newest of these entries vs the one before. */
-function progressNote(entries: WorkoutEntry[]): { text: string; good: boolean } | null {
-  if (entries.length < 2) return null;
-  const byW = usesWeight(entries);
-  const unit = byW ? 'ק״ג' : 'חזרות';
-  const last = entryValue(entries[entries.length - 1], byW);
-  const prev = entryValue(entries[entries.length - 2], byW);
-  const best = Math.max(...entries.slice(0, -1).map((e) => entryValue(e, byW)));
-  if (last > best) return { text: '🏆 שיא חדש!', good: true };
-  const d = last - prev;
-  if (d > 0) return { text: `⬆️ +${fmtNum(d)} ${unit} מהפעם הקודמת`, good: true };
-  if (d < 0) return { text: `⬇️ ${fmtNum(Math.abs(d))} ${unit} פחות מהפעם הקודמת`, good: false };
-  return { text: '= כמו בפעם הקודמת', good: false };
-}
-
 type SetDraft = { reps: string; weight: string };
 type LogDraft = { exerciseId: string; date: string; sets: SetDraft[]; note: string; entryId?: string; fromLast: boolean };
-type ExDraft = { id?: string; name: string; videoId?: string; group?: string };
+type ExDraft = { id?: string; name: string; videoId?: string };
 
-// ---------------------------------------------------------------- small pieces
+// ---------------------------------------------------------------- rest timer
 
-/** The running rest countdown: a thin bar at the top. Only this redraws every tick. */
-function RestBar({ endAt, total, active, onAdd, onStop }: { endAt: number; total: number; active: boolean; onAdd: () => void; onStop: () => void }) {
+function RestTimer({ active, dataVersion }: { active: boolean; dataVersion: number }) {
   const styles = useAppStyles();
   const c = useTheme();
+  const [endAt, setEndAt] = useState<number | null>(null);
   const [now, setNow] = useState(Date.now());
+  const [ended, setEnded] = useState(false);
+  const [presets, setPresets] = useState<number[]>([]);
+  const [edit, setEdit] = useState<{ index: number | null; min: string; sec: string } | null>(null);
+
   useEffect(() => {
-    if (!active) return;
+    loadRestPresets().then(setPresets);
+  }, [dataVersion]);
+
+  const persistPresets = (next: number[]) => {
+    setPresets(next);
+    saveRestPresets(next);
+  };
+  const openEdit = (index: number | null) => {
+    const v = index === null ? 0 : presets[index];
+    setEdit({ index, min: v ? String(Math.floor(v / 60)) : '', sec: v ? String(v % 60) : '' });
+  };
+  const presetMenu = (i: number) =>
+    Alert.alert(restLabel(presets[i]), 'מה לעשות עם הזמן הזה?', [
+      { text: 'ביטול', style: 'cancel' },
+      { text: 'מחק', style: 'destructive', onPress: () => persistPresets(presets.filter((_, j) => j !== i)) },
+      { text: 'שנה', onPress: () => openEdit(i) },
+    ]);
+  const saveEdit = (andStart: boolean) => {
+    if (!edit) return;
+    const total = (parseInt(edit.min || '0', 10) || 0) * 60 + (parseInt(edit.sec || '0', 10) || 0);
+    if (total < 5 || total > 3600) {
+      Alert.alert('זמן לא תקין', 'בחר זמן בין 5 שניות לשעה.');
+      return;
+    }
+    let next = edit.index === null ? [...presets, total] : presets.map((x, j) => (j === edit.index ? total : x));
+    next = [...new Set(next)].sort((a, b) => a - b);
+    persistPresets(next);
+    setEdit(null);
+    if (andStart) start(total);
+  };
+
+  // Fires the vibration even while the tab is hidden (the app has to be open).
+  useEffect(() => {
+    if (!endAt) return;
+    const t = setTimeout(() => {
+      // Coming back to the app long after the end: don't buzz late.
+      if (Date.now() - endAt < 5000) Vibration.vibrate([0, 600, 250, 600, 250, 600]);
+      setEndAt(null);
+      setEnded(true);
+    }, Math.max(0, endAt - Date.now()));
+    return () => clearTimeout(t);
+  }, [endAt]);
+
+  // The countdown only redraws while it's on screen.
+  useEffect(() => {
+    if (!endAt || !active) return;
     setNow(Date.now());
     const i = setInterval(() => setNow(Date.now()), 250);
     return () => clearInterval(i);
   }, [endAt, active]);
-  const left = Math.max(0, Math.ceil((endAt - now) / 1000));
-  const frac = total > 0 ? Math.min(1, Math.max(0, (endAt - now) / (total * 1000))) : 0;
-  return (
-    <View style={{ backgroundColor: c.subtle, borderRadius: 14, padding: 10, marginBottom: 10 }}>
-      <View style={[styles.row, { marginBottom: 6 }]}>
-        <Text style={[styles.itemTitle, styles.flex1, { fontSize: 18 }]}>
-          ⏱ מנוחה {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}
-        </Text>
-        <TouchableOpacity style={[styles.chip, styles.chipSmall]} onPress={onAdd}>
-          <Text style={styles.chipText}>+15</Text>
-        </TouchableOpacity>
-        <TouchableOpacity style={[styles.chip, styles.chipSmall]} onPress={onStop}>
-          <Text style={styles.chipText}>עצור</Text>
-        </TouchableOpacity>
-      </View>
-      <View style={{ height: 6, borderRadius: 3, backgroundColor: c.border, overflow: 'hidden' }}>
-        <View style={{ height: 6, width: `${frac * 100}%`, backgroundColor: c.accent }} />
-      </View>
-    </View>
-  );
-}
 
-/** ➕ value ➖ – change a number without typing (the value can still be typed). */
-function Stepper({ value, onChange, step, decimal }: { value: string; onChange: (v: string) => void; step: number; decimal?: boolean }) {
-  const styles = useAppStyles();
-  const c = useTheme();
-  const bump = (d: number) => {
-    const v = Math.max(0, (num(value) ?? 0) + d);
-    onChange(v ? fmtNum(v) : '');
+  const start = (sec: number) => {
+    setEnded(false);
+    setNow(Date.now());
+    setEndAt(Date.now() + sec * 1000);
   };
-  const btn = { width: 40, height: 44, borderRadius: 12, backgroundColor: c.card, borderWidth: 1, borderColor: c.border, alignItems: 'center' as const, justifyContent: 'center' as const };
+  const left = endAt ? Math.max(0, Math.ceil((endAt - now) / 1000)) : 0;
+
   return (
-    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-      <TouchableOpacity style={btn} onPress={() => bump(step)} accessibilityLabel="הוסף">
-        <Text style={[styles.itemTitle, { fontSize: 20 }]}>+</Text>
-      </TouchableOpacity>
-      <TextInput
-        style={[styles.input, styles.noMargin, { flex: 1, textAlign: 'center', paddingHorizontal: 2, minWidth: 44 }]}
-        keyboardType={decimal ? 'decimal-pad' : 'number-pad'}
-        value={value}
-        onChangeText={onChange}
-        placeholder="—"
-        placeholderTextColor={c.muted}
-        selectTextOnFocus
-      />
-      <TouchableOpacity style={btn} onPress={() => bump(-step)} accessibilityLabel="הורד">
-        <Text style={[styles.itemTitle, { fontSize: 20 }]}>−</Text>
-      </TouchableOpacity>
+    <View style={styles.card}>
+      <Text style={styles.subTitle}>⏱ מנוחה בין סטים</Text>
+      {endAt ? (
+        <>
+          <Text style={[styles.timerText, { color: c.text }]}>
+            {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}
+          </Text>
+          <View style={styles.row}>
+            <TouchableOpacity style={[styles.grayBtn, styles.flex1]} onPress={() => setEndAt((e) => (e ? e + 15000 : e))}>
+              <Text style={styles.grayBtnText}>+15 שנ׳</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={[styles.grayBtn, styles.flex1]} onPress={() => setEndAt(null)}>
+              <Text style={styles.grayBtnText}>עצור</Text>
+            </TouchableOpacity>
+          </View>
+        </>
+      ) : (
+        <>
+          {ended ? <Text style={[styles.itemTitle, { marginBottom: 8 }]}>✅ המנוחה נגמרה – לסט הבא!</Text> : null}
+          <View style={[styles.row, { flexWrap: 'wrap' }]}>
+            {presets.map((sec, i) => (
+              <TouchableOpacity
+                key={`${sec}-${i}`}
+                style={[styles.chip, { minWidth: 56, alignItems: 'center' }]}
+                onPress={() => start(sec)}
+                onLongPress={() => presetMenu(i)}
+                delayLongPress={400}
+              >
+                <Text style={styles.chipText}>{restLabel(sec)}</Text>
+              </TouchableOpacity>
+            ))}
+            <TouchableOpacity style={[styles.chip, { alignItems: 'center' }]} onPress={() => openEdit(null)}>
+              <Text style={styles.chipText}>➕ זמן משלי</Text>
+            </TouchableOpacity>
+          </View>
+          <Text style={styles.hintText}>לחיצה ארוכה על זמן: שינוי או מחיקה. בסוף המנוחה הטלפון ירטוט (כשהאפליקציה פתוחה).</Text>
+        </>
+      )}
+      <PopupShell
+        visible={!!edit}
+        title={edit?.index === null ? 'זמן מנוחה משלי' : 'שינוי זמן מנוחה'}
+        onClose={() => setEdit(null)}
+        yellow={false}
+      >
+        {edit ? (
+          <>
+            <View style={styles.row}>
+              <View style={styles.flex1}>
+                <Text style={styles.label}>דקות</Text>
+                <TextInput
+                  style={[styles.input, { textAlign: 'center' }]}
+                  keyboardType="number-pad"
+                  value={edit.min}
+                  onChangeText={(v) => setEdit({ ...edit, min: v.replace(/\D/g, '') })}
+                  placeholder="0"
+                  placeholderTextColor={c.muted}
+                  autoFocus
+                />
+              </View>
+              <View style={styles.flex1}>
+                <Text style={styles.label}>שניות</Text>
+                <TextInput
+                  style={[styles.input, { textAlign: 'center' }]}
+                  keyboardType="number-pad"
+                  value={edit.sec}
+                  onChangeText={(v) => setEdit({ ...edit, sec: v.replace(/\D/g, '') })}
+                  placeholder="0"
+                  placeholderTextColor={c.muted}
+                />
+              </View>
+            </View>
+            <View style={styles.row}>
+              <TouchableOpacity style={[styles.greenBtnWide, styles.flex1]} onPress={() => saveEdit(false)}>
+                <Text style={styles.whiteBtnText}>שמור</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={[styles.grayBtn, styles.flex1]} onPress={() => saveEdit(true)}>
+                <Text style={styles.grayBtnText}>שמור והתחל</Text>
+              </TouchableOpacity>
+            </View>
+          </>
+        ) : null}
+      </PopupShell>
     </View>
   );
 }
@@ -170,34 +226,22 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
   const [exercises, setExercises] = useState<Exercise[]>([]);
   const [log, setLog] = useState<WorkoutEntry[]>([]);
   const [groups, setGroups] = useState<WorkoutGroup[]>([]);
-  const [prefs, setPrefs] = useState<TrainingPrefs>({ autoRest: false, lastRest: 90, collapsed: [] });
-  const [presets, setPresets] = useState<number[]>([]);
   const [date, setDate] = useState(localDateString());
   const [month, setMonth] = useState(() => {
     const d = new Date();
     return { y: d.getFullYear(), m: d.getMonth() };
   });
-  const [showRest, setShowRest] = useState(false);
-  const [showCal, setShowCal] = useState(false);
-  const [showSuggest, setShowSuggest] = useState(false);
   const [newName, setNewName] = useState('');
   const [logDraft, setLogDraft] = useState<LogDraft | null>(null);
   const [exDraft, setExDraft] = useState<ExDraft | null>(null);
   const [pickVideo, setPickVideo] = useState(false);
   const [videoQuery, setVideoQuery] = useState('');
   const [graphId, setGraphId] = useState<string | null>(null);
-  const [presetEdit, setPresetEdit] = useState<{ index: number | null; min: string; sec: string } | null>(null);
-  // rest timer
-  const [endAt, setEndAt] = useState<number | null>(null);
-  const [restTotal, setRestTotal] = useState(0);
-  const [restEnded, setRestEnded] = useState(false);
 
   useEffect(() => {
     (async () => {
       setExercises(await loadExercises());
       setLog(await loadWorkoutLog());
-      setPrefs(await loadTrainingPrefs());
-      setPresets(await loadRestPresets());
     })();
   }, [dataVersion]);
 
@@ -207,17 +251,6 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
     loadGroups().then((g) => setGroups(g ?? []));
   }, [active, dataVersion]);
 
-  // The end of the rest: vibrate (works while the tab is hidden; the app has to be open).
-  useEffect(() => {
-    if (!endAt) return;
-    const t = setTimeout(() => {
-      if (Date.now() - endAt < 5000) Vibration.vibrate([0, 600, 250, 600, 250, 600]); // not late, after coming back
-      setEndAt(null);
-      setRestEnded(true);
-    }, Math.max(0, endAt - Date.now()));
-    return () => clearTimeout(t);
-  }, [endAt]);
-
   const persistEx = (next: Exercise[]) => {
     setExercises(next);
     saveExercises(next);
@@ -226,35 +259,12 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
     setLog(next);
     saveWorkoutLog(next);
   };
-  const persistPrefs = (patch: Partial<TrainingPrefs>) =>
-    setPrefs((p) => {
-      const next = { ...p, ...patch };
-      saveTrainingPrefs(next);
-      return next;
-    });
-  const persistPresets = (next: number[]) => {
-    setPresets(next);
-    saveRestPresets(next);
-  };
-
-  const startRest = (sec: number) => {
-    setRestEnded(false);
-    setRestTotal(sec);
-    setEndAt(Date.now() + sec * 1000);
-    if (sec !== prefs.lastRest) persistPrefs({ lastRest: sec });
-  };
 
   const videos = useMemo(() => {
     const m = new Map<string, { v: WorkoutLink; where: string }>();
     for (const g of groups) for (const sb of g.subs) for (const v of sb.videos) m.set(v.id, { v, where: `${g.name} › ${sb.name}` });
     return m;
   }, [groups]);
-
-  /** Muscle groups in the order of the video library, then the usual ones, then any others. */
-  const groupNames = useMemo(() => {
-    const names = [...groups.map((g) => g.name), ...DEFAULT_GROUPS, ...exercises.map((x) => x.group ?? OTHER)];
-    return [...new Set(names.filter((n) => n && n !== OTHER)), OTHER];
-  }, [groups, exercises]);
 
   const byExercise = useMemo(() => {
     const m = new Map<string, WorkoutEntry[]>();
@@ -297,18 +307,15 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
 
   // ---------- exercises ----------
 
-  const addGroup = prefs.addGroup && groupNames.includes(prefs.addGroup) ? prefs.addGroup : groupNames[0];
-
-  const addExercise = (raw: string, group: string) => {
-    const name = raw.trim();
-    if (!name) return false;
+  const addExercise = () => {
+    const name = newName.trim();
+    if (!name) return;
     if (exercises.some((x) => x.name === name)) {
       Alert.alert('כבר קיים', `התרגיל "${name}" כבר ברשימה.`);
-      return false;
+      return;
     }
-    persistEx([...exercises, { id: newId(), name, group, createdAt: Date.now() }]);
-    if (prefs.collapsed.includes(group)) persistPrefs({ collapsed: prefs.collapsed.filter((g) => g !== group) });
-    return true;
+    persistEx([...exercises, { id: newId(), name, createdAt: Date.now() }]);
+    setNewName('');
   };
 
   const saveExercise = () => {
@@ -318,7 +325,7 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
       Alert.alert('חסר שם', 'כתוב שם לתרגיל.');
       return;
     }
-    persistEx(exercises.map((x) => (x.id === exDraft.id ? { ...x, name, videoId: exDraft.videoId, group: exDraft.group } : x)));
+    persistEx(exercises.map((x) => (x.id === exDraft.id ? { ...x, name, videoId: exDraft.videoId } : x)));
     setExDraft(null);
     setPickVideo(false);
   };
@@ -337,20 +344,6 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
 
   // ---------- log ----------
 
-  /** The newest entry of this exercise before the given day. */
-  const prevEntry = (exerciseId: string, forDate: string) => (byExercise.get(exerciseId) ?? []).filter((e) => e.date < forDate).pop();
-
-  const afterDone = () => {
-    if (prefs.autoRest) startRest(prefs.lastRest);
-  };
-
-  const quickDone = (ex: Exercise) => {
-    const prev = prevEntry(ex.id, date);
-    if (!prev) return openLog(ex.id, date);
-    persistLog([...log, { id: newId(), date, exerciseId: ex.id, sets: prev.sets.map((x) => ({ ...x })), at: Date.now() }]);
-    afterDone();
-  };
-
   const openLog = (exerciseId: string, forDate: string) => {
     const existing = log.find((e) => e.exerciseId === exerciseId && e.date === forDate);
     const toDraft = (sets: WorkoutSet[]) => sets.map((x) => ({ reps: String(x.reps), weight: x.weight ? fmtNum(x.weight) : '' }));
@@ -358,11 +351,11 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
       setLogDraft({ exerciseId, date: forDate, sets: toDraft(existing.sets), note: existing.note ?? '', entryId: existing.id, fromLast: false });
       return;
     }
-    const prev = prevEntry(exerciseId, forDate);
+    const prev = (byExercise.get(exerciseId) ?? []).filter((e) => e.date < forDate).pop();
     setLogDraft({
       exerciseId,
       date: forDate,
-      sets: prev ? toDraft(prev.sets) : [{ reps: '10', weight: '' }],
+      sets: prev ? toDraft(prev.sets) : [{ reps: '', weight: '' }],
       note: '',
       fromLast: !!prev,
     });
@@ -390,9 +383,7 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
       ...rest,
       { id: logDraft.entryId ?? newId(), date: logDraft.date, exerciseId: logDraft.exerciseId, sets, note, at: Date.now() },
     ]);
-    const isNew = !logDraft.entryId;
     setLogDraft(null);
-    if (isNew) afterDone();
   };
 
   const deleteLog = () => {
@@ -404,76 +395,7 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
     });
   };
 
-  // ---------- rest presets ----------
-
-  const openPresetEdit = (index: number | null) => {
-    const v = index === null ? 0 : presets[index];
-    setPresetEdit({ index, min: v ? String(Math.floor(v / 60)) : '', sec: v ? String(v % 60) : '' });
-  };
-  const presetMenu = (i: number) =>
-    Alert.alert(restLabel(presets[i]), 'מה לעשות עם הזמן הזה?', [
-      { text: 'ביטול', style: 'cancel' },
-      { text: 'מחק', style: 'destructive', onPress: () => persistPresets(presets.filter((_, j) => j !== i)) },
-      { text: 'שנה', onPress: () => openPresetEdit(i) },
-    ]);
-  const savePresetEdit = (andStart: boolean) => {
-    if (!presetEdit) return;
-    const total = (parseInt(presetEdit.min || '0', 10) || 0) * 60 + (parseInt(presetEdit.sec || '0', 10) || 0);
-    if (total < 5 || total > 3600) {
-      Alert.alert('זמן לא תקין', 'בחר זמן בין 5 שניות לשעה.');
-      return;
-    }
-    const idx = presetEdit.index;
-    const next = [...new Set(idx === null ? [...presets, total] : presets.map((x, j) => (j === idx ? total : x)))].sort((a, b) => a - b);
-    persistPresets(next);
-    setPresetEdit(null);
-    if (andStart) startRest(total);
-  };
-
-  const groupChips = (value: string, onPick: (g: string) => void) => (
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.navChips} keyboardShouldPersistTaps="handled">
-      {groupNames.map((g) => (
-        <TouchableOpacity key={g} style={[styles.chip, styles.chipSpaced, g === value && styles.chipActive]} onPress={() => onPick(g)}>
-          <Text style={[styles.chipText, g === value && styles.chipTextActive]}>{g}</Text>
-        </TouchableOpacity>
-      ))}
-    </ScrollView>
-  );
-
-  // ---------- panels ----------
-
-  const restPanel = () => (
-    <View style={styles.card}>
-      <Text style={styles.subTitle}>⏱ מנוחה בין סטים</Text>
-      {restEnded && !endAt ? <Text style={[styles.itemTitle, { marginBottom: 8 }]}>✅ המנוחה נגמרה – לסט הבא!</Text> : null}
-      <View style={[styles.row, { flexWrap: 'wrap' }]}>
-        {presets.map((sec, i) => (
-          <TouchableOpacity
-            key={`${sec}-${i}`}
-            style={[styles.chip, { minWidth: 56, alignItems: 'center' }, sec === prefs.lastRest && styles.chipActive]}
-            onPress={() => startRest(sec)}
-            onLongPress={() => presetMenu(i)}
-            delayLongPress={400}
-          >
-            <Text style={[styles.chipText, sec === prefs.lastRest && styles.chipTextActive]}>{restLabel(sec)}</Text>
-          </TouchableOpacity>
-        ))}
-        <TouchableOpacity style={[styles.chip, { alignItems: 'center' }]} onPress={() => openPresetEdit(null)}>
-          <Text style={styles.chipText}>➕ זמן משלי</Text>
-        </TouchableOpacity>
-      </View>
-      <View style={[styles.row, { marginTop: 4 }]}>
-        <Text style={[styles.itemTitle, styles.flex1]}>להתחיל לבד אחרי "עשיתי" ({restLabel(prefs.lastRest)})</Text>
-        <Switch
-          trackColor={{ false: c.switchOff, true: c.accent }}
-          thumbColor="#FFFFFF"
-          value={prefs.autoRest}
-          onValueChange={(v) => persistPrefs({ autoRest: v })}
-        />
-      </View>
-      <Text style={styles.hintText}>לחיצה על זמן מתחילה. לחיצה ארוכה: שינוי או מחיקה. בסוף המנוחה הטלפון ירטוט (כשהאפליקציה פתוחה).</Text>
-    </View>
-  );
+  // ---------- calendar ----------
 
   const shiftMonth = (delta: number) =>
     setMonth(({ y, m }) => {
@@ -527,128 +449,8 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
           </View>
         ))}
         <Text style={[styles.itemSub, { marginTop: 8, textAlign: 'center' }]}>
-          צבוע = יום שהתאמנת · ב{MONTHS[month.m]}: {monthCount} ימים
+          השבוע: {weekCount} ימי אימון · ב{MONTHS[month.m]}: {monthCount}
         </Text>
-        <Text style={[styles.label, { marginTop: 12 }]}>מה עשית {dayTitle(date)}</Text>
-        {dayEntries.length === 0 ? (
-          <Text style={styles.itemSub}>אין רישומים ביום הזה.</Text>
-        ) : (
-          dayEntries.map((e) => (
-            <TouchableOpacity key={e.id} style={s.histRow} onPress={() => openLog(e.exerciseId, e.date)}>
-              <View style={styles.flex1}>
-                <Text style={styles.itemTitle}>{exName(e.exerciseId)}</Text>
-                <Text style={styles.itemSub}>
-                  {setsSummary(e.sets)}
-                  {e.note ? ` · ${e.note}` : ''}
-                </Text>
-              </View>
-              <Text style={styles.iconBtnText}>✏️</Text>
-            </TouchableOpacity>
-          ))
-        )}
-        <Text style={styles.hintText}>לחיצה על יום בלוח: רואים מה עשית בו, ואפשר לרשום לו אימון שעבר.</Text>
-      </View>
-    );
-  };
-
-  const suggestions = (intro: boolean) => {
-    const have = new Set(exercises.map((x) => x.name));
-    return (
-      <View style={styles.card}>
-        {intro ? (
-          <>
-            <Text style={styles.subTitle}>איך זה עובד?</Text>
-            <Text style={s.step}>1. בוחרים את התרגילים שאתה עושה – לחיצה על תרגיל מוכן למטה, או כותבים בעצמך.</Text>
-            <Text style={s.step}>2. אחרי שעשית תרגיל לוחצים "רשום" ומסמנים כמה חזרות ובאיזה משקל.</Text>
-            <Text style={s.step}>3. בפעם הבאה – "✅ עשיתי כמו פעם קודמת" בלחיצה אחת, ורואים אם התקדמת.</Text>
-            <Text style={[styles.label, { marginTop: 10 }]}>תרגילים מוכנים – לחץ כדי להוסיף:</Text>
-          </>
-        ) : (
-          <View style={[styles.row, { marginBottom: 2 }]}>
-            <Text style={[styles.subTitle, styles.flex1, { marginBottom: 0 }]}>💡 תרגילים מוכנים</Text>
-            <TouchableOpacity style={styles.iconBtn} onPress={() => setShowSuggest(false)} accessibilityLabel="סגור">
-              <Text style={styles.iconBtnText}>✕</Text>
-            </TouchableOpacity>
-          </View>
-        )}
-        {SUGGESTIONS.map(([g, names]) => {
-          const left = names.filter((n) => !have.has(n));
-          if (!left.length) return null;
-          return (
-            <View key={g}>
-              <Text style={styles.itemSub}>{g}</Text>
-              <View style={[styles.row, { flexWrap: 'wrap', marginTop: 4 }]}>
-                {left.map((n) => (
-                  <TouchableOpacity key={n} style={styles.chip} onPress={() => addExercise(n, g)}>
-                    <Text style={styles.chipText}>➕ {n}</Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-            </View>
-          );
-        })}
-      </View>
-    );
-  };
-
-  const exerciseCard = (ex: Exercise) => {
-    const entries = byExercise.get(ex.id) ?? [];
-    const todays = entries.find((e) => e.date === date);
-    const prev = prevEntry(ex.id, date);
-    const upTo = entries.filter((e) => e.date <= date);
-    const note = todays ? progressNote(upTo) : progressNote(entries.filter((e) => e.date < date));
-    return (
-      <View key={ex.id} style={[styles.card, s.exCard, todays && { borderColor: c.accent, borderWidth: 1.5 }]}>
-        <View style={[styles.row, { marginBottom: 2 }]}>
-          <TouchableOpacity
-            style={styles.flex1}
-            onPress={() => {
-              setExDraft({ id: ex.id, name: ex.name, videoId: ex.videoId, group: ex.group ?? OTHER });
-              setPickVideo(false);
-              setVideoQuery('');
-            }}
-          >
-            <Text style={[styles.itemTitle, { fontSize: 16 }]}>{ex.name}</Text>
-          </TouchableOpacity>
-          {ex.videoId ? (
-            <TouchableOpacity style={styles.iconBtn} onPress={() => openVideo(ex.videoId)} accessibilityLabel="צפה בסרטון">
-              <Text style={styles.iconBtnText}>🎬</Text>
-            </TouchableOpacity>
-          ) : null}
-          {entries.length ? (
-            <TouchableOpacity style={styles.iconBtn} onPress={() => setGraphId(ex.id)} accessibilityLabel="גרף התקדמות">
-              <Text style={styles.iconBtnText}>📈</Text>
-            </TouchableOpacity>
-          ) : null}
-        </View>
-        {todays ? (
-          <Text style={[styles.itemTitle, { color: c.text }]}>
-            ✅ {date === localDateString() ? 'עשית היום' : `נרשם ל${dayTitle(date)}`}: {setsSummary(todays.sets)}
-          </Text>
-        ) : (
-          <Text style={styles.itemSub}>{prev ? `פעם קודמת (${shortDate(prev.date)}): ${setsSummary(prev.sets)}` : 'עוד לא נרשם'}</Text>
-        )}
-        {note ? <Text style={[s.progress, note.good ? { color: c.success } : { color: c.muted }]}>{note.text}</Text> : null}
-        <View style={[styles.row, { marginTop: 8, marginBottom: 0 }]}>
-          {todays ? (
-            <TouchableOpacity style={[styles.grayBtn, styles.flex1]} onPress={() => openLog(ex.id, date)}>
-              <Text style={styles.grayBtnText}>✏️ ערוך</Text>
-            </TouchableOpacity>
-          ) : prev ? (
-            <>
-              <TouchableOpacity style={[styles.darkBtn, { flex: 1.4 }]} onPress={() => quickDone(ex)}>
-                <Text style={styles.whiteBtnText}>✅ עשיתי כמו פעם קודמת</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={[styles.grayBtn, styles.flex1]} onPress={() => openLog(ex.id, date)}>
-                <Text style={styles.grayBtnText}>✏️ עם שינויים</Text>
-              </TouchableOpacity>
-            </>
-          ) : (
-            <TouchableOpacity style={[styles.darkBtn, styles.flex1]} onPress={() => openLog(ex.id, date)}>
-              <Text style={styles.whiteBtnText}>➕ רשום</Text>
-            </TouchableOpacity>
-          )}
-        </View>
       </View>
     );
   };
@@ -658,8 +460,9 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
   const graphPopup = () => {
     const ex = exercises.find((x) => x.id === graphId);
     const entries = graphId ? byExercise.get(graphId) ?? [] : [];
-    const byWeight = usesWeight(entries);
-    const value = (e: WorkoutEntry) => entryValue(e, byWeight);
+    const byWeight = entries.some((e) => e.sets.some((x) => x.weight));
+    const value = (e: WorkoutEntry) =>
+      byWeight ? Math.max(0, ...e.sets.map((x) => x.weight ?? 0)) : e.sets.reduce((a, x) => a + x.reps, 0);
     const shown = entries.slice(-30);
     const max = Math.max(1, ...shown.map(value));
     const best = entries.reduce<WorkoutEntry | null>((b, e) => (!b || value(e) > value(b) ? e : b), null);
@@ -706,7 +509,6 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
     );
   };
 
-
   // ---------- popups ----------
 
   const logPopup = () => {
@@ -732,47 +534,57 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
       >
         {logDraft ? (
           <>
-            {logDraft.fromLast ? <Text style={styles.hintText}>מולא לפי הפעם הקודמת – שנה רק מה שצריך.</Text> : null}
+            {logDraft.fromLast ? <Text style={styles.hintText}>מולא לפי הפעם הקודמת – שנה מה שצריך.</Text> : null}
             {ex?.videoId ? (
               <TouchableOpacity onPress={() => openVideo(ex.videoId)} style={{ marginBottom: 8 }}>
                 <Text style={styles.linkText}>🎬 איך עושים את התרגיל</Text>
               </TouchableOpacity>
             ) : null}
+            <View style={[styles.row, { marginBottom: 2 }]}>
+              <Text style={[styles.label, { width: 44 }]}>סט</Text>
+              <Text style={[styles.label, styles.flex1]}>חזרות</Text>
+              <Text style={[styles.label, styles.flex1]}>משקל (ק״ג)</Text>
+              <View style={{ width: 36 }} />
+            </View>
             {logDraft.sets.map((x, i) => (
-              <View key={i} style={s.setBox}>
-                <View style={[styles.row, { marginBottom: 4 }]}>
-                  <Text style={[styles.itemTitle, styles.flex1]}>סט {i + 1}</Text>
-                  {logDraft.sets.length > 1 ? (
-                    <TouchableOpacity
-                      style={styles.iconBtn}
-                      onPress={() => setLogDraft((d) => (d ? { ...d, sets: d.sets.filter((_, j) => j !== i) } : d))}
-                      accessibilityLabel="הסר סט"
-                    >
-                      <Text style={styles.iconBtnText}>✕</Text>
-                    </TouchableOpacity>
-                  ) : null}
-                </View>
-                <View style={[styles.row, { marginBottom: 0, alignItems: 'flex-start' }]}>
-                  <View style={styles.flex1}>
-                    <Text style={styles.label}>חזרות</Text>
-                    <Stepper value={x.reps} step={1} onChange={(v) => updateSet(i, { reps: v })} />
-                  </View>
-                  <View style={styles.flex1}>
-                    <Text style={styles.label}>משקל (ק״ג)</Text>
-                    <Stepper value={x.weight} step={2.5} decimal onChange={(v) => updateSet(i, { weight: v })} />
-                  </View>
-                </View>
+              <View key={i} style={styles.row}>
+                <Text style={[styles.itemTitle, { width: 44, textAlign: 'center' }]}>{i + 1}</Text>
+                <TextInput
+                  style={[styles.input, styles.flex1, styles.noMargin, { textAlign: 'center' }]}
+                  keyboardType="number-pad"
+                  value={x.reps}
+                  onChangeText={(t) => updateSet(i, { reps: t })}
+                  placeholder="10"
+                  placeholderTextColor={c.muted}
+                />
+                <TextInput
+                  style={[styles.input, styles.flex1, styles.noMargin, { textAlign: 'center' }]}
+                  keyboardType="decimal-pad"
+                  value={x.weight}
+                  onChangeText={(t) => updateSet(i, { weight: t })}
+                  placeholder="—"
+                  placeholderTextColor={c.muted}
+                />
+                <TouchableOpacity
+                  style={[styles.iconBtn, { width: 36 }]}
+                  onPress={() =>
+                    setLogDraft((d) => (d && d.sets.length > 1 ? { ...d, sets: d.sets.filter((_, j) => j !== i) } : d))
+                  }
+                  accessibilityLabel="הסר סט"
+                >
+                  <Text style={styles.iconBtnText}>✕</Text>
+                </TouchableOpacity>
               </View>
             ))}
             <TouchableOpacity
               style={[styles.grayBtn, { marginBottom: 10 }]}
               onPress={() =>
-                setLogDraft((d) => (d ? { ...d, sets: [...d.sets, { ...(d.sets[d.sets.length - 1] ?? { reps: '10', weight: '' }) }] } : d))
+                setLogDraft((d) => (d ? { ...d, sets: [...d.sets, { ...(d.sets[d.sets.length - 1] ?? { reps: '', weight: '' }) }] } : d))
               }
             >
-              <Text style={styles.grayBtnText}>➕ סט נוסף (כמו הקודם)</Text>
+              <Text style={styles.grayBtnText}>➕ הוסף סט</Text>
             </TouchableOpacity>
-            <Text style={styles.hintText}>משקל גוף? השאר את המשקל ריק.</Text>
+            <Text style={styles.hintText}>בלי משקל (משקל גוף)? השאר ריק.</Text>
             <TextInput
               style={styles.input}
               value={logDraft.note}
@@ -785,53 +597,6 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
       </PopupShell>
     );
   };
-
-  const presetPopup = () => (
-    <PopupShell
-      visible={!!presetEdit}
-      title={presetEdit?.index === null ? 'זמן מנוחה משלי' : 'שינוי זמן מנוחה'}
-      onClose={() => setPresetEdit(null)}
-      yellow={false}
-    >
-      {presetEdit ? (
-        <>
-          <View style={styles.row}>
-            <View style={styles.flex1}>
-              <Text style={styles.label}>דקות</Text>
-              <TextInput
-                style={[styles.input, { textAlign: 'center' }]}
-                keyboardType="number-pad"
-                value={presetEdit.min}
-                onChangeText={(v) => setPresetEdit({ ...presetEdit, min: v.replace(/\D/g, '') })}
-                placeholder="0"
-                placeholderTextColor={c.muted}
-                autoFocus
-              />
-            </View>
-            <View style={styles.flex1}>
-              <Text style={styles.label}>שניות</Text>
-              <TextInput
-                style={[styles.input, { textAlign: 'center' }]}
-                keyboardType="number-pad"
-                value={presetEdit.sec}
-                onChangeText={(v) => setPresetEdit({ ...presetEdit, sec: v.replace(/\D/g, '') })}
-                placeholder="0"
-                placeholderTextColor={c.muted}
-              />
-            </View>
-          </View>
-          <View style={styles.row}>
-            <TouchableOpacity style={[styles.greenBtnWide, styles.flex1]} onPress={() => savePresetEdit(false)}>
-              <Text style={styles.whiteBtnText}>שמור</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={[styles.grayBtn, styles.flex1]} onPress={() => savePresetEdit(true)}>
-              <Text style={styles.grayBtnText}>שמור והתחל</Text>
-            </TouchableOpacity>
-          </View>
-        </>
-      ) : null}
-    </PopupShell>
-  );
 
   const exercisePopup = () => {
     const linked = exDraft?.videoId ? videos.get(exDraft.videoId) : undefined;
@@ -866,8 +631,6 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
               onChangeText={(t) => setExDraft({ ...exDraft, name: t })}
               placeholderTextColor={c.muted}
             />
-            <Text style={styles.label}>קבוצת שרירים</Text>
-            {groupChips(exDraft.group ?? OTHER, (g) => setExDraft({ ...exDraft, group: g }))}
             <Text style={styles.label}>סרטון שמראה איך עושים</Text>
             {exDraft.videoId ? (
               <View style={s.linkedRow}>
@@ -924,111 +687,99 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
     );
   };
 
-
   // ---------- render ----------
 
-  const byGroup = new Map<string, Exercise[]>();
-  for (const ex of exercises) {
-    const g = ex.group && groupNames.includes(ex.group) ? ex.group : OTHER;
-    byGroup.set(g, [...(byGroup.get(g) ?? []), ex]);
-  }
-  const isToday = date === localDateString();
+  const doneToday = new Set(dayEntries.map((e) => e.exerciseId));
 
   return (
     <View style={styles.flex1}>
       <ScrollView contentContainerStyle={styles.deskContent} keyboardShouldPersistTaps="handled">
-        <View style={[styles.row, { marginBottom: 10 }]}>
-          <Text style={[styles.subTitle, styles.flex1, { marginBottom: 0 }]}>
-            השבוע: {weekCount} {weekCount === 1 ? 'אימון' : 'אימונים'}
-          </Text>
-          <TouchableOpacity style={[styles.chip, showRest && styles.chipActive]} onPress={() => setShowRest((v) => !v)}>
-            <Text style={[styles.chipText, showRest && styles.chipTextActive]}>⏱ מנוחה</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={[styles.chip, showCal && styles.chipActive]} onPress={() => setShowCal((v) => !v)}>
-            <Text style={[styles.chipText, showCal && styles.chipTextActive]}>📅 לוח</Text>
-          </TouchableOpacity>
-        </View>
+        <RestTimer active={active} dataVersion={dataVersion} />
+        {calendar()}
 
-        {endAt ? (
-          <RestBar
-            endAt={endAt}
-            total={restTotal}
-            active={active}
-            onAdd={() => {
-              setEndAt((e) => (e ? e + 15000 : e));
-              setRestTotal((t) => t + 15);
-            }}
-            onStop={() => setEndAt(null)}
-          />
-        ) : null}
-        {showRest ? restPanel() : null}
-        {showCal ? calendar() : null}
-
-        {!isToday ? (
-          <View style={[styles.sharedBanner, styles.row]}>
-            <Text style={[styles.sharedBannerText, styles.flex1]}>📅 רושם ל{dayTitle(date)}</Text>
-            <TouchableOpacity onPress={() => setDate(localDateString())}>
+        <View style={styles.card}>
+          <Text style={styles.subTitle}>האימון של {dayTitle(date)}</Text>
+          {dayEntries.length === 0 ? (
+            <Text style={styles.itemSub}>
+              {exercises.length ? 'אין רישומים ביום הזה. לחץ ➕ ליד תרגיל כדי לרשום.' : 'הוסף תרגיל למטה, ואז רשום מה עשית.'}
+            </Text>
+          ) : (
+            dayEntries.map((e) => (
+              <TouchableOpacity key={e.id} style={s.histRow} onPress={() => openLog(e.exerciseId, e.date)}>
+                <View style={styles.flex1}>
+                  <Text style={styles.itemTitle}>{exName(e.exerciseId)}</Text>
+                  <Text style={styles.itemSub}>
+                    {setsSummary(e.sets)}
+                    {e.note ? ` · ${e.note}` : ''}
+                  </Text>
+                </View>
+                <Text style={styles.iconBtnText}>✏️</Text>
+              </TouchableOpacity>
+            ))
+          )}
+          {date !== localDateString() ? (
+            <TouchableOpacity onPress={() => setDate(localDateString())} style={{ marginTop: 8 }}>
               <Text style={styles.linkText}>חזרה להיום</Text>
             </TouchableOpacity>
-          </View>
-        ) : null}
+          ) : null}
+        </View>
 
-        {exercises.length === 0 ? suggestions(true) : null}
-
-        {groupNames
-          .filter((g) => byGroup.has(g))
-          .map((g) => {
-            const list = byGroup.get(g) ?? [];
-            const folded = prefs.collapsed.includes(g);
-            const done = list.filter((ex) => (byExercise.get(ex.id) ?? []).some((e) => e.date === date)).length;
-            return (
-              <View key={g}>
-                <TouchableOpacity
-                  style={s.groupHead}
-                  onPress={() => persistPrefs({ collapsed: folded ? prefs.collapsed.filter((x) => x !== g) : [...prefs.collapsed, g] })}
-                >
-                  <Text style={[styles.sectionTitle, styles.flex1, { marginBottom: 0, fontSize: 18 }]}>{g}</Text>
-                  <Text style={styles.itemSub}>
-                    {done ? `✅ ${done}/` : ''}
-                    {list.length} תרגילים
-                  </Text>
-                  <Text style={s.chev}>{folded ? '‹' : '⌄'}</Text>
-                </TouchableOpacity>
-                {folded ? null : list.map(exerciseCard)}
-              </View>
-            );
-          })}
-
-        <Text style={[styles.label, { marginTop: 12 }]}>תרגיל חדש</Text>
-        {groupChips(addGroup, (g) => persistPrefs({ addGroup: g }))}
+        <Text style={styles.sectionTitle}>התרגילים שלי</Text>
         <View style={styles.row}>
           <TextInput
             style={[styles.input, styles.flex1, styles.noMargin]}
-            placeholder={`שם התרגיל (יתווסף ל${addGroup})`}
+            placeholder="תרגיל חדש (למשל: לחיצת חזה)"
             placeholderTextColor={c.muted}
             value={newName}
             onChangeText={setNewName}
-            onSubmitEditing={() => addExercise(newName, addGroup) && setNewName('')}
+            onSubmitEditing={addExercise}
           />
-          <TouchableOpacity style={styles.darkBtn} onPress={() => addExercise(newName, addGroup) && setNewName('')}>
+          <TouchableOpacity style={styles.darkBtn} onPress={addExercise}>
             <Text style={styles.whiteBtnText}>הוסף</Text>
           </TouchableOpacity>
         </View>
-        {exercises.length ? (
-          showSuggest ? (
-            suggestions(false)
-          ) : (
-            <TouchableOpacity onPress={() => setShowSuggest(true)} style={{ marginVertical: 6 }}>
-              <Text style={styles.linkText}>💡 תרגילים מוכנים</Text>
-            </TouchableOpacity>
-          )
-        ) : null}
-        {exercises.length ? <Text style={styles.hintText}>לחיצה על שם התרגיל: שינוי שם, קבוצה, חיבור סרטון או מחיקה. לחיצה על שם קבוצה מקפלת אותה.</Text> : null}
+        {exercises.map((ex) => {
+          const entries = byExercise.get(ex.id) ?? [];
+          const last = entries[entries.length - 1];
+          return (
+            <View key={ex.id} style={styles.videoItem}>
+              <TouchableOpacity
+                style={styles.flex1}
+                onPress={() => {
+                  setExDraft({ id: ex.id, name: ex.name, videoId: ex.videoId });
+                  setPickVideo(false);
+                  setVideoQuery('');
+                }}
+              >
+                <Text style={styles.itemTitle}>
+                  {doneToday.has(ex.id) ? '✅ ' : ''}
+                  {ex.name}
+                </Text>
+                <Text style={styles.itemSub}>
+                  {last ? `פעם אחרונה (${shortDate(last.date)}): ${setsSummary(last.sets)}` : 'עוד לא נרשם'}
+                </Text>
+              </TouchableOpacity>
+              {ex.videoId ? (
+                <TouchableOpacity style={styles.iconBtn} onPress={() => openVideo(ex.videoId)} accessibilityLabel="צפה בסרטון">
+                  <Text style={styles.iconBtnText}>🎬</Text>
+                </TouchableOpacity>
+              ) : null}
+              {entries.length ? (
+                <TouchableOpacity style={styles.iconBtn} onPress={() => setGraphId(ex.id)} accessibilityLabel="גרף התקדמות">
+                  <Text style={styles.iconBtnText}>📈</Text>
+                </TouchableOpacity>
+              ) : null}
+              <TouchableOpacity style={styles.smallDarkBtn} onPress={() => openLog(ex.id, date)}>
+                <Text style={styles.whiteBtnText}>{doneToday.has(ex.id) ? '✏️' : '➕'}</Text>
+              </TouchableOpacity>
+            </View>
+          );
+        })}
+        {exercises.length ? <Text style={styles.hintText}>לחיצה על שם התרגיל: שינוי שם, חיבור סרטון או מחיקה.</Text> : null}
       </ScrollView>
       {logPopup()}
       {exercisePopup()}
       {graphPopup()}
-      {presetPopup()}
     </View>
   );
 }
@@ -1063,11 +814,5 @@ function makeStyles(c: ReturnType<typeof useTheme>) {
       borderBottomColor: c.border,
     },
     linkedRow: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: c.subtle, borderRadius: 12, padding: 10, marginBottom: 8 },
-    groupHead: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 10, marginTop: 4 },
-    chev: { fontSize: 20, color: c.muted, width: 20, textAlign: 'center' },
-    exCard: { padding: 14, marginBottom: 10 },
-    progress: { fontSize: 13, fontWeight: '700', marginTop: 3 },
-    setBox: { backgroundColor: c.subtle, borderRadius: 14, padding: 10, marginBottom: 8 },
-    step: { fontSize: 14, color: c.text, lineHeight: 21, marginBottom: 4 },
   });
 }
