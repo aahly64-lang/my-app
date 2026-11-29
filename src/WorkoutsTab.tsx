@@ -4,6 +4,7 @@ import DraggableFlatList, { RenderItemParams, ScaleDecorator } from 'react-nativ
 import { useAppStyles } from './appStyles';
 import { useTheme } from './theme';
 import { PopupShell, confirm } from './ui';
+import TrainingPane from './TrainingPane';
 import {
   WorkoutGroup,
   WorkoutLink,
@@ -91,7 +92,7 @@ interface Props {
 
 type Rename = { kind: 'group' | 'sub'; id: string; name: string } | null;
 
-function WorkoutsTab({ dataVersion, shared, onSharedUsed, active = true }: Props) {
+function VideosPane({ dataVersion, shared, onSharedUsed, active = true }: Props) {
   const styles = useAppStyles();
   const c = useTheme();
   const [groups, setGroups] = useState<WorkoutGroup[]>([]);
@@ -803,6 +804,40 @@ function WorkoutsTab({ dataVersion, shared, onSharedUsed, active = true }: Props
       </>
     );
   }
+}
+
+type Mode = 'train' | 'videos';
+
+/** Fitness tab: "אימונים" (training log) and "סרטונים" (the video library). Both stay mounted. */
+function WorkoutsTab(props: Props) {
+  const styles = useAppStyles();
+  const { active = true, shared } = props;
+  const [mode, setMode] = useState<Mode>('train');
+  // A shared link goes to the video library.
+  useEffect(() => {
+    if (shared) setMode('videos');
+  }, [shared]);
+  const tabs: [Mode, string][] = [
+    ['train', '🏋️ אימונים'],
+    ['videos', '🎬 סרטונים'],
+  ];
+  return (
+    <View style={styles.flex1}>
+      <View style={[styles.row, { paddingHorizontal: 16, paddingTop: 10, marginBottom: 0 }]}>
+        {tabs.map(([m, label]) => (
+          <TouchableOpacity key={m} style={[styles.segment, mode === m && styles.segmentOn]} onPress={() => setMode(m)}>
+            <Text style={[styles.segmentText, mode === m && styles.segmentTextOn]}>{label}</Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+      <View style={[styles.flex1, mode !== 'train' && { display: 'none' }]}>
+        <TrainingPane active={active && mode === 'train'} dataVersion={props.dataVersion} />
+      </View>
+      <View style={[styles.flex1, mode !== 'videos' && { display: 'none' }]}>
+        <VideosPane {...props} active={active && mode === 'videos'} />
+      </View>
+    </View>
+  );
 }
 
 export default React.memo(WorkoutsTab);

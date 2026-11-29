@@ -495,3 +495,33 @@ export const DOC_ORDER_KEY = '@avi_doc_order_v1';
 /** Manual order of files per folder uri (file names). */
 export const loadDocOrder = async () => (await readJson<Record<string, string[]>>(DOC_ORDER_KEY)) ?? {};
 export const saveDocOrder = (o: Record<string, string[]>) => writeJson(DOC_ORDER_KEY, o);
+
+// ---------- training log (fitness tab, "אימונים") ----------
+// Kept apart from the video library; a nutrition journal can later get its own key next to these.
+
+export interface Exercise {
+  id: string;
+  name: string;
+  videoId?: string; // a WorkoutLink id from the video library ("how to do it")
+  createdAt: number;
+}
+export interface WorkoutSet {
+  reps: number;
+  weight?: number; // kg
+}
+/** One exercise on one day (one entry per exercise per day). */
+export interface WorkoutEntry {
+  id: string;
+  date: string; // YYYY-MM-DD
+  exerciseId: string;
+  sets: WorkoutSet[];
+  note?: string;
+  at: number;
+}
+
+export const EXERCISES_KEY = '@avi_exercises_v1';
+export const WORKOUT_LOG_KEY = '@avi_workout_log_v1';
+export const loadExercises = async () => (await readJson<Exercise[]>(EXERCISES_KEY)) ?? [];
+export const saveExercises = (e: Exercise[]) => writeJson(EXERCISES_KEY, e);
+export const loadWorkoutLog = async () => (await readJson<WorkoutEntry[]>(WORKOUT_LOG_KEY)) ?? [];
+export const saveWorkoutLog = (l: WorkoutEntry[]) => writeJson(WORKOUT_LOG_KEY, l);

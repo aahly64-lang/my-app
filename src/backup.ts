@@ -17,6 +17,8 @@ import {
   Journal,
   TaskList,
   TaskTemplate,
+  Exercise,
+  WorkoutEntry,
 } from './storage';
 
 export interface BackupData {
@@ -36,6 +38,8 @@ export interface BackupData {
   journals?: Journal[];
   taskLists?: TaskList[];
   taskTemplates?: TaskTemplate[];
+  exercises?: Exercise[];
+  workoutLog?: WorkoutEntry[];
 }
 
 const BACKUP_APP_ID = 'avi-personal-board';
@@ -100,6 +104,8 @@ export function parseBackup(raw: string): BackupData | null {
       journals: Array.isArray(parsed.journals) ? parsed.journals : undefined,
       taskLists: Array.isArray(parsed.taskLists) ? parsed.taskLists : undefined,
       taskTemplates: Array.isArray(parsed.taskTemplates) ? parsed.taskTemplates : undefined,
+      exercises: Array.isArray(parsed.exercises) ? parsed.exercises : undefined,
+      workoutLog: Array.isArray(parsed.workoutLog) ? parsed.workoutLog : undefined,
     };
   } catch {
     Alert.alert('השחזור נכשל', 'לא הצלחתי לקרוא את קובץ הגיבוי.');
