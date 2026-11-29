@@ -1,5 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Alert, ScrollView, Share, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import * as Print from 'expo-print';
+import * as Sharing from 'expo-sharing';
+import * as FileSystem from 'expo-file-system';
 import { useAppStyles } from './appStyles';
 import { useTheme } from './theme';
 import { PopupShell, confirm } from './ui';
@@ -186,6 +189,83 @@ export default function NutritionPane({ dataVersion }: { active: boolean; dataVe
 
   const macroLine = (t: Totals) => `חלבון ${r0(t.p)} · פחמ׳ ${r0(t.c)} · שומן ${r0(t.f)} · סוכר ${r0(t.s)} · ${r0(t.kcal)} קל׳`;
 
+  // ---------- share the menu (text for WhatsApp, or a PDF) ----------
+  const amountOf = (it: { grams: number; count?: number }, fd: Food) =>
+    it.count && fd.unit ? `${fd.unit[0]} × ${it.count} (${r0(it.grams)} גרם)` : `${r0(it.grams)} גרם`;
+  const mealTitle = (m: Meal, j: number) => `${m.slot ? SLOT_NAME[m.slot] : `ארוחה ${j + 1}`} · ${clock(m.time)}`;
+  const kindWord = (m: Meal) => (st.kosher ? (m.type === 'm' ? ' (בשרית)' : m.type === 'd' ? ' (חלבית)' : ' (פרווה)') : '');
+  const targetsLine = () => {
+    const parts = [
+      targets.p ? `חלבון ${targets.p}` : '',
+      targets.c ? `פחמ׳ ${targets.c}` : '',
+      targets.f ? `שומן ${targets.f}` : '',
+      targets.s ? `סוכר עד ${targets.s}` : '',
+    ].filter(Boolean);
+    return parts.length ? `יעד: ${parts.join(' · ')} גרם` : '';
+  };
+  const menuText = () => {
+    if (!plan || !day) return '';
+    const out: string[] = ['🍽 התפריט שלי'];
+    plan.meals.forEach((m, j) => {
+      out.push('', `*${mealTitle(m, j)}*${kindWord(m)}`);
+      for (const it of m.items) {
+        const fd = foodById(it.foodId);
+        if (fd) out.push(`• ${fd.name} – ${amountOf(it, fd)}`);
+      }
+    });
+    out.push('', `*סה״כ ליום:* ${macroLine(day)}`);
+    const tl = targetsLine();
+    if (tl) out.push(tl);
+    return out.join('\n');
+  };
+  const esc = (x: string) => x.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const menuHtml = () => {
+    if (!plan || !day) return '';
+    const meals = plan.meals
+      .map((m, j) => {
+        const rows = m.items
+          .map((it) => {
+            const fd = foodById(it.foodId);
+            return fd ? `<tr><td>${esc(fd.name)}</td><td class="n">${esc(amountOf(it, fd))}</td></tr>` : '';
+          })
+          .join('');
+        return `<div class="meal"><h2>${esc(mealTitle(m, j))}${esc(kindWord(m))}</h2><table>${rows}</table><p class="sub">${esc(macroLine(totalsOf(m.items, foodById)))}</p></div>`;
+      })
+      .join('');
+    return `<!doctype html><html dir="rtl" lang="he"><head><meta charset="utf-8"><style>
+body{font-family:sans-serif;direction:rtl;margin:28px;color:#222}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:0 0 6px}
+.meal{border:1px solid #ccc;border-radius:8px;padding:10px 14px;margin:12px 0;page-break-inside:avoid}
+table{width:100%;border-collapse:collapse}td{padding:3px 0;font-size:14px}td.n{text-align:left;white-space:nowrap}
+.sub{color:#666;font-size:12px;margin:6px 0 0}.day{font-weight:bold;margin-top:16px}
+</style></head><body><h1>🍽 התפריט שלי</h1><p class="sub">${esc(targetsLine())}</p>${meals}
+<p class="day">סה״כ ליום: ${esc(macroLine(day))}</p><p class="sub">הערכים בקירוב, לפי טבלאות תזונה. כמויות של מזון מבושל – אחרי בישול.</p></body></html>`;
+  };
+  const shareText = () => {
+    Share.share({ message: menuText() }).catch(() => {});
+  };
+  const sharePdf = async () => {
+    try {
+      const { uri } = await Print.printToFileAsync({ html: menuHtml() });
+      let file = uri;
+      try {
+        const dest = `${FileSystem.cacheDirectory}תפריט.pdf`;
+        await FileSystem.deleteAsync(dest, { idempotent: true });
+        await FileSystem.moveAsync({ from: uri, to: dest });
+        file = dest;
+      } catch {}
+      await Sharing.shareAsync(file, { mimeType: 'application/pdf', dialogTitle: 'שיתוף התפריט', UTI: 'com.adobe.pdf' });
+    } catch (e: any) {
+      Alert.alert('שיתוף התפריט', 'לא הצלחתי ליצור PDF: ' + (e?.message ?? ''));
+    }
+  };
+  const shareMenu = () =>
+    Alert.alert('📤 שיתוף התפריט', 'איך לשתף?', [
+      { text: 'ביטול', style: 'cancel' },
+      { text: '📄 PDF', onPress: sharePdf },
+      { text: '💬 טקסט (ווטסאפ)', onPress: shareText },
+    ]);
+
   const mealCard = (m: Meal, j: number) => {
     const t = totalsOf(m.items, foodById);
     const badge = st.kosher ? (m.type === 'm' ? '🍗 בשרית' : m.type === 'd' ? '🥛 חלבית' : '🥗 פרווה') : null;
@@ -193,7 +273,7 @@ export default function NutritionPane({ dataVersion }: { active: boolean; dataVe
       <View key={j} style={styles.card}>
         <View style={[styles.row, { marginBottom: 4 }]}>
           <Text style={[styles.subTitle, styles.flex1, { marginBottom: 0 }]}>
-            {m.slot ? SLOT_NAME[m.slot] : `ארוחה ${j + 1}`} · {clock(m.time)}
+            {mealTitle(m, j)}
           </Text>
           {badge ? <Text style={s.badge}>{badge}</Text> : null}
         </View>
@@ -204,7 +284,7 @@ export default function NutritionPane({ dataVersion }: { active: boolean; dataVe
           return (
             <View key={it.foodId} style={s.itemRow}>
               <Text style={[styles.itemTitle, styles.flex1]}>• {fd.name}</Text>
-              <Text style={s.amount}>{it.count && fd.unit ? `${fd.unit[0]} × ${it.count} (${r0(it.grams)} גרם)` : `${r0(it.grams)} גרם`}</Text>
+              <Text style={s.amount}>{amountOf(it, fd)}</Text>
             </View>
           );
         })}
@@ -451,6 +531,9 @@ export default function NutritionPane({ dataVersion }: { active: boolean; dataVe
             {dayCard()}
             <TouchableOpacity style={[styles.grayBtn, { marginBottom: 8 }]} onPress={() => build(st.variant + 1)} disabled={busy}>
               <Text style={styles.grayBtnText}>🔄 תפריט אחר מאותם מזונות</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={[styles.grayBtn, { marginBottom: 8 }]} onPress={shareMenu} disabled={busy}>
+              <Text style={styles.grayBtnText}>📤 שתף תפריט (ווטסאפ / PDF)</Text>
             </TouchableOpacity>
             <Text style={styles.hintText}>הערכים בקירוב, לפי טבלאות תזונה. כמויות של מזון מבושל – אחרי בישול.</Text>
           </>
