@@ -76,7 +76,14 @@ object RingScheduler {
    * Next ring time strictly after [from]. weekAnchor (epoch-day of a Sunday, 0 = every week) makes it ring
    * every other week; skipHolidays skips Israeli holidays.
    */
-  fun computeNext(hour: Int, minute: Int, daysMask: Int, weekAnchor: Long, skipHolidays: Boolean, from: Long): Long {
+  fun computeNext(hour: Int, minute: Int, daysMask: Int, weekAnchor: Long, skipHolidays: Boolean, from: Long): Long =
+    computeNext(hour, minute, daysMask, weekAnchor, skipHolidays, emptySet(), emptySet(), from)
+
+  /** offDays: extra days (yyyy-MM-dd) without ringing; onDays: holidays the user un-marked (rings anyway). */
+  fun computeNext(
+    hour: Int, minute: Int, daysMask: Int, weekAnchor: Long, skipHolidays: Boolean,
+    offDays: Set<String>, onDays: Set<String>, from: Long
+  ): Long {
     val base = Calendar.getInstance().apply {
       timeInMillis = from
       set(Calendar.HOUR_OF_DAY, hour)
@@ -92,7 +99,11 @@ object RingScheduler {
       val bit = c.get(Calendar.DAY_OF_WEEK) - 1 // Sunday = 0
       if (daysMask != 0 && (daysMask and (1 shl bit)) == 0) continue
       if (biweekly && Math.floorMod(Math.floorDiv(epochDay(c) - weekAnchor, 7L), 2L) != 0L) continue
-      if (skipHolidays && daysMask != 0 && Holidays.nameAt(c.timeInMillis).isNotEmpty()) continue
+      if (daysMask != 0 && (offDays.isNotEmpty() || skipHolidays)) {
+        val ymd = ymd(c)
+        if (offDays.contains(ymd)) continue
+        if (skipHolidays && !onDays.contains(ymd) && Holidays.nameAt(c.timeInMillis).isNotEmpty()) continue
+      }
       return c.timeInMillis
     }
     return base.timeInMillis + 24L * 60 * 60 * 1000
@@ -107,10 +118,21 @@ object RingScheduler {
     return Math.floorDiv(u.timeInMillis, 86_400_000L)
   }
 
+  private fun ymd(c: Calendar): String =
+    String.format(java.util.Locale.US, "%04d-%02d-%02d", c.get(Calendar.YEAR), c.get(Calendar.MONTH) + 1, c.get(Calendar.DAY_OF_MONTH))
+
+  private fun stringSet(ring: JSONObject, key: String): Set<String> {
+    val arr = ring.optJSONArray(key) ?: return emptySet()
+    val out = HashSet<String>()
+    for (i in 0 until arr.length()) out.add(arr.optString(i))
+    return out
+  }
+
   fun computeNext(ring: JSONObject, from: Long): Long =
     computeNext(
       ring.optInt("hour"), ring.optInt("minute"), ring.optInt("daysMask", 0),
-      ring.optLong("weekAnchor", 0L), ring.optBoolean("skipHolidays", false), from
+      ring.optLong("weekAnchor", 0L), ring.optBoolean("skipHolidays", false),
+      stringSet(ring, "offDays"), stringSet(ring, "onDays"), from
     )
 
   fun schedule(ctx: Context, ring: JSONObject) {

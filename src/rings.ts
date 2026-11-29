@@ -85,6 +85,8 @@ function occurrenceAfter(a: AlarmClock, from: number): number {
     daysMask: daysMask(a.days),
     weekAnchor: a.everyOtherWeek ? a.weekAnchor ?? 0 : 0,
     skipHolidays: !!a.skipHolidays,
+    offDays: a.offDays ?? [],
+    onDays: a.onDays ?? [],
   };
   const native = GeoAlarm.computeNextRing(spec, from);
   if (native > from) return native;
@@ -115,12 +117,30 @@ export function alarmPlainNext(a: AlarmClock): number {
   return occurrenceAfter(a, Date.now());
 }
 
-/** Holiday that a holiday-skipping alarm will skip next ('' if none before its next ring). */
+/** Is this local day (YYYY-MM-DD) one the alarm won't ring on (calendar)? Returns the reason, or ''. */
+export function offDayReason(a: AlarmClock, ymd: string, at: number): string {
+  if (a.offDays?.includes(ymd)) return 'יום שסימנת';
+  if (a.skipHolidays && !a.onDays?.includes(ymd)) return GeoAlarm.holidayName(at);
+  return '';
+}
+
+/** A marked day the alarm will skip before its next ring ('' if none). */
 export function skippedHolidayBefore(a: AlarmClock, nextAt: number): string {
-  if (!a.skipHolidays || a.days.length === 0 || !nextAt) return '';
-  const plain = occurrenceAfter({ ...a, skipHolidays: false }, Date.now());
+  if (a.days.length === 0 || !nextAt || (!a.skipHolidays && !a.offDays?.length)) return '';
+  const plain = occurrenceAfter({ ...a, skipHolidays: false, offDays: [] }, Date.now());
   if (!plain || plain >= nextAt) return '';
-  return GeoAlarm.holidayName(plain);
+  const d = new Date(plain);
+  const ymd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return offDayReason(a, ymd, plain);
+}
+
+/** Does the alarm (by its weekdays and every-other-week) ring on this local date at all? */
+export function alarmRingsOnWeekday(a: AlarmClock, d: Date): boolean {
+  if (!a.days.includes(d.getDay())) return false;
+  if (a.everyOtherWeek && a.weekAnchor) {
+    return ((Math.floor((epochDay(d) - a.weekAnchor) / 7) % 2) + 2) % 2 === 0;
+  }
+  return true;
 }
 
 /** Schedules the alarm; returns when it will ring (0 = not scheduled). */
@@ -144,6 +164,8 @@ export async function scheduleAlarmClock(a: AlarmClock): Promise<number> {
     minute: a.minute,
     weekAnchor: a.days.length && a.everyOtherWeek ? a.weekAnchor ?? 0 : 0,
     skipHolidays: !!a.skipHolidays && a.days.length > 0,
+    offDays: a.days.length ? a.offDays ?? [] : [],
+    onDays: a.days.length ? a.onDays ?? [] : [],
     challenge: a.challenge ?? 'none',
     speak: !!a.speak,
   });

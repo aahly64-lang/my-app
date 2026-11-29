@@ -226,6 +226,10 @@ export interface AlarmClock {
   skipNext?: number;
   /** don't ring on Israeli holidays (Hebrew calendar) */
   skipHolidays?: boolean;
+  /** days (YYYY-MM-DD) the user marked in the calendar: no ring */
+  offDays?: string[];
+  /** holidays the user un-marked in the calendar: rings anyway */
+  onDays?: string[];
   /** what must be done to stop the ring (default: just press stop) */
   challenge?: 'none' | 'math' | 'shake';
   /** after stopping: read aloud the time and today's tasks */

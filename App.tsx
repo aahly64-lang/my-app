@@ -30,6 +30,7 @@ import SetupScreen, { allAlarmPermissionsOk } from './src/SetupScreen';
 import WorkoutsTab, { SharedLink, extractUrl } from './src/WorkoutsTab';
 import TasksTab, { countDueToday } from './src/TasksTab';
 import { AlarmWhen, NextAlarmLine } from './src/AlarmBits';
+import OffDaysCalendar from './src/OffDaysCalendar';
 import SearchScreen from './src/SearchScreen';
 import { openDoc } from './src/docLinks';
 import { Pane, WhenOpen, markTabPress } from './src/perf';
@@ -445,6 +446,11 @@ function AppInner({
   const [alarms, setAlarms] = useState<AlarmClock[]>([]);
   const [alarmForm, setAlarmForm] = useState<AlarmClock | null>(null);
   const [alarmFormIsNew, setAlarmFormIsNew] = useState(false);
+  const [offCalOpen, setOffCalOpen] = useState(false);
+  const alarmFormOpen = !!alarmForm;
+  useEffect(() => {
+    if (!alarmFormOpen) setOffCalOpen(false);
+  }, [alarmFormOpen]);
 
   // --- timer ---
   const [timerMinutes, setTimerMinutes] = useState('3');
@@ -897,7 +903,7 @@ function AppInner({
       a.date = undefined;
       if (a.everyOtherWeek && !a.weekAnchor) a.weekAnchor = weekSunday(Date.now());
     } else {
-      a = { ...a, everyOtherWeek: false, skipHolidays: false, skipNext: undefined };
+      a = { ...a, everyOtherWeek: false, skipHolidays: false, offDays: undefined, onDays: undefined, skipNext: undefined };
     }
     // A skip chosen for another time/day (the alarm was changed) no longer applies.
     if (a.skipNext && a.skipNext !== alarmPlainNext({ ...a, skipNext: undefined })) a.skipNext = undefined;
@@ -1495,7 +1501,7 @@ function AppInner({
                       {a.snoozeEnabled
                         ? ` · נודניק ${a.snoozeMin} דק' ${a.snoozeCount < 0 ? '(ללא הגבלה)' : `×${a.snoozeCount}`}`
                         : ' · בלי נודניק'}
-                      {a.days.length && a.skipHolidays ? ' · 🕎 בלי חגים' : ''}
+                      {a.days.length && (a.skipHolidays || a.offDays?.length) ? ' · 📅 ימים בלי צלצול' : ''}
                       {a.challenge === 'math' ? ' · 🧮' : a.challenge === 'shake' ? ' · 📳' : ''}
                       {a.speak ? ' · 🔊' : ''}
                     </Text>
@@ -1915,19 +1921,26 @@ function AppInner({
                   </View>
                 ) : null}
 
-                <View style={styles.switchRowPlain}>
-                  <Text style={styles.label}>לא לצלצל בחגים</Text>
-                  <Switch
-                    trackColor={{ false: c.switchOff, true: c.accent }}
-                    thumbColor="#FFFFFF"
-                    value={!!alarmForm.skipHolidays}
-                    onValueChange={(v) => setAlarmForm({ ...alarmForm, skipHolidays: v })}
-                  />
-                </View>
-                {alarmForm.skipHolidays ? (
-                  <Text style={styles.hintText}>
-                    לפי לוח השנה העברי: ראש השנה, יום כיפור, סוכות, שמחת תורה, פסח, שביעי של פסח, שבועות ויום העצמאות.
+                <TouchableOpacity
+                  style={[styles.grayBtn, { marginTop: 8, marginBottom: 8 }]}
+                  onPress={() => {
+                    // First time: the holidays come already marked (the user can un-mark them).
+                    if (!offCalOpen && alarmForm.skipHolidays === undefined) setAlarmForm({ ...alarmForm, skipHolidays: true });
+                    setOffCalOpen((v) => !v);
+                  }}
+                >
+                  <Text style={styles.grayBtnText}>
+                    📅 ימים בלי צלצול
+                    {alarmForm.skipHolidays || alarmForm.offDays?.length
+                      ? ` (${[alarmForm.skipHolidays ? 'חגים' : '', alarmForm.offDays?.length ? `${alarmForm.offDays.length} ימים שסימנת` : '']
+                          .filter(Boolean)
+                          .join(' + ')})`
+                      : ''}
+                    {offCalOpen ? '  ▲' : '  ▼'}
                   </Text>
+                </TouchableOpacity>
+                {offCalOpen ? (
+                  <OffDaysCalendar alarm={alarmForm} onChange={(p) => setAlarmForm((f) => (f ? { ...f, ...p } : f))} />
                 ) : null}
               </>
             )}
