@@ -28,7 +28,8 @@ const clock = (min: number) => {
   const m = ((Math.round(min) % 1440) + 1440) % 1440;
   return hhmm(Math.floor(m / 60), m % 60);
 };
-const per100 = (f: Food) => `100 גרם: ${r0(f.kcal)} קל׳ · חלבון ${f.p} · פחמ׳ ${f.c} · שומן ${f.f} · סוכר ${f.s}`;
+const per100 = (f: Food) =>
+  `100 גרם: ${r0(f.kcal)} קל׳ · חלבון ${f.p} · פחמ׳ ${f.c} · שומן ${f.f} · סוכר ${f.sugarUnknown ? '?' : f.s}`;
 
 type CustomDraft = { id?: string; name: string; kind: FoodKind; p: string; c: string; f: string; s: string; kcal: string };
 
@@ -58,6 +59,8 @@ export default function NutritionPane({ dataVersion }: { active: boolean; dataVe
     const m = new Map(allFoods.map((f) => [f.id, f]));
     return (id: string) => m.get(id);
   }, [allFoods]);
+  const normName = useMemo(() => new Map(allFoods.map((f) => [f.id, norm(f.name)])), [allFoods]);
+  const nn = (f: Food) => normName.get(f.id) ?? f.name;
   const visible = (f: Food) => !st.kosher || f.kosher;
   const selectedFoods = st.selected.map(foodById).filter((f): f is Food => !!f);
 
@@ -79,11 +82,16 @@ export default function NutritionPane({ dataVersion }: { active: boolean; dataVe
     update({ selected: st.selected.includes(id) ? st.selected.filter((x) => x !== id) : [...st.selected, id] });
 
   const q = query.trim();
-  const results = q
-    ? allFoods.filter((f) => visible(f) && norm(f.name).includes(norm(q))).slice(0, 40)
+  // every word must appear (e.g. "חזה עוף צלוי"); the common list and own foods come first
+  const words = norm(q).split(/\s+/).filter(Boolean);
+  const matches = q
+    ? allFoods.filter((f) => visible(f) && words.every((w) => nn(f).includes(w)))
     : cat
       ? allFoods.filter((f) => visible(f) && f.cat === cat)
       : [];
+  const rank = (f: Food) => (f.custom ? 0 : f.common ? 1 : nn(f).startsWith(words[0] ?? '') ? 2 : 3);
+  const LIMIT = 60;
+  const results = [...matches].sort((a, b) => rank(a) - rank(b) || a.name.length - b.name.length).slice(0, LIMIT);
   const cats = [...FOOD_CATS, ...(st.custom.length ? [MY_CAT] : [])];
 
   const openCustom = (f?: Food) =>
@@ -271,7 +279,7 @@ export default function NutritionPane({ dataVersion }: { active: boolean; dataVe
             style={styles.input}
             value={query}
             onChangeText={setQuery}
-            placeholder="חיפוש מזון (למשל: חזה עוף, אורז, קוטג׳)"
+            placeholder="חיפוש מתוך כ-4,500 מזונות (למשל: חזה עוף צלוי)"
             placeholderTextColor={c.muted}
           />
           {!q ? (
@@ -303,6 +311,11 @@ export default function NutritionPane({ dataVersion }: { active: boolean; dataVe
               </TouchableOpacity>
             );
           })}
+          {matches.length > LIMIT ? (
+            <Text style={styles.hintText}>
+              מוצגים {LIMIT} מתוך {matches.length}. {q ? 'הוסף עוד מילה כדי לצמצם (למשל "מבושל", "צלוי", "3%").' : 'חפש כדי למצוא מזון מסוים.'}
+            </Text>
+          ) : null}
           {q && results.length === 0 ? <Text style={styles.itemSub}>לא נמצא. אפשר להוסיף אותו בעצמך:</Text> : null}
           {q || cat === MY_CAT ? null : <Text style={styles.hintText}>בחר קטגוריה או חפש, ולחץ על מזון כדי לסמן אותו.</Text>}
           <TouchableOpacity style={[styles.grayBtn, { marginTop: 8 }]} onPress={() => openCustom()}>

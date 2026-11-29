@@ -2,6 +2,8 @@
 // approximate, from public nutrition tables (USDA FoodData Central and Israeli product labels).
 // kind: m = meat (בשרי), d = dairy (חלבי), p = parve (פרווה). The name is the id – don't rename.
 
+import TZAMERET from './foodsDb.json';
+
 export type FoodKind = 'm' | 'd' | 'p';
 
 export interface Food {
@@ -18,6 +20,8 @@ export interface Food {
   unit?: [string, number]; // e.g. ['ביצה', 55] → shown as a count
   max: number; // most grams per day the calculator will use
   custom?: boolean;
+  common?: boolean; // one of the short hand-picked list (shown first)
+  sugarUnknown?: boolean;
 }
 
 type Row = [string, FoodKind, number, number, number, number, number, ([string, number] | null)?, boolean?];
@@ -243,9 +247,7 @@ const TABLE: [string, number, Row[]][] = [
   ]],
 ];
 
-export const FOOD_CATS = TABLE.map(([cat]) => cat);
-
-export const FOODS: Food[] = TABLE.flatMap(([cat, max, rows]) =>
+const COMMON: Food[] = TABLE.flatMap(([cat, max, rows]) =>
   rows.map(([name, kind, kcal, p, c, f, s, unit, kosher]) => ({
     id: name,
     name,
@@ -260,7 +262,40 @@ export const FOODS: Food[] = TABLE.flatMap(([cat, max, rows]) =>
     unit: unit ?? undefined,
     // dried fruit and sweets are dense: keep them small
     max: s > 40 && cat !== 'שמנים ורטבים' ? 80 : max,
+    common: true,
   }))
 );
+
+/** Most grams per day per category, for the big table too. */
+const CAT_MAX: Record<string, number> = {
+  ...Object.fromEntries(TABLE.map(([cat, max]) => [cat, max])),
+  'מנות ומרקים': 600,
+  'מתוקים וחטיפים': 100,
+  'משקאות': 500,
+};
+
+// Israeli Ministry of Health national nutrition table (צמרת), built by scripts/build-foods.py.
+type DbRow = [string, string, FoodKind, number, number, number, number, number, number, string?, number?];
+const seen = new Set(COMMON.map((f) => f.id));
+const BIG: Food[] = (TZAMERET as unknown as DbRow[])
+  .filter((r) => !seen.has(r[0]))
+  .map(([name, cat, kind, kcal, p, c, f, s, kosher, unitLabel, unitG]) => ({
+    id: name,
+    name,
+    cat,
+    kind,
+    kcal,
+    p,
+    c,
+    f,
+    s: s < 0 ? 0 : s,
+    sugarUnknown: s < 0 || undefined,
+    kosher: kosher === 1,
+    unit: unitLabel && unitG ? ([unitLabel, unitG] as [string, number]) : undefined,
+    max: (s > 40 && cat !== 'שמנים ורטבים' ? 80 : CAT_MAX[cat]) ?? 400,
+  }));
+
+export const FOODS: Food[] = [...COMMON, ...BIG];
+export const FOOD_CATS = [...new Set(FOODS.map((f) => f.cat))];
 
 export const KIND_LABEL: Record<FoodKind, string> = { m: 'בשרי', d: 'חלבי', p: 'פרווה' };

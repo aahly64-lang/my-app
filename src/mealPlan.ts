@@ -52,6 +52,9 @@ const PORTION: Record<string, number> = {
   'שמנים ורטבים': 10,
   'חלבון וחטיפים': 35,
   'משקאות ומאכלים': 200,
+  'מנות ומרקים': 250,
+  'מתוקים וחטיפים': 50,
+  'משקאות': 250,
 };
 
 export function totalsOf(items: MealItem[], foodById: (id: string) => Food | undefined): Totals {
@@ -203,7 +206,7 @@ function splitMeals(foods: Food[], x: number[], allowed: boolean[][], t: Targets
 /** Grams → shown amount: units (½ steps) for foods with a unit, else 5 g steps. */
 function roundItem(fd: Food, g100: number): MealItem | null {
   const grams = g100 * 100;
-  if (fd.unit) {
+  if (fd.unit && fd.unit[1] <= 150) {
     // small units (an egg, a slice) in whole numbers, bigger ones (a pita, a banana) in halves
     const steps = fd.unit[1] < 60 ? 1 : 2;
     const count = Math.round((grams / fd.unit[1]) * steps) / steps;
@@ -315,7 +318,7 @@ export function makePlan(inp: PlanInput): Plan {
 
 /** Foods that help close a gap in this nutrient (most of it per calorie). */
 export function helpersFor(k: 'p' | 'c' | 'f', kosher: boolean, exclude: Set<string>): Food[] {
-  return FOODS.filter((f) => (!kosher || f.kosher) && !exclude.has(f.id) && f.kcal > 0 && f[k] > 0)
+  return FOODS.filter((f) => f.common && (!kosher || f.kosher) && !exclude.has(f.id) && f.kcal > 0 && f[k] > 0)
     .sort((a, b) => b[k] / b.kcal - a[k] / a.kcal)
     .slice(0, 3);
 }
