@@ -40,6 +40,7 @@ export interface BackupData {
   taskTemplates?: TaskTemplate[];
   exercises?: Exercise[];
   workoutLog?: WorkoutEntry[];
+  restPresets?: number[];
 }
 
 const BACKUP_APP_ID = 'avi-personal-board';
@@ -106,6 +107,7 @@ export function parseBackup(raw: string): BackupData | null {
       taskTemplates: Array.isArray(parsed.taskTemplates) ? parsed.taskTemplates : undefined,
       exercises: Array.isArray(parsed.exercises) ? parsed.exercises : undefined,
       workoutLog: Array.isArray(parsed.workoutLog) ? parsed.workoutLog : undefined,
+      restPresets: Array.isArray(parsed.restPresets) ? parsed.restPresets : undefined,
     };
   } catch {
     Alert.alert('השחזור נכשל', 'לא הצלחתי לקרוא את קובץ הגיבוי.');

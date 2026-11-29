@@ -503,6 +503,7 @@ export interface Exercise {
   id: string;
   name: string;
   videoId?: string; // a WorkoutLink id from the video library ("how to do it")
+  group?: string; // muscle group name (חזה, גב…) for grouping the list
   createdAt: number;
 }
 export interface WorkoutSet {
@@ -525,3 +526,21 @@ export const loadExercises = async () => (await readJson<Exercise[]>(EXERCISES_K
 export const saveExercises = (e: Exercise[]) => writeJson(EXERCISES_KEY, e);
 export const loadWorkoutLog = async () => (await readJson<WorkoutEntry[]>(WORKOUT_LOG_KEY)) ?? [];
 export const saveWorkoutLog = (l: WorkoutEntry[]) => writeJson(WORKOUT_LOG_KEY, l);
+export const REST_PRESETS_KEY = '@avi_rest_presets_v1';
+export const DEFAULT_REST_PRESETS = [45, 60, 90, 120, 180];
+export const loadRestPresets = async () => (await readJson<number[]>(REST_PRESETS_KEY)) ?? DEFAULT_REST_PRESETS;
+export const saveRestPresets = (p: number[]) => writeJson(REST_PRESETS_KEY, p);
+export interface TrainingPrefs {
+  autoRest: boolean; // start the rest timer after "done"
+  lastRest: number; // seconds, the last rest time used
+  collapsed: string[]; // folded muscle groups
+  addGroup?: string; // group chosen for new exercises
+}
+export const TRAINING_PREFS_KEY = '@avi_training_prefs_v1';
+export const loadTrainingPrefs = async (): Promise<TrainingPrefs> => ({
+  autoRest: false,
+  lastRest: 90,
+  collapsed: [],
+  ...((await readJson<Partial<TrainingPrefs>>(TRAINING_PREFS_KEY)) ?? {}),
+});
+export const saveTrainingPrefs = (p: TrainingPrefs) => writeJson(TRAINING_PREFS_KEY, p);
