@@ -15,37 +15,15 @@ jobs:
       - uses: actions/checkout@v4
       - name: Download from data.gov.il
         run: |
-          mkdir -p data/tzameret
-          cd data/tzameret
+          mkdir -p data/tzameret && cd data/tzameret
+          B=https://data.gov.il/dataset/d4f9c425-d657-4852-bd58-0cceb96a5f6d/resource
           UA="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36"
-          for q in "%D7%A6%D7%9E%D7%A8%D7%AA" "tzameret" "food%20composition"; do
-            curl -sSL -A "$UA" "https://data.gov.il/api/3/action/package_search?q=$q&rows=10" -o "search-$RANDOM.json" || true
-          done
+          curl -sSL -A "$UA" -m 300 "$B/c3cb0630-0650-46c1-a068-82d575c094b2/download/moh_mitzrachim.csv" -o mitzrachim.csv
+          curl -sSL -A "$UA" -m 300 "$B/98fb46fe-e8de-4067-94d2-b0a8ea4269da/download/moh_yehidot_mida.csv" -o yehidot.csv
+          curl -sSL -A "$UA" -m 300 "$B/755d28c0-75f7-40e1-9c8c-ecdd106f9b2d/download/moh_yehidot_mida_lemitzrachim.csv" -o yehidot_lemitzrachim.csv
+          curl -sSL -A "$UA" -m 300 "$B/b9125bf7-cf1b-4faa-bf5c-43aa04fe4210/download/-27.4.2022.xlsx" -o mivne_mitzrachim.xlsx
           ls -la
-          python3 - <<'PY'
-          import json, glob, subprocess, os
-          seen = set()
-          out = []
-          for fn in glob.glob('search-*.json'):
-              try:
-                  d = json.load(open(fn))
-              except Exception as e:
-                  print('bad json', fn, e); print(open(fn, errors='ignore').read()[:500]); continue
-              for p in d.get('result', {}).get('results', []):
-                  for r in p.get('resources', []):
-                      if r['id'] in seen: continue
-                      seen.add(r['id'])
-                      out.append({'pkg': p.get('name'), 'pkgTitle': p.get('title'), 'id': r['id'], 'name': r.get('name'), 'format': r.get('format'), 'url': r.get('url'), 'size': r.get('size')})
-          json.dump(out, open('resources.json', 'w'), ensure_ascii=False, indent=1)
-          for r in out:
-              print(r)
-              t = (r['pkgTitle'] or '') + (r['name'] or '')
-              if ('צמרת' in t or 'tzameret' in t.lower() or 'מזון' in t) and (r['format'] or '').upper() in ('CSV', 'XLSX', 'XLS', 'JSON', 'ZIP'):
-                  fn = r['id'] + '.' + (r['format'] or 'bin').lower()
-                  subprocess.run(['curl', '-sSL', '-A', os.environ.get('UA', 'Mozilla/5.0'), '-m', '300', r['url'], '-o', fn])
-                  print('downloaded', fn, os.path.getsize(fn) if os.path.exists(fn) else -1)
-          PY
-          ls -la
+          head -c 600 mitzrachim.csv
       - name: Commit
         run: |
           git config user.name "github-actions"
@@ -54,3 +32,4 @@ jobs:
           git add data/tzameret
           git commit -m "data: Tzameret raw download [skip ci]" || echo nothing
           git push
+# run 2
