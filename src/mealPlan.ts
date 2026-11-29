@@ -44,8 +44,9 @@ export type Totals = { kcal: number; p: number; c: number; f: number; s: number 
 
 export const SLOT_NAME: Record<Slot, string> = { b: 'ארוחת בוקר', l: 'ארוחת צהריים', d: 'ארוחת ערב', s: 'ארוחת ביניים' };
 const KEYS = ['p', 'c', 'f'] as const;
-/** Protein matters most: its gap costs 3× a gap in carbs or fat. */
-const KW: Record<(typeof KEYS)[number], number> = { p: 3, c: 1, f: 1 };
+/** Protein matters most, then carbs; going OVER a target costs much less than falling short. */
+const KW: Record<(typeof KEYS)[number], number> = { p: 3, c: 2, f: 1 };
+const OVER_W = 0.35;
 /** Within this many grams of a target counts as reached (same rule as the day card). */
 const tolOf = (T: number) => Math.max(5, T * 0.06);
 
@@ -336,9 +337,22 @@ export function makePlan(inp: PlanInput): Plan {
       const sd = pick(side, 'fruit');
       if (sd) add(sd, role(sd));
       if (!items.length) {
-        const any = pick([...cand('snack'), ...cand('carb'), ...cand('drink')], 'snack');
+        // nothing snack-like in the list: tuna, oats, bread… whatever fits (repeats are fine here)
+        const any = pick([...cand('protein'), ...cand('snack'), ...cand('carb'), ...cand('drink')], 'carb');
         if (any) add(any, role(any));
       }
+      if (!items.length) {
+        // still nothing: take any protein or carb from the list rather than leave the meal empty
+        const any = pick(
+          foods.filter((f) => ['protein', 'carb', 'dish'].includes(role(f)) && kindOk(f) && (dairyOk || f.kind !== 'd')),
+          'carb',
+        );
+        if (any) {
+          const [lb, ub] = bounds(any, role(any), 'l');
+          items.push({ f: any, role: role(any), lb, ub: Math.min(ub, 150) });
+        }
+      }
+      if (!items.some((x) => x.f.kind === 'd' || x.f.cat === 'ביצים' || x.role === 'fruit')) missing.push({ role: 'protein', slot });
     }
     // vegetables: a fixed salad-size amount
     const vegItems = items.filter((x) => x.role === 'veg');
@@ -424,7 +438,8 @@ export function makePlan(inp: PlanInput): Plan {
 
   // ---------- rounded amounts, then close the gaps from the user's own list ----------
   type Cell = { j: number; f: Food; role: Role; g: number; lb: number; ub: number; step: number; fixed: boolean };
-  const stepOf = (f: Food, r: Role) => (f.unit && f.unit[1] <= 150 ? (f.unit[1] < 60 ? f.unit[1] : f.unit[1] / 2) : r === 'veg' ? 10 : 5);
+  const stepOf = (f: Food, r: Role) =>
+    f.unit && f.unit[1] <= 150 ? (f.unit[1] < 60 && !(r === 'fat' && f.f > 80) ? f.unit[1] : f.unit[1] / 2) : r === 'veg' ? 10 : 5;
   const snap = (g: number, st: number, lb: number, ub: number) => {
     const lo = Math.ceil(lb / st - 1e-9) * st;
     const hi = Math.max(lo, Math.floor(ub / st + 1e-9) * st);
@@ -456,14 +471,19 @@ export function makePlan(inp: PlanInput): Plan {
     let e = 0;
     for (const k of keys) {
       const T = t[k]!;
-      const d = Math.max(0, Math.abs(day[k] - T) - tolOf(T));
-      e += (KW[k] * d * d) / (T * T);
+      const diff = day[k] - T;
+      const d = Math.max(0, Math.abs(diff) - tolOf(T) / 2); // aim well inside the "reached" range
+      e += ((diff > 0 ? OVER_W : 1) * KW[k] * d * d) / (T * T);
       per.forEach((pm, j) => {
         const share = (T * weightOf(meals[j].slot)) / wSum;
         e += (KW[k] * 0.05 * (pm[k] - share) ** 2) / (T * T);
       });
     }
-    if (t.s && day.s > t.s) e += (day.s - t.s) ** 2 / (t.s * t.s);
+    if (t.s) {
+      // sugar from the fixed vegetables can't be avoided; count only what comes above it
+      const cap = Math.max(t.s, fixedDay.s);
+      if (day.s > cap) e += (day.s - cap) ** 2 / Math.max(t.s, 25) ** 2;
+    }
     return { e, day };
   };
   const climb = () => {
@@ -477,7 +497,14 @@ export function makePlan(inp: PlanInput): Plan {
         for (const dir of [1, -1]) {
           let ng = c.g + dir * c.step;
           // a fruit, a sweet or a snack's fat may be dropped altogether (e.g. to keep sugar under the limit)
-          if (ng < c.lb - 1e-9 && dir < 0 && c.g > 0 && (c.role === 'fruit' || c.role === 'snack' || (c.role === 'fat' && meals[c.j].slot === 's'))) ng = 0;
+          if (
+            ng < c.lb - 1e-9 &&
+            dir < 0 &&
+            c.g > 0 &&
+            (c.role === 'fruit' || c.role === 'snack' || c.role === 'fat') &&
+            cells.some((o) => o !== c && o.j === c.j && o.g > 0)
+          )
+            ng = 0;
           else if (ng < c.lb - 1e-9 || ng > c.ub + 1e-9) continue;
           if (c.g === 0 && dir > 0) ng = Math.ceil(c.lb / c.step - 1e-9) * c.step;
           const old = c.g;
@@ -550,6 +577,16 @@ export function makePlan(inp: PlanInput): Plan {
     climb();
   }
   const finalDay = score().day;
+  if (t.f && finalDay.f > t.f + tolOf(t.f))
+    warnings.push(
+      `השומן יצא ${Math.round(finalDay.f - t.f)} גרם מעל היעד: עם המזונות שבחרת אי אפשר להגיע לחלבון ולפחמימות עם פחות שומן. אפשר להעלות את יעד השומן או לבחור מזונות רזים יותר.`,
+    );
+  if (t.s && finalDay.s > t.s + 3)
+    warnings.push(
+      fixedDay.s > t.s
+        ? `יעד הסוכר (עד ${t.s} גרם) נמוך מדי: הירקות לבד נותנים כ-${Math.round(fixedDay.s)} גרם סוכר טבעי.`
+        : `הסוכר יצא ${Math.round(finalDay.s - t.s)} גרם מעל הגבול.`,
+    );
   if (keys.some((k) => finalDay[k] < t[k]! - tolOf(t[k]!)))
     warnings.push('עם המזונות שבחרת ובכמויות הגיוניות אי אפשר להגיע לכל היעד. כדאי להוסיף לרשימה מזון מההצעות למעלה ולצור תפריט שוב.');
 
@@ -590,6 +627,10 @@ export function makePlan(inp: PlanInput): Plan {
     return true;
   });
   for (const ms of uniqueMissing) {
+    if (ms.slot === 's') {
+      warnings.push('אין ברשימה מזון שמתאים לארוחת ביניים – כדאי להוסיף יוגורט, ביצה, פרי או אגוזים.');
+      continue;
+    }
     if (!roleName[ms.role]) continue;
     warnings.push(`ל${SLOT_NAME[ms.slot]} חסר ${roleName[ms.role]} – הוסף למשל ${example[`${ms.role}-${ms.slot}`] ?? ''}.`);
   }
@@ -607,12 +648,13 @@ export function helpersFor(k: 'p' | 'c' | 'f', kosher: boolean, exclude: Set<str
 export function helpersForRole(r: Role, slot: Slot, kosher: boolean, exclude: Set<string>): Food[] {
   const names: Partial<Record<string, string[]>> = {
     'protein-b': ['ביצה', 'קוטג׳ 5%', 'יוגורט יווני 0%'],
+    'protein-s': ['יוגורט יווני 0%', 'ביצה', 'בננה'],
     'protein-m': ['חזה עוף (מבושל/צלוי)', 'אמנון אפוי', 'עדשים מבושלות'],
     'carb-b': ['לחם מלא', 'פיתה', 'שיבולת שועל (יבשה)'],
     'carb-m': ['אורז לבן מבושל', 'פסטה מבושלת', 'תפוח אדמה אפוי'],
     'veg-m': ['עגבנייה', 'מלפפון', 'פלפל אדום'],
   };
-  const key = `${r}-${slot === 'b' ? 'b' : 'm'}`;
+  const key = `${r}-${slot === 'b' ? 'b' : slot === 's' && r === 'protein' ? 's' : 'm'}`;
   return (names[key] ?? [])
     .map((n) => FOODS.find((f) => f.id === n))
     .filter((f): f is Food => !!f && !exclude.has(f.id) && (!kosher || f.kosher));

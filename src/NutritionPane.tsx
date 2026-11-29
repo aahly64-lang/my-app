@@ -189,6 +189,13 @@ export default function NutritionPane({ dataVersion }: { active: boolean; dataVe
 
   const macroLine = (t: Totals) => `חלבון ${r0(t.p)} · פחמ׳ ${r0(t.c)} · שומן ${r0(t.f)} · סוכר ${r0(t.s)} · ${r0(t.kcal)} קל׳`;
 
+  const resetAll = () =>
+    Alert.alert('🗑 התחל מחדש', 'מה למחוק?', [
+      { text: 'ביטול', style: 'cancel' },
+      { text: 'נקה הכול', style: 'destructive', onPress: () => update({ plan: undefined, selected: [], variant: 0 }) },
+      { text: 'מחק רק את התפריט', onPress: () => update({ plan: undefined, variant: 0 }) },
+    ]);
+
   // ---------- share the menu (text for WhatsApp, or a PDF) ----------
   const amountOf = (it: { grams: number; count?: number }, fd: Food) =>
     it.count && fd.unit ? `${fd.unit[0]} × ${it.count} (${r0(it.grams)} גרם)` : `${r0(it.grams)} גרם`;
@@ -383,6 +390,11 @@ table{width:100%;border-collapse:collapse}td{padding:3px 0;font-size:14px}td.n{t
               ))}
             </ScrollView>
           ) : null}
+          <ScrollView
+            style={results.length > 6 ? [s.resultsBox, { borderColor: c.cardEdge }] : undefined}
+            nestedScrollEnabled
+            keyboardShouldPersistTaps="handled"
+          >
           {results.map((f) => {
             const on = st.selected.includes(f.id);
             return (
@@ -403,6 +415,7 @@ table{width:100%;border-collapse:collapse}td{padding:3px 0;font-size:14px}td.n{t
               </TouchableOpacity>
             );
           })}
+          </ScrollView>
           {matches.length > LIMIT ? (
             <Text style={styles.hintText}>
               מוצגים {LIMIT} מתוך {matches.length}. {q ? 'הוסף עוד מילה כדי לצמצם (למשל "מבושל", "צלוי", "3%").' : 'חפש כדי למצוא מזון מסוים.'}
@@ -514,9 +527,16 @@ table{width:100%;border-collapse:collapse}td{padding:3px 0;font-size:14px}td.n{t
         </View>
 
         {/* 4. build */}
-        <TouchableOpacity style={[styles.greenBtnWide, { marginBottom: 14 }]} onPress={() => build(0)} disabled={busy}>
-          {busy ? <ActivityIndicator color={c.onAccent} /> : <Text style={styles.whiteBtnTextBig}>🍽 צור תפריט</Text>}
-        </TouchableOpacity>
+        <View style={[styles.row, { marginBottom: 14, alignItems: 'stretch' }]}>
+          <TouchableOpacity style={[styles.greenBtnWide, styles.flex1, { marginBottom: 0 }]} onPress={() => build(0)} disabled={busy}>
+            {busy ? <ActivityIndicator color={c.onAccent} /> : <Text style={styles.whiteBtnTextBig}>🍽 צור תפריט</Text>}
+          </TouchableOpacity>
+          {plan || st.selected.length ? (
+            <TouchableOpacity style={[styles.grayBtn, { marginBottom: 0, marginStart: 8, justifyContent: 'center' }]} onPress={resetAll} disabled={busy}>
+              <Text style={styles.grayBtnText}>🗑 התחל מחדש</Text>
+            </TouchableOpacity>
+          ) : null}
+        </View>
 
         {/* 5. menu */}
         {plan ? (
@@ -601,6 +621,7 @@ table{width:100%;border-collapse:collapse}td{padding:3px 0;font-size:14px}td.n{t
 
 function makeStyles(c: ReturnType<typeof useTheme>) {
   return StyleSheet.create({
+    resultsBox: { maxHeight: 360, borderWidth: 1, borderRadius: 10, marginTop: 4 },
     foodRow: {
       flexDirection: 'row',
       alignItems: 'center',
