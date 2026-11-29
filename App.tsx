@@ -83,6 +83,7 @@ async function gatherBackup(): Promise<BackupData> {
     exercises: await loadExercises(),
     workoutLog: await loadWorkoutLog(),
     restPresets: await loadRestPresets(),
+    nutrition: await loadNutrition(),
   };
 }
 import { useAppStyles } from './src/appStyles';
@@ -152,6 +153,8 @@ import {
   saveWorkoutLog,
   loadRestPresets,
   saveRestPresets,
+  loadNutrition,
+  saveNutrition,
   saveTaskTemplates,
   loadTimer,
   localDateString,
@@ -1282,6 +1285,7 @@ function AppInner({
         if (data.exercises) await saveExercises(data.exercises);
         if (data.workoutLog) await saveWorkoutLog(data.workoutLog);
         if (data.restPresets) await saveRestPresets(data.restPresets);
+        if (data.nutrition) await saveNutrition(data.nutrition);
         cancelRing(TIMER_RING_ID);
         setTimer((t) => ({ ...t, endAt: null, pausedRemainingSec: null, notificationId: null }));
         await persistAreas(data.areas, data.areas.map((a) => a.id));

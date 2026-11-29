@@ -19,6 +19,7 @@ import {
   TaskTemplate,
   Exercise,
   WorkoutEntry,
+  NutritionState,
 } from './storage';
 
 export interface BackupData {
@@ -41,6 +42,7 @@ export interface BackupData {
   exercises?: Exercise[];
   workoutLog?: WorkoutEntry[];
   restPresets?: number[];
+  nutrition?: NutritionState;
 }
 
 const BACKUP_APP_ID = 'avi-personal-board';
@@ -108,6 +110,7 @@ export function parseBackup(raw: string): BackupData | null {
       exercises: Array.isArray(parsed.exercises) ? parsed.exercises : undefined,
       workoutLog: Array.isArray(parsed.workoutLog) ? parsed.workoutLog : undefined,
       restPresets: Array.isArray(parsed.restPresets) ? parsed.restPresets : undefined,
+      nutrition: parsed.nutrition && typeof parsed.nutrition === 'object' ? parsed.nutrition : undefined,
     };
   } catch {
     Alert.alert('השחזור נכשל', 'לא הצלחתי לקרוא את קובץ הגיבוי.');

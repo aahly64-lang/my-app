@@ -544,3 +544,34 @@ export const loadTrainingPrefs = async (): Promise<TrainingPrefs> => ({
   ...((await readJson<Partial<TrainingPrefs>>(TRAINING_PREFS_KEY)) ?? {}),
 });
 export const saveTrainingPrefs = (p: TrainingPrefs) => writeJson(TRAINING_PREFS_KEY, p);
+
+// ---------- meal calculator (fitness tab, "תזונה") ----------
+export interface NutritionState {
+  selected: string[]; // food ids
+  custom: import('./foods').Food[]; // foods the user added
+  targets: { p: string; c: string; f: string; s: string };
+  meals: number;
+  start: string; // HH:MM
+  gap: number; // hours between meals
+  kosher: boolean;
+  wait: number; // hours meat → dairy
+  variant: number;
+  plan?: import('./mealPlan').Plan & { key: string };
+}
+export const NUTRITION_KEY = '@avi_nutrition_v1';
+export const defaultNutrition = (): NutritionState => ({
+  selected: [],
+  custom: [],
+  targets: { p: '', c: '', f: '', s: '' },
+  meals: 4,
+  start: '08:00',
+  gap: 3,
+  kosher: false,
+  wait: 6,
+  variant: 0,
+});
+export const loadNutrition = async (): Promise<NutritionState> => ({
+  ...defaultNutrition(),
+  ...((await readJson<Partial<NutritionState>>(NUTRITION_KEY)) ?? {}),
+});
+export const saveNutrition = (n: NutritionState) => writeJson(NUTRITION_KEY, n);

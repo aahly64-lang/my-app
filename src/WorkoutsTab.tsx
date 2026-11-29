@@ -5,6 +5,7 @@ import { useAppStyles } from './appStyles';
 import { useTheme } from './theme';
 import { PopupShell, confirm } from './ui';
 import TrainingPane from './TrainingPane';
+import NutritionPane from './NutritionPane';
 import {
   WorkoutGroup,
   WorkoutLink,
@@ -806,13 +807,17 @@ function VideosPane({ dataVersion, shared, onSharedUsed, active = true }: Props)
   }
 }
 
-type Mode = 'train' | 'videos';
+type Mode = 'train' | 'videos' | 'food';
 
 /** Fitness tab: "אימונים" (training log) and "סרטונים" (the video library). Both stay mounted. */
 function WorkoutsTab(props: Props) {
   const styles = useAppStyles();
   const { active = true, shared } = props;
   const [mode, setMode] = useState<Mode>('train');
+  const [foodSeen, setFoodSeen] = useState(false); // built on first visit
+  useEffect(() => {
+    if (mode === 'food') setFoodSeen(true);
+  }, [mode]);
   // A shared link goes to the video library.
   useEffect(() => {
     if (shared) setMode('videos');
@@ -820,6 +825,7 @@ function WorkoutsTab(props: Props) {
   const tabs: [Mode, string][] = [
     ['train', '🏋️ אימונים'],
     ['videos', '🎬 סרטונים'],
+    ['food', '🥗 תזונה'],
   ];
   return (
     <View style={styles.flex1}>
@@ -836,6 +842,11 @@ function WorkoutsTab(props: Props) {
       <View style={[styles.flex1, mode !== 'videos' && { display: 'none' }]}>
         <VideosPane {...props} active={active && mode === 'videos'} />
       </View>
+      {foodSeen ? (
+        <View style={[styles.flex1, mode !== 'food' && { display: 'none' }]}>
+          <NutritionPane active={active && mode === 'food'} dataVersion={props.dataVersion} />
+        </View>
+      ) : null}
     </View>
   );
 }
