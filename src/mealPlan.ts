@@ -1,5 +1,7 @@
-// Meal calculator: grams per food to reach the daily targets, then a split into meals by time,
-// with an optional kosher rule (no dairy meal within N hours after a meat meal; dairy → meat is fine).
+// Meal calculator. First the menu is COMPOSED like real meals (by the meal's time: breakfast / lunch /
+// dinner / snack; each main meal = protein + carb + vegetables + a fat or sauce), with an optional kosher
+// rule (no dairy meal within N hours after a meat meal; dairy → meat is fine). Only then the grams of each
+// item are fitted to the daily targets.
 import { FOODS, Food } from './foods';
 
 export interface Targets {
@@ -16,46 +18,139 @@ export interface PlanInput {
   gapMin: number; // minutes between meals
   kosher: boolean;
   waitHours: number; // meat → dairy
-  variant: number; // 0 = best plan, 1.. = another menu
+  variant: number; // 0 = first menu, 1.. = another menu
 }
 export interface MealItem {
   foodId: string;
   grams: number;
   count?: number; // units (eggs, slices…) when the food has a unit
 }
+export type Slot = 'b' | 'l' | 'd' | 's'; // breakfast / lunch / dinner / snack
 export interface Meal {
   time: number; // minutes after midnight (may pass 24h)
   type: 'm' | 'd' | 'p'; // meat / dairy / parve meal
+  slot?: Slot;
   items: MealItem[];
 }
+export type Role = 'protein' | 'carb' | 'veg' | 'fat' | 'fruit' | 'snack' | 'drink' | 'dish';
 export interface Plan {
   meals: Meal[];
   warnings: string[];
+  /** roles worth adding, with the slot they're missing in (for "add" suggestions) */
+  missing?: { role: Role; slot: Slot }[];
   createdAt: number;
 }
 export type Totals = { kcal: number; p: number; c: number; f: number; s: number };
 
+export const SLOT_NAME: Record<Slot, string> = { b: 'ארוחת בוקר', l: 'ארוחת צהריים', d: 'ארוחת ערב', s: 'ארוחת ביניים' };
 const KEYS = ['p', 'c', 'f'] as const;
 
-/** A normal serving per category (g) – decides in how many meals a food appears. */
-const PORTION: Record<string, number> = {
-  'עוף והודו': 130,
-  'בשר': 130,
-  'דגים': 130,
-  'ביצים': 110,
-  'חלב וגבינות': 150,
-  'דגנים ולחם': 120,
-  'קטניות וטבעוני': 150,
-  'ירקות': 150,
-  'פירות': 150,
-  'אגוזים וזרעים': 25,
-  'שמנים ורטבים': 10,
-  'חלבון וחטיפים': 35,
-  'משקאות ומאכלים': 200,
-  'מנות ומרקים': 250,
-  'מתוקים וחטיפים': 50,
-  'משקאות': 250,
-};
+// ---------------------------------------------------------------- what a food is
+
+const has = (f: Food, re: RegExp) => re.test(f.name);
+const BREAKFAST_ONLY = /שיבולת שועל|קוואקר|דגני בוקר|גרנולה|קורנפלקס|דייסה|מוזלי|מוסלי|פצפוצי/;
+const MAIN_CARB = /אורז|פסטה|קוסקוס|בורגול|קינואה|פתיתים|אטריות|ספגטי|לזניה|ניוקי|תפוח אדמה|תפוחי אדמה|תפו"א|בטטה|צ'יפס|צ׳יפס|פירה|כוסמת|גריסים|פריקה|מג'דרה|מג׳דרה/;
+const BREAKFAST_FISH = /טונה|סרדין|הרינג|מעושן|מקרל/;
+
+export function roleOf(f: Food): Role {
+  switch (f.cat) {
+    case 'עוף והודו':
+    case 'בשר':
+    case 'דגים':
+    case 'ביצים':
+      return 'protein';
+    case 'חלב וגבינות':
+      if (has(f, /חמאה|שמנת/)) return 'fat';
+      if (has(f, /^חלב|שוקו|משקה|קפיר|מלבין|^קקאו/)) return 'drink';
+      return 'protein';
+    case 'קטניות וטבעוני':
+      if (has(f, /ממרח|חומוס \(ממרח|סלט חומוס/)) return 'fat';
+      if (has(f, /משקה|חלב סויה|חלב שקדים/)) return 'drink';
+      return 'protein';
+    case 'דגנים ולחם':
+      return has(f, /פופקורן|ביסלי|במבה/) ? 'snack' : 'carb';
+    case 'ירקות':
+      if (has(f, /^אבוקדו|^זיתים|^זית /)) return 'fat';
+      if (has(f, /^תפוח אדמה|^תפוחי אדמה|^בטטה|^תירס|צ'יפס|צ׳יפס|פירה/)) return 'carb';
+      return 'veg';
+    case 'פירות':
+      return has(f, /מיץ|נקטר/) ? 'drink' : 'fruit';
+    case 'אגוזים וזרעים':
+    case 'שמנים ורטבים':
+      return has(f, /דבש|ריבה|סילאן|^סוכר|ממרח שוקולד/) ? 'snack' : 'fat';
+    case 'חלבון וחטיפים':
+    case 'מתוקים וחטיפים':
+      return 'snack';
+    case 'משקאות':
+      return 'drink';
+    case 'משקאות ומאכלים':
+      if (has(f, /שקשוקה/)) return 'protein';
+      if (has(f, /פיצה|בורקס/)) return 'dish';
+      return 'drink';
+    case 'מנות ומרקים':
+      return 'dish';
+    default:
+      return f.p >= 10 ? 'protein' : f.c >= 15 ? 'carb' : f.f >= 30 ? 'fat' : 'veg';
+  }
+}
+
+/** Fine for breakfast? (no chicken/meat/cooked rice; oats and cereal only here or in a snack) */
+function okFor(f: Food, role: Role, slot: Slot): boolean {
+  const main = slot === 'l' || slot === 'd';
+  if (main) {
+    if (has(f, BREAKFAST_ONLY)) return false;
+    if (role === 'snack' || role === 'drink') return false;
+    if (role === 'fat' && f.cat === 'אגוזים וזרעים' && !has(f, /טחינה|שומשום|צנובר/)) return false;
+    return true;
+  }
+  // breakfast and snack
+  if (f.cat === 'עוף והודו' || f.cat === 'בשר') return has(f, /פסטרמה|נקניק/) && slot === 'b';
+  if (f.cat === 'דגים') return has(f, BREAKFAST_FISH);
+  if (role === 'carb' && has(f, MAIN_CARB)) return false;
+  if (role === 'dish') return slot === 'b' && has(f, /שקשוקה|בורקס|חביתה|פנקייק|טוסט|כריך/);
+  if (slot === 's') return ['fruit', 'snack', 'drink', 'protein', 'fat', 'carb'].includes(role) && !(role === 'fat' && f.cat === 'שמנים ורטבים');
+  return true;
+}
+
+/** Grams per meal: [least, most]. */
+function bounds(f: Food, role: Role, slot: Slot): [number, number] {
+  const unitG = f.unit && f.unit[1] <= 150 ? f.unit[1] : 0;
+  let b: [number, number];
+  switch (role) {
+    case 'protein':
+      if (f.cat === 'ביצים') b = [unitG || 55, Math.max(4 * (unitG || 55), 200)];
+      else if (f.kind === 'd') b = [60, slot === 's' ? 200 : 250];
+      else b = [80, 300];
+      break;
+    case 'carb':
+      if (has(f, BREAKFAST_ONLY)) b = [30, 100];
+      else if (f.cat === 'דגנים ולחם' && !has(f, MAIN_CARB)) b = [unitG || 30, unitG ? Math.max(unitG * 4, 120) : 130];
+      else b = [60, 350];
+      break;
+    case 'fat':
+      if (f.f > 80) b = [5, 15]; // oils, butter
+      else if (has(f, /אבוקדו/)) b = [40, 100];
+      else b = [10, 40];
+      break;
+    case 'fruit':
+      b = [80, 250];
+      break;
+    case 'snack':
+      b = [20, has(f, /אבקת חלבון|חטיף חלבון/) ? 60 : 70];
+      break;
+    case 'drink':
+      b = [150, 300];
+      break;
+    case 'dish':
+      b = [150, 450];
+      break;
+    default:
+      b = [100, 250];
+  }
+  return [Math.min(b[0], f.max), Math.min(b[1], f.max)];
+}
+
+// ---------------------------------------------------------------- helpers
 
 export function totalsOf(items: MealItem[], foodById: (id: string) => Food | undefined): Totals {
   const t: Totals = { kcal: 0, p: 0, c: 0, f: 0, s: 0 };
@@ -74,7 +169,7 @@ export function totalsOf(items: MealItem[], foodById: (id: string) => Food | und
 
 /** Small seeded random numbers, so "another menu" differs but the same variant is repeatable. */
 function rng(seed: number) {
-  let x = (seed * 2654435761) % 4294967296 || 1;
+  let x = (seed * 2654435761 + 1013904223) % 4294967296 || 1;
   return () => {
     x ^= x << 13;
     x >>>= 0;
@@ -85,240 +180,281 @@ function rng(seed: number) {
   };
 }
 
-/** Grams per day (in 100 g units) for each food: least squares to the targets, within 0…max. */
-function solveTotals(foods: Food[], t: Targets): number[] {
-  const n = foods.length;
-  const keys = KEYS.filter((k) => (t[k] ?? 0) > 0);
-  const lambda = 0.003; // spread the amounts over the chosen foods
-  const sugarW = 1;
-  const ub = foods.map((f) => f.max / 100);
-  let L = 2 * lambda;
-  for (const k of keys) for (const fd of foods) L += (2 * fd[k] * fd[k]) / (t[k]! * t[k]!);
-  if (t.s) for (const fd of foods) L += (2 * sugarW * fd.s * fd.s) / (t.s * t.s);
-  const step = 1 / L;
-  let x = foods.map(() => 0.5);
-  let yv = x.slice();
-  let tk = 1;
-  const grad = (v: number[]) => {
-    const g = v.map((xi) => 2 * lambda * xi);
-    for (const k of keys) {
-      let sum = 0;
-      for (let i = 0; i < n; i++) sum += foods[i][k] * v[i];
-      const r = (sum - t[k]!) / (t[k]! * t[k]!);
-      for (let i = 0; i < n; i++) g[i] += 2 * r * foods[i][k];
-    }
-    if (t.s) {
-      let sum = 0;
-      for (let i = 0; i < n; i++) sum += foods[i].s * v[i];
-      if (sum > t.s) {
-        const r = (sugarW * (sum - t.s)) / (t.s * t.s);
-        for (let i = 0; i < n; i++) g[i] += 2 * r * foods[i].s;
-      }
-    }
-    return g;
-  };
-  for (let it = 0; it < 4000; it++) {
-    const g = grad(yv);
-    const nx = yv.map((v, i) => Math.min(ub[i], Math.max(0, v - step * g[i])));
-    const nt = (1 + Math.sqrt(1 + 4 * tk * tk)) / 2;
-    yv = nx.map((v, i) => Math.min(ub[i], Math.max(0, v + ((tk - 1) / nt) * (v - x[i]))));
-    x = nx;
-    tk = nt;
-  }
-  return x;
-}
-
-/** Euclidean projection of v onto { w ≥ 0, Σw = total }. */
-function projectSimplex(v: number[], total: number): number[] {
-  if (total <= 0) return v.map(() => 0);
-  const u = [...v].sort((a, b) => b - a);
-  let css = 0;
-  let theta = 0;
-  for (let i = 0; i < u.length; i++) {
-    css += u[i];
-    const t = (css - total) / (i + 1);
-    if (u[i] - t > 0) theta = t;
-  }
-  return v.map((x) => Math.max(0, x - theta));
-}
-
-/** Splits each food's daily amount over the meals it may go into, so every meal gets ~1/M of the targets. */
-function splitMeals(foods: Food[], x: number[], allowed: boolean[][], t: Targets, M: number, seed: number) {
-  const n = foods.length;
-  const keys = KEYS.filter((k) => (t[k] ?? 0) > 0);
-  const per = (k: (typeof KEYS)[number]) => t[k]! / M;
-  const rand = rng(seed + 7);
-  const tilt = foods.map(() => Array.from({ length: M }, () => (seed ? (rand() - 0.5) * 0.15 : 0)));
-  // start: even split (or random for another menu)
-  let y = foods.map((_, i) => {
-    const idx = allowed[i].map((a, j) => (a ? j : -1)).filter((j) => j >= 0);
-    const w = idx.map(() => (seed ? 0.2 + rand() : 1));
-    const sw = w.reduce((a, b) => a + b, 0);
-    const row = Array(M).fill(0);
-    idx.forEach((j, q) => (row[j] = (x[i] * w[q]) / sw));
-    return row;
-  });
-  let L = 0.0001;
-  for (const k of keys) for (const fd of foods) L += (2 * fd[k] * fd[k]) / (per(k) * per(k));
-  const step = 1 / L;
-  for (let it = 0; it < 900; it++) {
-    const g = foods.map((_, i) => tilt[i].slice());
-    for (let j = 0; j < M; j++) {
-      for (const k of keys) {
-        let sum = 0;
-        for (let i = 0; i < n; i++) sum += foods[i][k] * y[i][j];
-        const r = (sum - per(k)) / (per(k) * per(k));
-        for (let i = 0; i < n; i++) g[i][j] += 2 * r * foods[i][k];
-      }
-    }
-    y = y.map((row, i) => {
-      const idx = allowed[i].map((a, j) => (a ? j : -1)).filter((j) => j >= 0);
-      const proj = projectSimplex(idx.map((j) => row[j] - step * g[i][j]), x[i]);
-      const out = Array(M).fill(0);
-      idx.forEach((j, q) => (out[j] = proj[q]));
-      return out;
-    });
-  }
-  // No crumbs: a piece under 20 g (or a tiny share) moves to that food's biggest piece.
-  for (let i = 0; i < n; i++) {
-    for (;;) {
-      const row = y[i];
-      const parts = row.map((v, j) => [v, j] as const).filter(([v]) => v > 1e-6);
-      if (parts.length <= 1) break;
-      const small = parts.filter(([v]) => v < 0.2 || v < x[i] * 0.15).sort((a, b) => a[0] - b[0])[0];
-      if (!small) break;
-      const big = parts.reduce((a, b) => (b[0] > a[0] ? b : a));
-      if (big[1] === small[1]) break;
-      row[big[1]] += small[0];
-      row[small[1]] = 0;
-    }
-  }
-  let score = 0;
-  for (let j = 0; j < M; j++)
-    for (const k of keys) {
-      let sum = 0;
-      for (let i = 0; i < n; i++) sum += foods[i][k] * y[i][j];
-      score += ((sum - per(k)) / per(k)) ** 2;
-    }
-  return { y, score };
-}
-
-/** Grams → shown amount: units (½ steps) for foods with a unit, else 5 g steps. */
-function roundItem(fd: Food, g100: number): MealItem | null {
-  const grams = g100 * 100;
+/** Grams → shown amount: units (whole for small, halves for bigger) for foods with a unit, else 5 g steps. */
+function roundItem(fd: Food, grams: number, role: Role): MealItem | null {
   if (fd.unit && fd.unit[1] <= 150) {
-    // small units (an egg, a slice) in whole numbers, bigger ones (a pita, a banana) in halves
     const steps = fd.unit[1] < 60 ? 1 : 2;
-    const count = Math.round((grams / fd.unit[1]) * steps) / steps;
-    if (count <= 0) return null;
+    const count = Math.max(1 / steps, Math.round((grams / fd.unit[1]) * steps) / steps);
     return { foodId: fd.id, grams: count * fd.unit[1], count };
   }
-  const r = Math.round(grams / 5) * 5;
-  return r >= 5 ? { foodId: fd.id, grams: r } : null;
+  const step = role === 'veg' ? 10 : 5;
+  const r = Math.max(step, Math.round(grams / step) * step);
+  return { foodId: fd.id, grams: r };
+}
+
+// ---------------------------------------------------------------- the plan
+
+type Slotted = { time: number; slot: Slot; kind: 'm' | 'd' | 'p'; items: { f: Food; role: Role; lb: number; ub: number; fixed?: number }[] };
+
+function slotsFor(times: number[]): Slot[] {
+  const M = times.length;
+  const byHour = (t: number): Slot => {
+    const h = (t / 60) % 24;
+    return h < 11 ? 'b' : h < 17 ? 'l' : 'd';
+  };
+  if (M <= 3) {
+    // by the hour, but never two of the same (8:00, 11:00, 14:00 → breakfast, lunch, dinner)
+    const order: Slot[] = ['b', 'l', 'd'];
+    const out: Slot[] = [];
+    times.forEach((t, j) => {
+      let s = byHour(t);
+      const prev = out[j - 1];
+      if (prev && order.indexOf(s) <= order.indexOf(prev)) s = order[Math.min(2, order.indexOf(prev) + 1)];
+      out.push(s);
+    });
+    return out;
+  }
+  // 4+ meals: three main meals (first, the one nearest 13:00, last); the rest are snacks
+  let mid = 1;
+  for (let j = 1; j < M - 1; j++) if (Math.abs(times[j] - 780) < Math.abs(times[mid] - 780)) mid = j;
+  return times.map((t, j) => (j === 0 || j === mid || j === M - 1 ? byHour(t) : 's'));
 }
 
 export function makePlan(inp: PlanInput): Plan {
   const warnings: string[] = [];
+  const missing: { role: Role; slot: Slot }[] = [];
   const M = Math.max(1, Math.min(8, Math.round(inp.meals)));
-  let foods = inp.foods.filter((f) => !inp.kosher || f.kosher);
+  const foods = inp.foods.filter((f) => !inp.kosher || f.kosher);
   if (inp.kosher && foods.length < inp.foods.length) warnings.push('מזונות שאינם כשרים לא נכנסו לתפריט.');
   const times = Array.from({ length: M }, (_, j) => inp.start + j * inp.gapMin);
-
-  // Meal types. Kosher with both meat and dairy: try every meat/dairy pattern that keeps the wait.
-  type T = 'm' | 'd' | 'p';
-  let patterns: T[][] = [Array(M).fill('p')];
-  if (inp.kosher) {
-    const hasM = foods.some((f) => f.kind === 'm');
-    const hasD = foods.some((f) => f.kind === 'd');
-    if (hasM && hasD) {
-      const ok: T[][] = [];
-      for (let mask = 1; mask < (1 << M) - 1; mask++) {
-        const pat: T[] = Array.from({ length: M }, (_, j) => ((mask >> j) & 1 ? 'm' : 'd'));
-        let valid = true;
-        for (let j = 0; j < M && valid; j++)
-          if (pat[j] === 'd')
-            for (let q = 0; q < j; q++) if (pat[q] === 'm' && times[j] - times[q] < inp.waitHours * 60) valid = false;
-        if (valid) ok.push(pat);
-      }
-      if (ok.length) patterns = ok;
-      else {
-        warnings.push(
-          M === 1
-            ? 'בארוחה אחת אי אפשר לשלב בשרי וחלבי, לכן המזונות החלביים לא נכנסו.'
-            : 'עם השעות האלה אין מספיק זמן המתנה מבשר לחלב, לכן המזונות החלביים לא נכנסו.'
-        );
-        foods = foods.filter((f) => f.kind !== 'd');
-        patterns = [Array(M).fill('m')];
-      }
-    } else if (hasM) patterns = [Array(M).fill('m')];
-    else if (hasD) patterns = [Array(M).fill('d')];
-  }
-
-  if (!foods.length) return { meals: times.map((time) => ({ time, type: 'p', items: [] })), warnings, createdAt: Date.now() };
-
-  const x = solveTotals(foods, inp.targets);
-  // Each food goes into only as many meals as its amount makes sense for (e.g. 260 g chicken → 2 meals),
-  // spread so that meals differ. Several random spreads are tried; the most balanced one wins.
+  const slots = slotsFor(times);
   const rand = rng(inp.variant * 977 + 13);
-  if (patterns.length > 6) {
-    // keep the patterns whose number of dairy meals fits the share of dairy in the day
-    let dairyP = 0;
-    let allP = 0;
-    foods.forEach((fd, i) => {
-      allP += fd.p * x[i] + fd.c * x[i] * 0.3;
-      if (fd.kind === 'd') dairyP += fd.p * x[i] + fd.c * x[i] * 0.3;
-    });
-    const want = allP > 0 ? (dairyP / allP) * M : M / 2;
-    patterns = patterns
-      .map((pat) => [Math.abs(pat.filter((q) => q === 'd').length - want) + rand() * 0.3, pat] as const)
-      .sort((a, b) => a[0] - b[0])
-      .slice(0, 6)
-      .map(([, pat]) => pat);
-  }
-  const candidates: { pat: T[]; y: number[][]; score: number }[] = [];
-  patterns.forEach((pat, pi) => {
-    const tries = Math.max(3, Math.min(10, Math.floor(24 / patterns.length)));
-    for (let tr = 0; tr < tries; tr++) {
-      const load = Array(M).fill(0);
-      const order = foods.map((_, i) => i).sort((a, b) => x[b] - x[a]);
-      const allowed: boolean[][] = foods.map(() => Array(M).fill(false));
-      for (const i of order) {
-        const fd = foods[i];
-        const ok = pat.map((t, j) => (!inp.kosher || fd.kind === 'p' || t === 'p' || fd.kind === t ? j : -1)).filter((j) => j >= 0);
-        const portion = fd.unit && fd.unit[1] * 2 < (PORTION[fd.cat] ?? 120) ? fd.unit[1] * 2 : PORTION[fd.cat] ?? 120;
-        const k = Math.max(1, Math.min(ok.length, Math.round((x[i] * 100) / portion)));
-        // fill the emptiest meals first, with a little randomness
-        const pickJ = ok.map((j) => [load[j] + rand() * 0.6, j] as const).sort((a, b) => a[0] - b[0]).slice(0, k).map(([, j]) => j);
-        for (const j of pickJ) {
-          allowed[i][j] = true;
-          load[j] += 1;
-        }
-      }
-      const r = splitMeals(foods, x, allowed, inp.targets, M, inp.variant * 31 + pi * 7 + tr);
-      candidates.push({ pat, ...r });
-    }
-  });
-  candidates.sort((a, b) => a.score - b.score);
-  // Another menu: a near-best pattern in turn (all are valid and balanced).
-  const good = candidates.filter((c) => c.score <= candidates[0].score * 1.5 + 0.05);
-  const pick = good[inp.variant % good.length];
+  const roles = new Map(foods.map((f) => [f.id, roleOf(f)]));
+  const role = (f: Food) => roles.get(f.id)!;
+  const used = new Map<string, number>(); // how many meals each food is in (for variety)
+  const lastPick: Partial<Record<Role, string>> = {};
 
-  const meals: Meal[] = times.map((time, j) => {
-    const items: MealItem[] = [];
-    foods.forEach((fd, i) => {
-      const it = roundItem(fd, pick.y[i][j]);
-      if (it) items.push(it);
-    });
-    const kinds = new Set(items.map((it) => foods.find((f) => f.id === it.foodId)!.kind));
-    const type: T = kinds.has('m') ? 'm' : kinds.has('d') ? 'd' : 'p';
-    return { time, type, items };
+  /** One of the candidates: the least used so far, a different one than last time, a bit random. */
+  const pick = (cands: Food[], r: Role): Food | undefined => {
+    if (!cands.length) return undefined;
+    const scored = cands.map((f) => [(used.get(f.id) ?? 0) * 2 + (lastPick[r] === f.id ? 1.5 : 0) + rand() * 1.2, f] as const);
+    scored.sort((a, b) => a[0] - b[0]);
+    const f = scored[0][1];
+    used.set(f.id, (used.get(f.id) ?? 0) + 1);
+    lastPick[r] = f.id;
+    return f;
+  };
+
+  const anyVeg = foods.some((f) => role(f) === 'veg');
+  let lastMeat = -1e9;
+  const meals: Slotted[] = times.map((time, j) => {
+    const slot = slots[j];
+    const main = slot === 'l' || slot === 'd';
+    const dairyOk = !inp.kosher || time - lastMeat >= inp.waitHours * 60;
+    const fits = (f: Food, r: Role) => role(f) === r && okFor(f, r, slot) && (dairyOk || f.kind !== 'd');
+    // the meal's kind (kosher only): main meals are meat when there is meat; breakfast/snack dairy when allowed
+    let kind: 'm' | 'd' | 'p' = 'p';
+    if (inp.kosher) {
+      const proteins = foods.filter((f) => fits(f, 'protein') || (main && fits(f, 'dish')));
+      if (main && proteins.some((f) => f.kind === 'm')) kind = 'm';
+      else if (dairyOk && foods.some((f) => f.kind === 'd' && okFor(f, role(f), slot))) kind = 'd';
+      else if (!main && !dairyOk && proteins.some((f) => f.kind === 'm')) kind = 'p';
+    }
+    const kindOk = (f: Food) => !inp.kosher || f.kind === 'p' || f.kind === kind;
+    const cand = (r: Role) => foods.filter((f) => fits(f, r) && kindOk(f));
+    const items: Slotted['items'] = [];
+    const add = (f: Food | undefined, r: Role) => {
+      if (!f || items.some((x) => x.f.id === f.id)) return;
+      const [lb, ub] = bounds(f, r, slot);
+      items.push({ f, role: r, lb, ub });
+    };
+
+    if (main) {
+      // protein (or a ready dish), carb, 1–3 vegetables, a fat/sauce
+      const meatFirst = cand('protein').filter((f) => f.kind === 'm' || f.cat === 'דגים' || f.cat === 'קטניות וטבעוני');
+      const prot = pick(meatFirst.length ? meatFirst : cand('protein'), 'protein');
+      const dish = !prot ? pick(cand('dish'), 'dish') : undefined;
+      add(prot, 'protein');
+      add(dish, 'dish');
+      if (!prot && !dish) missing.push({ role: 'protein', slot });
+      if (!(dish && dish.c >= 12)) {
+        const carb = pick(cand('carb'), 'carb');
+        add(carb, 'carb');
+        if (!carb) missing.push({ role: 'carb', slot });
+      }
+      const vegs = cand('veg');
+      const nVeg = Math.min(vegs.length, 3);
+      for (let q = 0; q < nVeg; q++) add(pick(vegs.filter((v) => !items.some((x) => x.f.id === v.id)), 'veg'), 'veg');
+      // a sauce/fat makes the meal less dry: tahini/olive oil with the salad
+      const fats = cand('fat');
+      const pref = fats.filter((f) => has(f, /טחינה|שמן זית|חומוס|רוטב|אבוקדו/));
+      add(pick(pref.length ? pref : fats, 'fat'), 'fat');
+    } else if (slot === 'b') {
+      // 1–2 breakfast proteins, bread/oats, vegetables, a spread, maybe a fruit
+      const prots = cand('protein');
+      const p1 = pick(prots, 'protein');
+      add(p1, 'protein');
+      if (prots.length > 1 && rand() < 0.7) add(pick(prots.filter((x) => x.id !== p1?.id), 'protein'), 'protein');
+      if (!p1) {
+        const dish = pick(cand('dish'), 'dish');
+        add(dish, 'dish');
+        if (!dish) missing.push({ role: 'protein', slot });
+      }
+      const carb = pick(cand('carb'), 'carb');
+      add(carb, 'carb');
+      if (!carb) missing.push({ role: 'carb', slot });
+      const oats = carb && has(carb, BREAKFAST_ONLY);
+      if (!oats) {
+        const vegs = cand('veg');
+        for (let q = 0; q < Math.min(2, vegs.length); q++) add(pick(vegs.filter((v) => !items.some((x) => x.f.id === v.id)), 'veg'), 'veg');
+        add(pick(cand('fat').filter((f) => f.f < 80 || has(f, /שמן זית/)), 'fat'), 'fat');
+      } else {
+        add(pick(cand('fruit'), 'fruit'), 'fruit');
+        add(pick(cand('fat').filter((f) => f.cat === 'אגוזים וזרעים'), 'fat'), 'fat');
+      }
+      if (!oats && rand() < 0.5) add(pick(cand('fruit'), 'fruit'), 'fruit');
+    } else {
+      // snack: something with protein (yogurt, protein snack) + fruit or nuts
+      const protLike = [...cand('protein').filter((f) => f.kind === 'd' || f.cat === 'ביצים'), ...cand('snack').filter((f) => f.p >= 15)];
+      const pl = pick(protLike, 'protein');
+      if (pl) add(pl, role(pl));
+      const side = [...cand('fruit'), ...cand('fat').filter((f) => f.cat === 'אגוזים וזרעים' && !has(f, /טחינה|ממרח|חמאת/))];
+      const sd = pick(side, 'fruit');
+      if (sd) add(sd, role(sd));
+      if (!items.length) {
+        const any = pick([...cand('snack'), ...cand('carb'), ...cand('drink')], 'snack');
+        if (any) add(any, role(any));
+      }
+    }
+    // vegetables: a fixed salad-size amount
+    const vegItems = items.filter((x) => x.role === 'veg');
+    const vegTotal = main ? 220 : 120;
+    for (const v of vegItems) v.fixed = Math.round(vegTotal / vegItems.length / 10) * 10;
+    if (inp.kosher && items.some((x) => x.f.kind === 'm')) lastMeat = time;
+    const kinds = new Set(items.map((x) => x.f.kind));
+    return { time, slot, kind: kinds.has('m') ? 'm' : kinds.has('d') ? 'd' : 'p', items };
   });
-  return { meals, warnings, createdAt: Date.now() };
+
+  if (!anyVeg && foods.length) {
+    warnings.push('לא בחרת ירקות – כדאי להוסיף (עגבנייה, מלפפון, חסה…) כדי שהארוחות לא יהיו יבשות.');
+    missing.push({ role: 'veg', slot: 'l' });
+  }
+
+  // ---------- amounts: fit the grams of the chosen items to the targets ----------
+  const t = inp.targets;
+  const keys = KEYS.filter((k) => (t[k] ?? 0) > 0);
+  const weightOf = (s: Slot) => (s === 's' ? 0.45 : 1);
+  const wSum = meals.reduce((a, m) => a + weightOf(m.slot), 0);
+  const vars: { j: number; q: number; f: Food; lb: number; ub: number }[] = [];
+  meals.forEach((m, j) => m.items.forEach((it, q) => it.fixed === undefined && vars.push({ j, q, f: it.f, lb: it.lb / 100, ub: it.ub / 100 })));
+  const fixedTot = (k: (typeof KEYS)[number] | 's', j?: number) =>
+    meals.reduce((a, m, jj) => (j !== undefined && jj !== j ? a : a + m.items.reduce((b, it) => b + (it.fixed ? (it.f[k] * it.fixed) / 100 : 0), 0)), 0);
+  const fixedDay = { p: fixedTot('p'), c: fixedTot('c'), f: fixedTot('f'), s: fixedTot('s') };
+  const fixedMeal = meals.map((_, j) => ({ p: fixedTot('p', j), c: fixedTot('c', j), f: fixedTot('f', j) }));
+  const MEAL_W = 0.25;
+  const LAMBDA = 0.002;
+  let L = 2 * LAMBDA;
+  for (const k of keys) {
+    let s2 = 0;
+    for (const v of vars) s2 += v.f[k] * v.f[k];
+    L += (2 * s2 * (1 + MEAL_W)) / (t[k]! * t[k]!);
+  }
+  if (t.s) {
+    let s2 = 0;
+    for (const v of vars) s2 += v.f.s * v.f.s;
+    L += (2 * s2) / (t.s * t.s);
+  }
+  const step = 1 / L;
+  const clip = (x: number, v: (typeof vars)[number]) => Math.min(v.ub, Math.max(v.lb, x));
+  let x = vars.map((v) => clip((v.lb + v.ub) / 3, v));
+  let yv = x.slice();
+  let tk = 1;
+  const grad = (y: number[]) => {
+    const g = y.map((yi) => 2 * LAMBDA * yi);
+    for (const k of keys) {
+      const T = t[k]!;
+      let day = fixedDay[k];
+      const perMeal = fixedMeal.map((fm) => fm[k]);
+      vars.forEach((v, i) => {
+        day += v.f[k] * y[i];
+        perMeal[v.j] += v.f[k] * y[i];
+      });
+      const rd = (day - T) / (T * T);
+      vars.forEach((v, i) => {
+        const share = (T * weightOf(meals[v.j].slot)) / wSum;
+        const rm = (perMeal[v.j] - share) / (T * T);
+        g[i] += 2 * rd * v.f[k] + 2 * MEAL_W * rm * v.f[k];
+      });
+    }
+    if (t.s) {
+      let sum = fixedDay.s;
+      vars.forEach((v, i) => (sum += v.f.s * y[i]));
+      if (sum > t.s) vars.forEach((v, i) => (g[i] += (2 * (sum - t.s!) * v.f.s) / (t.s! * t.s!)));
+    }
+    return g;
+  };
+  for (let it = 0; it < 3000 && vars.length; it++) {
+    const g = grad(yv);
+    const nx = yv.map((y, i) => clip(y - step * g[i], vars[i]));
+    const nt = (1 + Math.sqrt(1 + 4 * tk * tk)) / 2;
+    yv = nx.map((v, i) => clip(v + ((tk - 1) / nt) * (v - x[i]), vars[i]));
+    x = nx;
+    tk = nt;
+  }
+
+  const out: Meal[] = meals.map((m, j) => {
+    const items: MealItem[] = [];
+    m.items.forEach((it, q) => {
+      const vi = vars.findIndex((v) => v.j === j && v.q === q);
+      const grams = it.fixed ?? x[vi] * 100;
+      const r = roundItem(it.f, grams, it.role);
+      if (r) items.push(r);
+    });
+    return { time: m.time, slot: m.slot, type: m.kind, items };
+  });
+
+  // explain what is missing (once per role+slot)
+  const seen = new Set<string>();
+  const roleName: Partial<Record<Role, string>> = { protein: 'חלבון', carb: 'פחמימה' };
+  const example: Partial<Record<string, string>> = {
+    'carb-b': 'לחם, פיתה או שיבולת שועל',
+    'carb-l': 'אורז, פסטה או תפוח אדמה',
+    'carb-d': 'אורז, פסטה או תפוח אדמה',
+    'protein-b': 'ביצים, קוטג׳ או יוגורט',
+    'protein-l': 'עוף, בשר, דג או קטניות',
+    'protein-d': 'עוף, בשר, דג או קטניות',
+  };
+  const uniqueMissing = missing.filter((x) => {
+    const key = `${x.role}-${x.slot === 'd' ? 'l' : x.slot}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  for (const ms of uniqueMissing) {
+    if (!roleName[ms.role]) continue;
+    warnings.push(`ל${SLOT_NAME[ms.slot]} חסר ${roleName[ms.role]} – הוסף למשל ${example[`${ms.role}-${ms.slot}`] ?? ''}.`);
+  }
+  return { meals: out, warnings, missing: uniqueMissing, createdAt: Date.now() };
 }
 
-/** Foods that help close a gap in this nutrient (most of it per calorie). */
+/** Foods that help close a gap in this nutrient (most of it per calorie), from the common list. */
 export function helpersFor(k: 'p' | 'c' | 'f', kosher: boolean, exclude: Set<string>): Food[] {
   return FOODS.filter((f) => f.common && (!kosher || f.kosher) && !exclude.has(f.id) && f.kcal > 0 && f[k] > 0)
     .sort((a, b) => b[k] / b.kcal - a[k] / a.kcal)
     .slice(0, 3);
+}
+
+/** Common foods that fill a missing part of a meal. */
+export function helpersForRole(r: Role, slot: Slot, kosher: boolean, exclude: Set<string>): Food[] {
+  const names: Partial<Record<string, string[]>> = {
+    'protein-b': ['ביצה', 'קוטג׳ 5%', 'יוגורט יווני 0%'],
+    'protein-m': ['חזה עוף (מבושל/צלוי)', 'אמנון אפוי', 'עדשים מבושלות'],
+    'carb-b': ['לחם מלא', 'פיתה', 'שיבולת שועל (יבשה)'],
+    'carb-m': ['אורז לבן מבושל', 'פסטה מבושלת', 'תפוח אדמה אפוי'],
+    'veg-m': ['עגבנייה', 'מלפפון', 'פלפל אדום'],
+  };
+  const key = `${r}-${slot === 'b' ? 'b' : 'm'}`;
+  return (names[key] ?? [])
+    .map((n) => FOODS.find((f) => f.id === n))
+    .filter((f): f is Food => !!f && !exclude.has(f.id) && (!kosher || f.kosher));
 }

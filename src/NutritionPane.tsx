@@ -5,7 +5,7 @@ import { useTheme } from './theme';
 import { PopupShell, confirm } from './ui';
 import { hhmm, parseHHMM, pickTimeWheels } from './pickers';
 import { FOODS, FOOD_CATS, Food, FoodKind, KIND_LABEL } from './foods';
-import { Meal, Totals, helpersFor, makePlan, totalsOf } from './mealPlan';
+import { Meal, SLOT_NAME, Totals, helpersFor, helpersForRole, makePlan, totalsOf } from './mealPlan';
 import { NutritionState, defaultNutrition, loadNutrition, newId, saveNutrition } from './storage';
 
 const MY_CAT = 'המזונות שהוספתי';
@@ -193,7 +193,7 @@ export default function NutritionPane({ dataVersion }: { active: boolean; dataVe
       <View key={j} style={styles.card}>
         <View style={[styles.row, { marginBottom: 4 }]}>
           <Text style={[styles.subTitle, styles.flex1, { marginBottom: 0 }]}>
-            ארוחה {j + 1} · {clock(m.time)}
+            {m.slot ? SLOT_NAME[m.slot] : `ארוחה ${j + 1}`} · {clock(m.time)}
           </Text>
           {badge ? <Text style={s.badge}>{badge}</Text> : null}
         </View>
@@ -263,6 +263,18 @@ export default function NutritionPane({ dataVersion }: { active: boolean; dataVe
             ⚠️ {w}
           </Text>
         ))}
+        {(() => {
+          const add = [...new Map((plan?.missing ?? []).flatMap((ms) => helpersForRole(ms.role, ms.slot, st.kosher, usedIds)).map((f) => [f.id, f])).values()];
+          return add.length ? (
+            <View style={[styles.row, { flexWrap: 'wrap', marginTop: 8, marginBottom: 0 }]}>
+              {add.map((f) => (
+                <TouchableOpacity key={f.id} style={styles.chip} onPress={() => toggle(f.id)}>
+                  <Text style={styles.chipText}>➕ {f.name}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          ) : null;
+        })()}
       </View>
     );
   };
