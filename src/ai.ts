@@ -71,12 +71,24 @@ export async function askAi(prompt: string, opts: { json?: boolean; system?: str
     const timer = setTimeout(() => ctl.abort(), 45000);
     let r: Response;
     try {
-      r = await fetch(`${BASE}${model}:generateContent`, {
+      const url = `${BASE}${model}:generateContent`;
+      r = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cfg.key },
         body,
         signal: ctl.signal,
       });
+      // new "AQ." keys: if the header is refused, try once with ?key=
+      if (r.status === 400 || r.status === 401 || r.status === 403) {
+        const e1: any = await r.clone().json().catch(() => null);
+        if (!/model/i.test(e1?.error?.message ?? '') || /key/i.test(e1?.error?.message ?? ''))
+          r = await fetch(`${url}?key=${encodeURIComponent(cfg.key)}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body,
+            signal: ctl.signal,
+          });
+      }
     } catch {
       throw new AiError('אין חיבור לאינטרנט (או שהתשובה לקחה יותר מדי זמן). נסה שוב.');
     } finally {

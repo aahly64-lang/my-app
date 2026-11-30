@@ -10,7 +10,7 @@ export const AI_HOWTO =
   '1. לחץ "פתח את Google AI Studio" ותתחבר עם החשבון שלך.\n' +
   '2. לחץ "Create API key".\n' +
   '3. בחר "Create API key in new project" (פרויקט חדש – לא My Maps Project!).\n' +
-  '4. העתק את המפתח (מתחיל ב-AIza) והדבק כאן.\n\n' +
+  '4. העתק את המפתח (מתחיל ב-AQ. או ב-AIza) והדבק כאן.\n\n' +
   'כדי שזה יישאר בחינם תמיד: לא לוחצים "Set up billing" / "Upgrade" ולא מחברים כרטיס אשראי לפרויקט הזה. ' +
   'בלי חיוב מחובר גוגל לא יכולה לחייב – כשהמכסה החינמית נגמרת הבקשה פשוט לא עובדת עד מחר.';
 
@@ -51,8 +51,9 @@ export function AiSettings({ styles, visible }: { styles: Styles; visible: boole
 
   const saveKey = async () => {
     const key = draft.trim().replace(/\s+/g, '');
-    if (!/^AIza[\w-]{20,}$/.test(key)) {
-      Alert.alert('מפתח', 'זה לא נראה כמו מפתח של גוגל (מתחיל ב-AIza). בדוק שהעתקת את כולו.');
+    // old keys start with AIza, new ones (since mid-2026) with AQ. – accept any long key without spaces
+    if (key.length < 20) {
+      Alert.alert('מפתח', 'המפתח קצר מדי. בדוק שהעתקת את כולו (לחיצה על סמל ההעתקה ליד המפתח ב-AI Studio).');
       return;
     }
     await put({ key, enabled: true });
@@ -108,7 +109,7 @@ export function AiSettings({ styles, visible }: { styles: Styles; visible: boole
           <TextInput
             value={draft}
             onChangeText={setDraft}
-            placeholder="הדבק כאן את המפתח (AIza…)"
+            placeholder="הדבק כאן את המפתח (AQ.… או AIza…)"
             placeholderTextColor={c.muted}
             autoCapitalize="none"
             autoCorrect={false}
