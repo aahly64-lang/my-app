@@ -226,6 +226,26 @@ object AlarmNotifier {
 
   fun stop(context: Context) {
     NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID)
+    stopVibration(context)
+    // Once more a moment later, in case the system was mid-pattern when the notification was removed.
+    val app = context.applicationContext
+    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ stopVibration(app) }, 600L)
+  }
+
+  /**
+   * Some phones (e.g. Samsung, Xiaomi) keep vibrating after the ringing notification is removed,
+   * so the vibration is stopped explicitly as well (1.20.5).
+   */
+  fun stopVibration(context: Context) {
+    try {
+      if (Build.VERSION.SDK_INT >= 31) {
+        val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? android.os.VibratorManager
+        vm?.cancel()
+      }
+      @Suppress("DEPRECATION")
+      (context.getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator)?.cancel()
+    } catch (e: Exception) {
+    }
   }
 
   fun canUseFullScreenIntent(context: Context): Boolean {
