@@ -39,6 +39,7 @@ import { refreshMorning } from './morning';
 import { PendingFile, scanAndSave, scanName, useSaveDocs } from './SaveDocs';
 import DocSign from './DocSign';
 import { connectDrive, loadDriveBackup, saveDriveBackup } from './driveBackup';
+import DriveBrowser from './DriveBrowser';
 import { docsDriveFolderName, syncDocFiles } from './driveFiles';
 import { OcrSuggestion, suggestFromText } from './ocrSuggest';
 import DocPreview from './DocPreview';
@@ -223,6 +224,7 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
   const c = useTheme();
   const styles = useThemedStyles(makeStyles);
   const [folders, setFolders] = useState<DocFolder[]>([]);
+  const [driveOpen, setDriveOpen] = useState(false);
   const [path, setPath] = useState<DocFolder[]>([]); // browsing stack
   const [entries, setEntries] = useState<DocEntry[]>([]);
   const [loading, setLoading] = useState(false);
@@ -2373,6 +2375,12 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
               <Text style={styles.actionText}>🪪 כרטיס (2 צדדים)</Text>
             </TouchableOpacity>
           </View>
+          <View style={styles.actionsRow2}>
+            <TouchableOpacity style={styles.actionBtn} onPress={() => setDriveOpen(true)}>
+              <Text style={styles.actionText}>☁️ הקבצים שלי בגוגל דרייב</Text>
+            </TouchableOpacity>
+          </View>
+          <DriveBrowser visible={driveOpen} onClose={() => setDriveOpen(false)} folders={folders} onSaved={() => {}} />
           {scanBusy ? <Text style={styles.popupHint}>⏳ משפר את הדפים הסרוקים…</Text> : qualityLine}
           <TextInput
             style={styles.input}

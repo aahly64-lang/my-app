@@ -9,6 +9,8 @@ import { localDateString } from './storage';
  * "My Maps Project" Google Cloud project – no client id is needed in the app.
  */
 const SCOPE = 'https://www.googleapis.com/auth/drive.file';
+/** Extra permission, asked only when the user opens "My Drive" in the documents tab: see and open all files (read only). */
+export const READ_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
 const FOLDER_NAME = 'גיבוי יומן ושולחן עבודה';
 const PREFIX = 'board-backup-';
 const KEEP = 7;
@@ -90,24 +92,65 @@ export async function disconnectDrive() {
   await saveDriveBackup({ enabled: false });
 }
 
+const RECONNECT = 'החיבור לגוגל דרייב נותק. צריך להתחבר שוב: הגדרות ← גיבוי לגוגל דרייב.';
+
 export async function token(): Promise<string> {
   configure();
-  if (!GoogleSignin.hasPreviousSignIn()) throw new Error('צריך להתחבר שוב לחשבון גוגל.');
-  await GoogleSignin.signInSilently();
-  return (await GoogleSignin.getTokens()).accessToken;
+  if (!GoogleSignin.hasPreviousSignIn()) throw new Error(RECONNECT);
+  try {
+    await GoogleSignin.signInSilently();
+    return (await GoogleSignin.getTokens()).accessToken;
+  } catch (e: any) {
+    const code = String(e?.code ?? '');
+    if (code === '7' || /network/i.test(String(e?.message))) throw new Error('אין חיבור לאינטרנט.');
+    throw new Error(RECONNECT);
+  }
 }
 
-export async function api(path: string, t: string, init: RequestInit = {}, base = API) {
+/** True when the user already allowed the app to see all of Drive (read only). */
+export function hasReadScope(): boolean {
+  configure();
+  return !!GoogleSignin.getCurrentUser()?.scopes?.includes(READ_SCOPE);
+}
+
+/** Signs in if needed, then asks for "see all of Drive" (read only). Throws with a Hebrew message. */
+export async function requestReadScope(): Promise<void> {
+  configure();
+  if (!GoogleSignin.hasPreviousSignIn()) {
+    await connectDrive();
+  } else {
+    try {
+      await GoogleSignin.signInSilently();
+    } catch {
+      await connectDrive();
+    }
+  }
+  if (hasReadScope()) return;
+  let res;
+  try {
+    res = await GoogleSignin.addScopes({ scopes: [READ_SCOPE] });
+  } catch (e: any) {
+    throw new Error(signInError(e));
+  }
+  if (!res || !hasReadScope()) throw new Error('לא ניתנה הרשאה לראות את הקבצים בדרייב.');
+}
+
+export async function api(path: string, t: string, init: RequestInit = {}, base = API, retried = false): Promise<Response> {
   const r = await fetch(base + path, {
     ...init,
     headers: { Authorization: 'Bearer ' + t, ...(init.headers ?? {}) },
   });
+  // an expired access token: drop the cached one, take a fresh one, try once more
+  if (r.status === 401 && !retried) {
+    await GoogleSignin.clearCachedAccessToken(t).catch(() => null);
+    return api(path, await token(), init, base, true);
+  }
   if (!r.ok) {
     const body = await r.text().catch(() => '');
     if (r.status === 403 && /accessNotConfigured|has not been used|disabled/i.test(body)) {
       throw new Error('Google Drive API לא מופעל בפרויקט ב-Google Cloud.');
     }
-    if (r.status === 401) throw new Error('צריך להתחבר שוב לחשבון גוגל.');
+    if (r.status === 401) throw new Error(RECONNECT);
     throw new Error('שגיאה מגוגל דרייב (' + r.status + ').');
   }
   return r;

@@ -101,7 +101,7 @@ export const WELCOME_NOTE: StickyNote = {
   scheduleEnabled: false,
 };
 
-async function readJson<T>(key: string): Promise<T | null> {
+export async function readJson<T>(key: string): Promise<T | null> {
   try {
     const raw = await AsyncStorage.getItem(key);
     return raw ? (JSON.parse(raw) as T) : null;
@@ -110,11 +110,23 @@ async function readJson<T>(key: string): Promise<T | null> {
   }
 }
 
-async function writeJson(key: string, value: unknown): Promise<void> {
+type SaveHook = (key: string, value: unknown) => void;
+const saveHooks: SaveHook[] = [];
+/** Lets other modules follow saves (the calendar sync follows the tasks and the documents' expiry dates). */
+export function onStorageSave(fn: SaveHook) {
+  saveHooks.push(fn);
+}
+
+export async function writeJson(key: string, value: unknown): Promise<void> {
   try {
     await AsyncStorage.setItem(key, JSON.stringify(value));
   } catch {
     // ignore storage errors
+  }
+  for (const fn of saveHooks) {
+    try {
+      fn(key, value);
+    } catch {}
   }
 }
 

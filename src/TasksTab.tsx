@@ -6,6 +6,7 @@ import { GeoAlarm } from '../modules/geo-alarm';
 import { normalizeSpokenTime, parseQuickTask } from './taskParse';
 import { hasRepeat, nextRepeatDue, noRepeat, repeatSummary } from './repeat';
 import { scheduleMorning } from './morning';
+import { CalendarSettings, MeetingsCard } from './CalendarUI';
 import DraggableFlatList, { RenderItemParams } from 'react-native-draggable-flatlist';
 import ReanimatedSwipeable from 'react-native-gesture-handler/ReanimatedSwipeable';
 import { Feather } from '@expo/vector-icons';
@@ -728,6 +729,7 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
                 לחיצה ארוכה על משימה פותחת תפריט. החלקה ימינה ✓, החלקה שמאלה ⏭ דחייה או 🗑️ מחיקה. לסידור, החזק את ☰ וגרור. לחיצה ארוכה על רשימה: שינוי שם או מחיקה.
               </Text>
             </View>
+            <MeetingsCard active={active} />
             {rows.length === 0 ? <Text style={styles.emptyText}>אין משימות. כתוב משימה ולחץ "הוסף".</Text> : null}
           </View>
         }
@@ -1210,8 +1212,9 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
           </TouchableOpacity>
         ) : null}
         <Text style={styles.hintText}>
-          התראה בכל בוקר עם המשימות של היום, מה שבאיחור, ומסמכים שתוקפם מסתיים בשבועיים הקרובים. בימים בלי משימות ובלי מסמכים כאלה לא תגיע התראה.
+          התראה בכל בוקר עם המשימות של היום, מה שבאיחור, הפגישות מהיומן (אם הופעל למטה), ומסמכים שתוקפם מסתיים בשבועיים הקרובים. ביום בלי כל אלה לא תגיע התראה.
         </Text>
+        <CalendarSettings />
       </PopupShell>
 
       <Modal visible={!!photo} transparent animationType="fade" onRequestClose={() => setPhoto(null)}>

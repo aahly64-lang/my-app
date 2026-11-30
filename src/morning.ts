@@ -1,6 +1,8 @@
 import * as Notifications from 'expo-notifications';
 import { GeoAlarm } from '../modules/geo-alarm';
 import { DocMeta, Task, loadDocMeta, loadMorning, loadTasks } from './storage';
+import { eventTime, eventYmd, loadMeetings } from './calendarSync';
+import type { CalendarEvent } from '../modules/geo-alarm';
 
 // v2: no number on the app icon (a channel's badge setting can't be changed later)
 const MORNING_CHANNEL = 'morning_v2';
@@ -40,6 +42,10 @@ export async function scheduleMorning(tasks: Task[], cfg: { enabled: boolean; ti
   const docs = Object.values(meta).filter((d) => !!d.expiry && !d.archived);
   const [h, m] = cfg.time.split(':').map(Number);
   const now = new Date();
+  const meetings: CalendarEvent[] = await loadMeetings(
+    new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime(),
+    new Date(now.getFullYear(), now.getMonth(), now.getDate() + 8).getTime()
+  ).catch(() => []);
   for (let i = 0; i < 7; i++) {
     const at = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i, h, m, 0, 0);
     if (at.getTime() <= now.getTime()) continue;
@@ -50,15 +56,21 @@ export async function scheduleMorning(tasks: Task[], cfg: { enabled: boolean; ti
       .map((d) => ({ name: d.name.replace(/\.[^.]+$/, ''), left: daysBetween(day, d.expiry!) }))
       .filter((d) => d.left <= DOC_DAYS && d.left >= -7)
       .sort((a, b) => a.left - b.left);
-    if (!open.length && !expiring.length) continue;
+    const dayMeetings = meetings.filter((e) => eventYmd(e) === day);
+    if (!open.length && !expiring.length && !dayMeetings.length) continue;
     const late = open.filter((t) => t.due! < day).length;
     const sorted = [...open].sort((a, b) => Number(!!b.star) - Number(!!a.star) || (a.due! < b.due! ? -1 : 1));
-    const lines = sorted.slice(0, 6).map((t) => `${t.due! < day ? '🔴' : t.star ? '⭐' : '•'} ${t.title}`);
+    const lines = dayMeetings.slice(0, 4).map((e) => `📅 ${e.allDay ? '' : eventTime(e).slice(0, 5) + ' '}${e.title}`);
+    if (dayMeetings.length > 4) lines.push(`📅 ועוד ${dayMeetings.length - 4} פגישות`);
+    lines.push(...sorted.slice(0, 6).map((t) => `${t.due! < day ? '🔴' : t.star ? '⭐' : '•'} ${t.title}`));
     if (sorted.length > 6) lines.push(`ועוד ${sorted.length - 6}…`);
     for (const d of expiring.slice(0, 3)) lines.push(`📄 ${d.name}: ${expiryWords(d.left)}`);
     if (expiring.length > 3) lines.push(`📄 ועוד ${expiring.length - 3} מסמכים`);
+    const meet = dayMeetings.length ? ` · ${dayMeetings.length === 1 ? 'פגישה אחת' : `${dayMeetings.length} פגישות`}` : '';
     const title = open.length
-      ? `☀️ ${open.length} משימות להיום${late ? ` (${late} באיחור)` : ''}`
+      ? `☀️ ${open.length} משימות להיום${late ? ` (${late} באיחור)` : ''}${meet}`
+      : dayMeetings.length
+      ? `☀️ ${dayMeetings.length === 1 ? 'פגישה אחת היום' : `${dayMeetings.length} פגישות היום`}`
       : `☀️ ${expiring.length === 1 ? 'מסמך שתוקפו מסתיים' : `${expiring.length} מסמכים שתוקפם מסתיים`}`;
     await Notifications.scheduleNotificationAsync({
       identifier: ids[i],
