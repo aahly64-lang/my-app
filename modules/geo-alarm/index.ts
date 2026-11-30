@@ -67,6 +67,41 @@ export interface PreviewPic {
   height: number;
 }
 
+/** A calendar on the phone (Google Calendar's calendars appear here once the phone syncs them). */
+export interface PhoneCalendar {
+  id: string;
+  name: string;
+  account: string;
+  color: string;
+  writable: boolean;
+  primary: boolean;
+  google: boolean;
+}
+
+/** One occurrence of a calendar event. */
+export interface CalendarEvent {
+  eventId: string;
+  title: string;
+  start: number;
+  end: number;
+  allDay: boolean;
+  location: string;
+  calId: string;
+  color: string;
+  calendar: string;
+}
+
+export interface CalendarEventInput {
+  eventId?: string;
+  calId: string;
+  title: string;
+  notes: string;
+  start: number;
+  end: number;
+  allDay: boolean;
+  rrule?: string;
+}
+
 type GeoAlarmNative = {
   triggerAlarm(title: string, body: string, kind: string, sound: string | null, durationMs: number): void;
   scheduleRing(json: string): void;
@@ -76,6 +111,12 @@ type GeoAlarmNative = {
   computeNextRing(json: string, from: number): number;
   holidayName(at: number): string;
   setAgenda(json: string): void;
+  calendarPermission(): { read: boolean; write: boolean };
+  listCalendars(): string;
+  upsertCalendarEvent(json: string): string;
+  deleteCalendarEvent(id: string): boolean;
+  calendarEvents(calIds: string[], from: number, to: number): Promise<string>;
+  openCalendarEvent(id: string, begin: number, end: number): boolean;
   getSoundTitle(uri: string | null): string;
   listDocuments(uri: string): Promise<DocEntry[]>;
   documentFolderName(uri: string): string;
@@ -170,6 +211,20 @@ export const GeoAlarm = {
   holidayName: (at: number) => safe(() => native!.holidayName(at), ''),
   /** Today's (and the next days') open tasks, read aloud by alarms that speak. */
   setAgenda: (json: string) => safe(() => native!.setAgenda(json), undefined),
+  // ---------- phone calendar (the phone syncs it with Google Calendar) ----------
+  calendarPermission: () => safe(() => native!.calendarPermission(), { read: false, write: false }),
+  listCalendars: (): PhoneCalendar[] => safe(() => JSON.parse(native!.listCalendars()) as PhoneCalendar[], []),
+  /** Creates or updates an event; returns its id ('' on failure). */
+  upsertCalendarEvent: (e: CalendarEventInput) => safe(() => native!.upsertCalendarEvent(JSON.stringify(e)), ''),
+  deleteCalendarEvent: (id: string) => safe(() => native!.deleteCalendarEvent(id), false),
+  calendarEvents: async (calIds: string[], from: number, to: number): Promise<CalendarEvent[]> => {
+    try {
+      return native ? (JSON.parse(await native.calendarEvents(calIds, from, to)) as CalendarEvent[]) : [];
+    } catch {
+      return [];
+    }
+  },
+  openCalendarEvent: (id: string, begin: number, end: number) => safe(() => native!.openCalendarEvent(id, begin, end), false),
   listDocuments: async (uri: string): Promise<DocEntry[] | null> => {
     try {
       return native ? await native.listDocuments(uri) : [];
