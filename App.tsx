@@ -26,6 +26,7 @@ import RingtonesScreen from './src/RingtonesScreen';
 import { DocChips } from './src/docLinks';
 import { scanAndSave, useSaveDocs } from './src/SaveDocs';
 import { refreshMorning } from './src/morning';
+import { syncCalendarNow } from './src/calendarSync';
 import SetupScreen, { allAlarmPermissionsOk } from './src/SetupScreen';
 import WorkoutsTab, { SharedLink, extractUrl } from './src/WorkoutsTab';
 import TasksTab, { countDueToday } from './src/TasksTab';
@@ -607,11 +608,17 @@ function AppInner({
         setTasksBadge(countDueToday(await loadTasks()));
         refreshPermissions();
         refreshMorning();
+        syncCalendarNow().catch(() => {});
         purgeTrash().catch(() => {});
       }
     });
     return () => sub.remove();
   }, [refreshPermissions, reconcileAlarms]);
+
+  // Google Calendar: bring the phone calendar in line once at start (later: whenever tasks change, and on return).
+  useEffect(() => {
+    syncCalendarNow().catch(() => {});
+  }, []);
 
   // ---------- shared links from YouTube / Facebook ----------
 
