@@ -8,10 +8,11 @@ import { useTheme } from './theme';
 import { PopupShell, confirm } from './ui';
 import { hhmm, parseHHMM, pickTimeWheels } from './pickers';
 import { FOODS, FOOD_CATS, Food, FoodKind, KIND_LABEL } from './foods';
-import { KeepMeal, Meal, Plan, SLOT_NAME, Totals, alternativesFor, helpersFor, helpersForRole, makePlan, totalsOf } from './mealPlan';
+import { KeepMeal, Meal, MealItem, Plan, SLOT_NAME, Totals, alternativesFor, slotsFor, helpersFor, helpersForRole, makePlan, totalsOf } from './mealPlan';
 import { byEye, dryNote } from './measures';
 import { MICROS, fmtMicro, microMark, microTotals, rdaOf, richIn } from './micro';
 import {
+  ManualMeal,
   NutritionProfile,
   NutritionState,
   Task,
@@ -83,6 +84,10 @@ export default function NutritionPane({ dataVersion }: { active: boolean; dataVe
   const [calc, setCalc] = useState<NutritionProfile | null>(null);
   const [saveName, setSaveName] = useState<string | null>(null);
   const [shop, setShop] = useState<number | null>(null); // days
+  const [addTo, setAddTo] = useState<number | null>(null); // manual: meal index to add a food to
+  const [addQuery, setAddQuery] = useState('');
+  const [amt, setAmt] = useState<{ j: number; idx: number | null; foodId: string; val: string; units: boolean } | null>(null);
+  const [rename, setRename] = useState<{ j: number; name: string } | null>(null);
   const [micro, setMicro] = useState<{ title: string; items: { foodId: string; grams: number }[]; day: boolean } | null>(null);
 
   useEffect(() => {
@@ -284,9 +289,18 @@ export default function NutritionPane({ dataVersion }: { active: boolean; dataVe
     }, 30);
   };
 
-  const week = st.week;
+  const manualMode = st.mode === 'manual';
+  const manual = st.manual;
+  const kindOfItems = (items: MealItem[]): 'm' | 'd' | 'p' => {
+    const ks = new Set(items.map((it) => foodById(it.foodId)?.kind));
+    return ks.has('m') ? 'm' : ks.has('d') ? 'd' : 'p';
+  };
+  const manualPlan: Plan | undefined = manual
+    ? { meals: manual.meals.map((m) => ({ ...m, type: kindOfItems(m.items) })), warnings: [], createdAt: manual.createdAt }
+    : undefined;
+  const week = manualMode ? undefined : st.week;
   const dayIdx = week ? Math.min(st.day ?? 0, week.plans.length - 1) : 0;
-  const plan: (Plan & { key?: string }) | undefined = week ? week.plans[dayIdx] : st.plan;
+  const plan: (Plan & { key?: string }) | undefined = manualMode ? manualPlan : week ? week.plans[dayIdx] : st.plan;
   const planKey = week ? week.key : st.plan?.key;
   /** write the shown day's plan back (one day, or a day of the week) */
   const setCurPlan = (p: Plan, key = planKey ?? inputsKey, extra: Partial<NutritionState> = {}) => {
@@ -378,7 +392,10 @@ export default function NutritionPane({ dataVersion }: { active: boolean; dataVe
     update({ saved: [{ id: newId(), name, plan: bare, createdAt: Date.now() }, ...saved].slice(0, 30) });
     setSaveName(null);
   };
-  const openSaved = (x: (typeof saved)[number]) => update({ plan: { ...x.plan, createdAt: Date.now(), key: inputsKey }, week: undefined });
+  const openSaved = (x: (typeof saved)[number]) =>
+    x.plan.meals.some((m) => m.name)
+      ? update({ manual: { meals: x.plan.meals.map((m) => ({ name: m.name ?? '', time: m.time, items: m.items })), createdAt: Date.now() }, mode: 'manual' })
+      : update({ plan: { ...x.plan, createdAt: Date.now(), key: inputsKey }, week: undefined, mode: 'auto' });
   const deleteSaved = (x: (typeof saved)[number]) =>
     confirm('מחיקת תפריט שמור', `למחוק את "${x.name}"?`, 'מחק', () => update({ saved: saved.filter((y) => y.id !== x.id) }));
 
@@ -436,7 +453,7 @@ export default function NutritionPane({ dataVersion }: { active: boolean; dataVe
   // ---------- share the menu (text for WhatsApp, or a PDF) ----------
   const amountOf = (it: { grams: number; count?: number }, fd: Food) =>
     it.count && fd.unit ? `${fd.unit[0]} × ${it.count} (${r0(it.grams)} גרם)` : `${r0(it.grams)} גרם`;
-  const mealTitle = (m: Meal, j: number) => `${m.slot ? SLOT_NAME[m.slot] : `ארוחה ${j + 1}`} · ${clock(m.time)}`;
+  const mealTitle = (m: Meal, j: number) => `${m.name ?? (m.slot ? SLOT_NAME[m.slot] : `ארוחה ${j + 1}`)} · ${clock(m.time)}`;
   const kindWord = (m: Meal) => (st.kosher ? (m.type === 'm' ? ' (בשרית)' : m.type === 'd' ? ' (חלבית)' : ' (פרווה)') : '');
   const targetsLine = () => {
     const parts = [
@@ -596,7 +613,7 @@ table{width:100%;border-collapse:collapse}td{padding:3px 0;font-size:14px}td.n{t
         <Text style={styles.subTitle}>סה״כ ליום מול היעד</Text>
         {rows}
         <Text style={[styles.itemSub, { marginTop: 4 }]}>{r0(day.kcal)} קלוריות</Text>
-        {short.map((k) => (
+        {(manualMode ? [] : short).map((k) => (
           <View key={k} style={{ marginTop: 10 }}>
             <Text style={styles.itemSub}>💡 כדי להשלים {names[k]} אפשר להוסיף:</Text>
             <View style={[styles.row, { flexWrap: 'wrap', marginTop: 4, marginBottom: 0 }]}>
@@ -663,11 +680,203 @@ table{width:100%;border-collapse:collapse}td{padding:3px 0;font-size:14px}td.n{t
     );
   };
 
+  // ---------- ✍️ "I build it myself" ----------
+  const setManualMeals = (meals: ManualMeal[], extra: Partial<NutritionState> = {}) =>
+    update({ manual: { meals, createdAt: manual?.createdAt ?? Date.now() }, ...extra });
+  const newManual = () => {
+    const slots = slotsFor(times);
+    update({ manual: { meals: times.map((t, j) => ({ name: SLOT_NAME[slots[j]], time: t, items: [] })), createdAt: Date.now() }, mode: 'manual' });
+  };
+  const copyToManual = () => {
+    const src = week ? week.plans[dayIdx] : st.plan;
+    if (!src) return;
+    const go = () =>
+      update({
+        manual: { meals: src.meals.map((m, j) => ({ name: m.slot ? SLOT_NAME[m.slot] : `ארוחה ${j + 1}`, time: m.time, items: m.items })), createdAt: Date.now() },
+        mode: 'manual',
+      });
+    if (manual?.meals.some((m) => m.items.length)) confirm('✍️ אני בונה', 'להחליף את התפריט שבנית בעצמך בתפריט הזה?', 'החלף', go);
+    else go();
+  };
+  const addManualMeal = () => {
+    const ms = manual?.meals ?? [];
+    const last = ms[ms.length - 1];
+    setManualMeals([...ms, { name: `ארוחה ${ms.length + 1}`, time: last ? last.time + st.gap * 60 : startMin, items: [] }]);
+  };
+  const deleteManualMeal = (j: number) =>
+    confirm('מחיקת ארוחה', `למחוק את "${manual?.meals[j]?.name}"?`, 'מחק', () => setManualMeals((manual?.meals ?? []).filter((_, i) => i !== j)));
+  const changeManualTime = (j: number) => {
+    const m = manual?.meals[j];
+    if (!m) return;
+    const t = ((m.time % 1440) + 1440) % 1440;
+    pickTimeWheels(Math.floor(t / 60), t % 60, (h, mm) =>
+      setManualMeals((manual?.meals ?? []).map((x, i) => (i === j ? { ...x, time: h * 60 + mm } : x)).sort((a, b) => a.time - b.time)),
+    );
+  };
+  const openAmount = (j: number, idx: number | null, foodId: string) => {
+    const fd = foodById(foodId);
+    const it = idx !== null ? manual?.meals[j]?.items[idx] : undefined;
+    const units = !!(fd?.unit && fd.unit[1] <= 150);
+    const val = it ? (units ? String(Math.round((it.grams / fd!.unit![1]) * 2) / 2) : String(Math.round(it.grams))) : units ? '1' : '100';
+    setAmt({ j, idx, foodId, val, units });
+  };
+  const saveAmount = () => {
+    if (!amt || !manual) return;
+    const fd = foodById(amt.foodId);
+    const v = numOrUndef(amt.val);
+    if (!fd || !v) {
+      Alert.alert('כמות', 'כתוב כמות גדולה מאפס.');
+      return;
+    }
+    const grams = amt.units && fd.unit ? v * fd.unit[1] : v;
+    const item: MealItem = { foodId: fd.id, grams, count: amt.units && fd.unit ? v : undefined };
+    const meals = manual.meals.map((m, i) => {
+      if (i !== amt.j) return m;
+      if (amt.idx !== null) return { ...m, items: m.items.map((x, k) => (k === amt.idx ? item : x)) };
+      const k = m.items.findIndex((x) => x.foodId === fd.id);
+      if (k < 0) return { ...m, items: [...m.items, item] };
+      const g = m.items[k].grams + grams; // the same food again: add to it
+      return { ...m, items: m.items.map((x, kk) => (kk === k ? { foodId: fd.id, grams: g, count: fd.unit && fd.unit[1] <= 150 ? g / fd.unit[1] : undefined } : x)) };
+    });
+    setManualMeals(meals);
+    setAmt(null);
+  };
+  const deleteAmount = () => {
+    if (!amt || !manual || amt.idx === null) return;
+    setManualMeals(manual.meals.map((m, i) => (i === amt.j ? { ...m, items: m.items.filter((_, k) => k !== amt.idx) } : m)));
+    setAmt(null);
+  };
+  const clearManual = () =>
+    confirm('🗑 ניקוי', 'למחוק את התפריט שבנית בעצמך?', 'מחק', () => update({ manual: undefined }));
+
+  const aq = addQuery.trim();
+  const aWords = norm(aq).split(/\s+/).filter(Boolean);
+  const aRank = (f: Food) => (f.custom ? 0 : f.common ? 1 : nn(f).startsWith(aWords[0] ?? '') ? 2 : 3);
+  const addResults = aq
+    ? allFoods
+        .filter((f) => visible(f) && aWords.every((w) => nn(f).includes(w)))
+        .sort((a, b) => aRank(a) - aRank(b) || a.name.length - b.name.length)
+        .slice(0, 40)
+    : allFoods.filter((f) => f.custom || st.selected.includes(f.id)).slice(0, 40);
+
+  const manualMealCard = (m: Meal, j: number) => {
+    const t = totalsOf(m.items, foodById);
+    const ate = eaten.includes(j);
+    const mixed = st.kosher && m.items.some((it) => foodById(it.foodId)?.kind === 'm') && m.items.some((it) => foodById(it.foodId)?.kind === 'd');
+    return (
+      <View key={j} style={[styles.card, ate && { opacity: 0.6 }]}>
+        <View style={[styles.row, { marginBottom: 4, alignItems: 'center' }]}>
+          <TouchableOpacity style={styles.flex1} onPress={() => setRename({ j, name: m.name ?? '' })}>
+            <Text style={[styles.subTitle, { marginBottom: 0 }]}>{m.name || `ארוחה ${j + 1}`} ✏️</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={[styles.grayBtn, { marginBottom: 0, paddingVertical: 6 }]} onPress={() => changeManualTime(j)}>
+            <Text style={styles.grayBtnText}>🕗 {clock(m.time)}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={{ paddingHorizontal: 8 }} onPress={() => deleteManualMeal(j)} hitSlop={8}>
+            <Text style={{ fontSize: 18 }}>🗑</Text>
+          </TouchableOpacity>
+        </View>
+        <View style={[styles.row, { marginBottom: 2 }]}>
+          <TouchableOpacity style={[styles.chip, styles.chipSmall, ate && styles.chipActive]} onPress={() => toggleEaten(j)}>
+            <Text style={[styles.chipText, ate && styles.chipTextActive]}>{ate ? '✓ אכלתי' : '○ אכלתי'}</Text>
+          </TouchableOpacity>
+          {m.items.length ? (
+            <TouchableOpacity style={[styles.chip, styles.chipSmall]} onPress={() => setMicro({ title: mealTitle(m, j), items: m.items, day: false })}>
+              <Text style={styles.chipText}>🔬 ויטמינים</Text>
+            </TouchableOpacity>
+          ) : null}
+          {st.kosher && m.items.length ? <Text style={s.badge}>{m.type === 'm' ? '🍗 בשרית' : m.type === 'd' ? '🥛 חלבית' : '🥗 פרווה'}</Text> : null}
+        </View>
+        {mixed ? <Text style={styles.warnText}>⚠️ בשר וחלב באותה ארוחה.</Text> : null}
+        {m.items.map((it, idx) => {
+          const fd = foodById(it.foodId);
+          if (!fd) return null;
+          const eye = byEye(fd, it.grams);
+          const dry = dryNote(fd);
+          return (
+            <TouchableOpacity key={it.foodId} style={s.itemRow} onPress={() => openAmount(j, idx, it.foodId)}>
+              <Text style={[styles.itemTitle, styles.flex1]}>• {fd.name}</Text>
+              <View style={{ alignItems: 'flex-end' }}>
+                <Text style={s.amount}>{amountOf(it, fd)}</Text>
+                {eye ? <Text style={styles.itemSub}>{eye}</Text> : null}
+                {dry ? <Text style={styles.itemSub}>{dry}</Text> : null}
+              </View>
+            </TouchableOpacity>
+          );
+        })}
+        {m.items.length ? <Text style={[styles.itemSub, { marginTop: 6 }]}>{macroLine(t)}</Text> : <Text style={styles.itemSub}>עדיין אין מזונות בארוחה.</Text>}
+        <TouchableOpacity style={[styles.grayBtn, { marginTop: 8, marginBottom: 0 }]} onPress={() => (setAddQuery(''), setAddTo(j))}>
+          <Text style={styles.grayBtnText}>➕ הוסף מזון</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  };
+
+  const manualSection = () => {
+    if (!manual || !manualPlan) {
+      return (
+        <View style={styles.card}>
+          <Text style={styles.subTitle}>✍️ אני בונה</Text>
+          <Text style={styles.itemSub}>
+            בונים את התפריט לבד: מוסיפים לכל ארוחה מזונות מהמאגר עם כמות, ורואים כמה יצא חלבון, פחמימות, שומן, קלוריות, ויטמינים ומינרלים – מול היעד שלמעלה.
+          </Text>
+          <TouchableOpacity style={[styles.greenBtnWide, { marginTop: 10 }]} onPress={newManual}>
+            <Text style={styles.whiteBtnText}>➕ התחל תפריט ({st.meals} ארוחות)</Text>
+          </TouchableOpacity>
+          {st.plan ? (
+            <TouchableOpacity style={[styles.grayBtn, { marginTop: 8 }]} onPress={copyToManual}>
+              <Text style={styles.grayBtnText}>העתק את התפריט מהמחשבון האוטומטי</Text>
+            </TouchableOpacity>
+          ) : null}
+        </View>
+      );
+    }
+    return (
+      <>
+        <Text style={[styles.sectionTitle, { marginTop: 4 }]}>התפריט שבניתי</Text>
+        <Text style={styles.hintText}>לחיצה על מזון – שינוי כמות או מחיקה. לחיצה על שם הארוחה – שינוי שם.</Text>
+        {manualPlan.meals.map(manualMealCard)}
+        <TouchableOpacity style={[styles.grayBtn, { marginBottom: 12 }]} onPress={addManualMeal}>
+          <Text style={styles.grayBtnText}>➕ הוסף ארוחה</Text>
+        </TouchableOpacity>
+        {dayItems.length ? dayCard() : null}
+        <View style={s.grid}>
+          <TouchableOpacity style={[styles.grayBtn, s.gridCell, { marginBottom: 0 }]} onPress={() => setSaveName('')} disabled={!dayItems.length}>
+            <Text style={styles.grayBtnText}>💾 שמור תפריט</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={[styles.grayBtn, s.gridCell, { marginBottom: 0 }]} onPress={() => setShop(1)} disabled={!dayItems.length}>
+            <Text style={styles.grayBtnText}>🛒 רשימת קניות</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={[styles.grayBtn, s.gridCell, { marginBottom: 0 }]} onPress={shareMenu} disabled={!dayItems.length}>
+            <Text style={styles.grayBtnText}>📤 שתף</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={[styles.grayBtn, s.gridCell, { marginBottom: 0 }]} onPress={clearManual}>
+            <Text style={styles.grayBtnText}>🗑 נקה</Text>
+          </TouchableOpacity>
+        </View>
+        <Text style={styles.hintText}>הערכים בקירוב, לפי טבלאות תזונה. כמויות של מזון מבושל – אחרי בישול. "≈" – הערכה בעין.</Text>
+      </>
+    );
+  };
+
   // ---------- render ----------
 
   return (
     <View style={styles.flex1}>
       <ScrollView contentContainerStyle={styles.deskContent} keyboardShouldPersistTaps="handled">
+        <View style={[styles.row, { marginBottom: 10 }]}>
+          {([
+            ['auto', '🍽 מחשבון אוטומטי'],
+            ['manual', '✍️ אני בונה'],
+          ] as const).map(([v, label]) => (
+            <TouchableOpacity key={v} style={[styles.segment, (st.mode ?? 'auto') === v && styles.segmentOn]} onPress={() => update({ mode: v })}>
+              <Text style={[styles.segmentText, (st.mode ?? 'auto') === v && styles.segmentTextOn]}>{label}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        {!manualMode ? (
+          <>
         {/* 1. foods */}
         <View style={styles.card}>
           <Text style={styles.subTitle}>🥦 המזונות שלי</Text>
@@ -747,6 +956,9 @@ table{width:100%;border-collapse:collapse}td{padding:3px 0;font-size:14px}td.n{t
             </>
           ) : null}
         </View>
+
+          </>
+        ) : null}
 
         {/* 2. targets */}
         <View style={styles.card}>
@@ -868,6 +1080,8 @@ table{width:100%;border-collapse:collapse}td{padding:3px 0;font-size:14px}td.n{t
           {st.trainOn ? <Text style={styles.hintText}>הארוחה שלפני האימון ושאחריו יקבלו יותר פחמימות, ושאחריו גם יותר חלבון.</Text> : null}
         </View>
 
+        {!manualMode ? (
+          <>
         {/* 3. filter */}
         <View style={styles.card}>
           <Text style={styles.subTitle}>סינון</Text>
@@ -981,9 +1195,16 @@ table{width:100%;border-collapse:collapse}td{padding:3px 0;font-size:14px}td.n{t
             <TouchableOpacity style={[styles.grayBtn, { marginTop: 10, marginBottom: 8 }]} onPress={shareMenu} disabled={busy}>
               <Text style={styles.grayBtnText}>📤 שתף תפריט (ווטסאפ / PDF)</Text>
             </TouchableOpacity>
+            <TouchableOpacity style={[styles.grayBtn, { marginBottom: 8 }]} onPress={copyToManual} disabled={busy}>
+              <Text style={styles.grayBtnText}>✍️ ערוך ידנית (העתק ל"אני בונה")</Text>
+            </TouchableOpacity>
             <Text style={styles.hintText}>הערכים בקירוב, לפי טבלאות תזונה. כמויות של מזון מבושל – אחרי בישול. "≈" – הערכה בעין.</Text>
           </>
         ) : null}
+          </>
+        ) : (
+          manualSection()
+        )}
 
         {saved.length ? (
           <View style={[styles.card, { marginTop: 12 }]}>
@@ -1104,6 +1325,134 @@ table{width:100%;border-collapse:collapse}td{padding:3px 0;font-size:14px}td.n{t
               );
             })()
           : null}
+      </PopupShell>
+
+      {/* ✍️ add a food to a meal */}
+      <PopupShell visible={addTo !== null} title={`➕ הוסף מזון · ${addTo !== null ? manual?.meals[addTo]?.name ?? '' : ''}`} onClose={() => setAddTo(null)} yellow={false}>
+        <TextInput
+          style={styles.input}
+          value={addQuery}
+          onChangeText={setAddQuery}
+          placeholder="חיפוש מתוך כ-4,500 מזונות (למשל: יוגורט 3%)"
+          placeholderTextColor={c.muted}
+          autoFocus
+        />
+        {!aq ? <Text style={styles.hintText}>{addResults.length ? 'המזונות שסימנת ושהוספת בעצמך – או חפש כל מזון:' : 'חפש מזון:'}</Text> : null}
+        {addResults.map((f) => (
+          <TouchableOpacity
+            key={f.id}
+            style={s.foodRow}
+            onPress={() => {
+              const j = addTo!;
+              setAddTo(null);
+              openAmount(j, null, f.id);
+            }}
+          >
+            <View style={styles.flex1}>
+              <Text style={styles.itemTitle}>
+                {f.name}
+                {f.kind !== 'p' ? <Text style={styles.itemSub}>{`  · ${KIND_LABEL[f.kind]}`}</Text> : null}
+              </Text>
+              <Text style={styles.itemSub}>{per100(f)}</Text>
+            </View>
+          </TouchableOpacity>
+        ))}
+        {aq && !addResults.length ? <Text style={styles.itemSub}>לא נמצא. אפשר להוסיף מזון משלך במחשבון האוטומטי ("➕ מזון משלי").</Text> : null}
+      </PopupShell>
+
+      {/* ✍️ amount */}
+      <PopupShell
+        visible={!!amt}
+        title={amt ? foodById(amt.foodId)?.name ?? '' : ''}
+        onClose={() => setAmt(null)}
+        yellow={false}
+        footer={
+          <View style={[styles.row, { marginBottom: 0 }]}>
+            <TouchableOpacity style={[styles.greenBtnWide, styles.flex1]} onPress={saveAmount}>
+              <Text style={styles.whiteBtnText}>{amt?.idx === null ? 'הוסף' : 'שמור'}</Text>
+            </TouchableOpacity>
+            {amt && amt.idx !== null ? (
+              <TouchableOpacity style={styles.redBtn} onPress={deleteAmount}>
+                <Text style={styles.dangerBtnText}>מחק</Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        }
+      >
+        {amt
+          ? (() => {
+              const fd = foodById(amt.foodId);
+              if (!fd) return null;
+              const hasUnit = !!(fd.unit && fd.unit[1] <= 150);
+              const v = numOrUndef(amt.val) ?? 0;
+              const grams = amt.units && fd.unit ? v * fd.unit[1] : v;
+              const t = totalsOf([{ foodId: fd.id, grams }], foodById);
+              const eye = byEye(fd, grams);
+              return (
+                <>
+                  {hasUnit ? (
+                    <View style={styles.row}>
+                      {([
+                        [true, `${fd.unit![0]} (${fd.unit![1]} גרם)`],
+                        [false, 'גרם'],
+                      ] as const).map(([u, label]) => (
+                        <TouchableOpacity
+                          key={String(u)}
+                          style={[styles.segment, amt.units === u && styles.segmentOn]}
+                          onPress={() =>
+                            setAmt({ ...amt, units: u, val: String(u ? Math.max(0.5, Math.round((grams / fd.unit![1]) * 2) / 2) : Math.round(grams)) })
+                          }
+                        >
+                          <Text style={[styles.segmentText, amt.units === u && styles.segmentTextOn]}>{label}</Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                  ) : null}
+                  <Text style={styles.label}>{amt.units && fd.unit ? `כמה ${fd.unit[0]}?` : 'כמה גרם?'}</Text>
+                  <TextInput
+                    style={[styles.input, { textAlign: 'center', fontSize: 20 }]}
+                    keyboardType="decimal-pad"
+                    value={amt.val}
+                    onChangeText={(x) => setAmt({ ...amt, val: x })}
+                    selectTextOnFocus
+                    autoFocus
+                  />
+                  <Text style={styles.itemSub}>
+                    {r0(grams)} גרם{eye ? ` (${eye})` : ''}: {macroLine(t)}
+                  </Text>
+                  {dryNote(fd) ? <Text style={styles.hintText}>{dryNote(fd)}</Text> : null}
+                </>
+              );
+            })()
+          : null}
+      </PopupShell>
+
+      {/* ✍️ meal name */}
+      <PopupShell
+        visible={!!rename}
+        title="שם הארוחה"
+        onClose={() => setRename(null)}
+        yellow={false}
+        footer={
+          <TouchableOpacity
+            style={styles.greenBtnWide}
+            onPress={() => {
+              if (rename && manual) setManualMeals(manual.meals.map((m, i) => (i === rename.j ? { ...m, name: rename.name.trim() || m.name } : m)));
+              setRename(null);
+            }}
+          >
+            <Text style={styles.whiteBtnText}>שמור</Text>
+          </TouchableOpacity>
+        }
+      >
+        <TextInput style={styles.input} value={rename?.name ?? ''} onChangeText={(x) => rename && setRename({ ...rename, name: x })} autoFocus placeholderTextColor={c.muted} />
+        <View style={[styles.row, { flexWrap: 'wrap' }]}>
+          {['ארוחת בוקר', 'ארוחת ביניים', 'ארוחת צהריים', 'ארוחת ערב', 'לפני אימון', 'אחרי אימון', 'לפני השינה'].map((n) => (
+            <TouchableOpacity key={n} style={styles.chip} onPress={() => rename && setRename({ ...rename, name: n })}>
+              <Text style={styles.chipText}>{n}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
       </PopupShell>
 
       {/* vitamins & minerals */}

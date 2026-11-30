@@ -572,6 +572,14 @@ export interface NutritionState {
   week?: { plans: import('./mealPlan').Plan[]; key: string; start: number };
   day?: number; // shown day of the week menu
   track?: { date: string; key: number; eaten: number[]; water: number };
+  // 1.22.0 – "✍️ אני בונה": a menu the user builds by hand
+  mode?: 'auto' | 'manual';
+  manual?: { meals: ManualMeal[]; createdAt: number };
+}
+export interface ManualMeal {
+  name: string;
+  time: number; // minutes after midnight
+  items: import('./mealPlan').MealItem[];
 }
 export interface NutritionProfile {
   w: string;

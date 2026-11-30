@@ -43,6 +43,7 @@ export interface Meal {
   type: 'm' | 'd' | 'p'; // meat / dairy / parve meal
   slot?: Slot;
   locked?: boolean;
+  name?: string; // own name ("✍️ אני בונה")
   items: MealItem[];
 }
 export type Role = 'protein' | 'carb' | 'veg' | 'fat' | 'fruit' | 'snack' | 'drink' | 'dish';
@@ -227,7 +228,7 @@ type Slotted = {
   items: { f: Food; role: Role; lb: number; ub: number; fixed?: number; must?: boolean }[];
 };
 
-function slotsFor(times: number[]): Slot[] {
+export function slotsFor(times: number[]): Slot[] {
   const M = times.length;
   const byHour = (t: number): Slot => {
     const h = (t / 60) % 24;
