@@ -478,6 +478,8 @@ function AppInner({
 
   // --- location areas ---
   const [areas, setAreas] = useState<AlarmArea[]>([]);
+  /** Areas shown in the clocks tab (task-only places live inside their task). */
+  const clockAreas = useMemo(() => areas.filter((a) => !a.taskOnly), [areas]);
   const [mapVisible, setMapVisible] = useState(false);
   const [mapInitial, setMapInitial] = useState<MapSelection | null>(null);
   const [mapFallback, setMapFallback] = useState<{ lat: number; lon: number } | null>(null);
@@ -1027,6 +1029,9 @@ function AppInner({
   // ---------- location areas ----------
 
   const persistAreas = async (next: AlarmArea[], resetIds: string[] = []) => {
+    // Task-only places are made from the Tasks tab and may be newer than this list: keep them.
+    const fresh = (await loadAreas()).filter((a) => a.taskOnly && !next.some((n) => n.id === a.id));
+    if (fresh.length) next = [...next, ...fresh];
     setAreas(next);
     await saveAreas(next);
     const r = await syncGeofences(next, { resetIds });
@@ -1565,7 +1570,7 @@ function AppInner({
                 <Text style={styles.whiteBtnTextBig}>🗺️ הוסף אזור במפה</Text>
               </TouchableOpacity>
 
-              {areas.length === 0 ? (
+              {clockAreas.length === 0 ? (
                 <Text style={styles.emptyText}>עדיין לא הוגדרו אזורים.</Text>
               ) : null}
 
@@ -1573,7 +1578,7 @@ function AppInner({
                 <Text style={styles.grayBtnText}>📋 יומן מיקום</Text>
               </TouchableOpacity>
 
-              {(showAllAreas ? areas : areas.slice(-LIST_PREVIEW)).map((a) => (
+              {(showAllAreas ? clockAreas : clockAreas.slice(-LIST_PREVIEW)).map((a) => (
                 <View key={a.id} style={styles.areaItem}>
                   <TouchableOpacity style={styles.flex1} onPress={() => editArea(a)}>
                     <Text style={[styles.itemTitle, !a.enabled && styles.mutedText]}>{a.label}</Text>
@@ -1593,7 +1598,7 @@ function AppInner({
                 thumbColor="#FFFFFF" value={a.enabled} onValueChange={() => toggleArea(a)} />
                 </View>
               ))}
-              <ExpandToggle count={areas.length} open={showAllAreas} onToggle={() => setShowAllAreas((v) => !v)} />
+              <ExpandToggle count={clockAreas.length} open={showAllAreas} onToggle={() => setShowAllAreas((v) => !v)} />
             </View>
 
             <View style={styles.card}>
