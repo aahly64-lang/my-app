@@ -19,6 +19,18 @@ export interface PlanInput {
   kosher: boolean;
   waitHours: number; // meat → dairy
   variant: number; // 0 = first menu, 1.. = another menu
+  /** per meal: keep these foods (swap / "another menu" with locked meals); locked = keep the grams too */
+  keep?: (KeepMeal | null | undefined)[];
+  /** foods that must be in the day's menu (☆) */
+  must?: string[];
+  /** training time (minutes after midnight): more carbs before/after, more protein after */
+  trainAt?: number;
+  /** how often each food was used on earlier days (a week menu: variety between days) */
+  prevUse?: Record<string, number>;
+}
+export interface KeepMeal {
+  items: MealItem[];
+  locked?: boolean;
 }
 export interface MealItem {
   foodId: string;
@@ -30,6 +42,7 @@ export interface Meal {
   time: number; // minutes after midnight (may pass 24h)
   type: 'm' | 'd' | 'p'; // meat / dairy / parve meal
   slot?: Slot;
+  locked?: boolean;
   items: MealItem[];
 }
 export type Role = 'protein' | 'carb' | 'veg' | 'fat' | 'fruit' | 'snack' | 'drink' | 'dish';
@@ -202,7 +215,14 @@ export function roundItem(fd: Food, grams: number, role: Role): MealItem | null 
 
 // ---------------------------------------------------------------- the plan
 
-type Slotted = { time: number; slot: Slot; kind: 'm' | 'd' | 'p'; canAdd: (f: Food) => boolean; items: { f: Food; role: Role; lb: number; ub: number; fixed?: number }[] };
+type Slotted = {
+  time: number;
+  slot: Slot;
+  kind: 'm' | 'd' | 'p';
+  locked?: boolean;
+  canAdd: (f: Food) => boolean;
+  items: { f: Food; role: Role; lb: number; ub: number; fixed?: number; must?: boolean }[];
+};
 
 function slotsFor(times: number[]): Slot[] {
   const M = times.length;
@@ -239,7 +259,8 @@ export function makePlan(inp: PlanInput): Plan {
   const rand = rng(inp.variant * 977 + 13);
   const roles = new Map(foods.map((f) => [f.id, roleOf(f)]));
   const role = (f: Food) => roles.get(f.id)!;
-  const used = new Map<string, number>(); // how many meals each food is in (for variety)
+  const used = new Map<string, number>(Object.entries(inp.prevUse ?? {})); // how many meals each food is in (variety)
+  const byId = new Map(foods.map((f) => [f.id, f]));
   const lastPick: Partial<Record<Role, string>> = {};
 
   /** One of the candidates: the least used so far, a different one than last time, a bit random. */
@@ -284,7 +305,20 @@ export function makePlan(inp: PlanInput): Plan {
       items.push({ f, role: r, lb, ub });
     };
 
-    if (main) {
+    const kp = inp.keep?.[j];
+    if (kp) {
+      // the same foods as before (a swap, or a locked meal)
+      for (const it of kp.items) {
+        const f = byId.get(it.foodId);
+        if (!f || items.some((x) => x.f.id === f.id)) continue;
+        const r = role(f);
+        const [lb, ub] = bounds(f, r, slot);
+        items.push({ f, role: r, lb: Math.min(lb, it.grams), ub: Math.max(ub, it.grams), fixed: kp.locked || r === 'veg' ? it.grams : undefined });
+        used.set(f.id, (used.get(f.id) ?? 0) + 1);
+      }
+      const ik = new Set(items.map((x) => x.f.kind));
+      if (inp.kosher) kind = ik.has('m') ? 'm' : ik.has('d') ? 'd' : kind;
+    } else if (main) {
       // protein (or a ready dish), carb, 1–3 vegetables, a fat/sauce
       const meatFirst = cand('protein').filter((f) => f.kind === 'm' || f.cat === 'דגים' || f.cat === 'קטניות וטבעוני');
       const prot = pick(meatFirst.length ? meatFirst : cand('protein'), 'protein');
@@ -315,7 +349,11 @@ export function makePlan(inp: PlanInput): Plan {
         add(dish, 'dish');
         if (!dish) missing.push({ role: 'protein', slot });
       }
-      const carb = pick(cand('carb'), 'carb');
+      // tuna/fish goes with bread, not with oats or cereal
+      const fishy = items.some((x) => x.f.cat === 'דגים');
+      const carbs = cand('carb');
+      const breadish = carbs.filter((f) => !has(f, BREAKFAST_ONLY));
+      const carb = pick(fishy && breadish.length ? breadish : carbs, 'carb');
       add(carb, 'carb');
       if (!carb) missing.push({ role: 'carb', slot });
       const oats = carb && has(carb, BREAKFAST_ONLY);
@@ -357,17 +395,37 @@ export function makePlan(inp: PlanInput): Plan {
     // vegetables: a fixed salad-size amount
     const vegItems = items.filter((x) => x.role === 'veg');
     const vegTotal = main ? 220 : 120;
-    for (const v of vegItems) v.fixed = Math.round(vegTotal / vegItems.length / 10) * 10;
+    if (!kp) for (const v of vegItems) v.fixed = Math.round(vegTotal / vegItems.length / 10) * 10;
     if (inp.kosher && items.some((x) => x.f.kind === 'm')) lastMeat = time;
     const kinds = new Set(items.map((x) => x.f.kind));
     // what may still be added to this meal when closing gaps (same kosher kind, fits the meal)
     const canAdd = (f: Food) => {
+      if (kp?.locked) return false;
       const r = role(f);
       if (r === 'veg' || r === 'drink' || r === 'dish') return false;
       return fits(f, r) && kindOk(f);
     };
-    return { time, slot, kind: kinds.has('m') ? 'm' : kinds.has('d') ? 'd' : 'p', canAdd, items };
+    return { time, slot, kind: kinds.has('m') ? 'm' : kinds.has('d') ? 'd' : 'p', locked: !!kp?.locked, canAdd, items };
   });
+
+  // ☆ foods that must be in the menu every day
+  for (const id of inp.must ?? []) {
+    const f = byId.get(id);
+    if (!f || meals.some((m) => m.items.some((x) => x.f.id === id))) continue;
+    const r = role(f);
+    const okMeals = meals
+      .map((m, j) => ({ m, j }))
+      .filter(({ m }) => !m.locked && (r === 'veg' || r === 'drink' || r === 'dish' || m.canAdd(f)));
+    if (!okMeals.length) {
+      warnings.push(`לא מצאתי ארוחה שמתאימה ל"${f.name}" (☆).`);
+      continue;
+    }
+    // the meal of the right kind with the fewest items (breakfast first for drinks like coffee)
+    okMeals.sort((a, b) => a.m.items.length - b.m.items.length || a.j - b.j);
+    const { m } = okMeals[0];
+    const [lb, ub] = bounds(f, r, m.slot);
+    m.items.push({ f, role: r, lb, ub, fixed: r === 'veg' ? 100 : undefined, must: true });
+  }
 
   if (!anyVeg && foods.length) {
     warnings.push('לא בחרת ירקות – כדאי להוסיף (עגבנייה, מלפפון, חסה…) כדי שהארוחות לא יהיו יבשות.');
@@ -377,8 +435,27 @@ export function makePlan(inp: PlanInput): Plan {
   // ---------- amounts: fit the grams of the chosen items to the targets ----------
   const t = inp.targets;
   const keys = KEYS.filter((k) => (t[k] ?? 0) > 0);
-  const weightOf = (s: Slot) => (s === 's' ? 0.45 : 1);
-  const wSum = meals.reduce((a, m) => a + weightOf(m.slot), 0);
+  // meal sizes: lunch the biggest, snacks small; around training more carbs (before/after) and protein (after)
+  const baseW = (s: Slot) => (s === 's' ? 0.45 : s === 'l' ? 1.4 : 1);
+  let pre = -1;
+  let post = -1;
+  if (inp.trainAt !== undefined) {
+    meals.forEach((m, j) => {
+      if (m.time <= inp.trainAt! - 30) pre = j;
+      else if (post < 0 && m.time >= inp.trainAt!) post = j;
+    });
+  }
+  const wOf = (j: number, k: (typeof KEYS)[number]) => {
+    let w = baseW(meals[j].slot);
+    if (k === 'c' && (j === pre || j === post)) w *= 1.4;
+    if (k === 'p' && j === post) w *= 1.3;
+    return w;
+  };
+  const wSum = { p: 0, c: 0, f: 0 };
+  for (const k of KEYS) meals.forEach((_, j) => (wSum[k] += wOf(j, k)));
+  // at least ~20–25 g protein in each main meal
+  const mains = meals.map((m, j) => (m.slot === 's' ? -1 : j)).filter((j) => j >= 0);
+  const minP = t.p ? Math.min(25, (t.p * 0.75) / Math.max(1, mains.length)) : 0;
   const vars: { j: number; q: number; f: Food; lb: number; ub: number }[] = [];
   meals.forEach((m, j) => m.items.forEach((it, q) => it.fixed === undefined && vars.push({ j, q, f: it.f, lb: it.lb / 100, ub: it.ub / 100 })));
   const fixedTot = (k: (typeof KEYS)[number] | 's', j?: number) =>
@@ -415,7 +492,7 @@ export function makePlan(inp: PlanInput): Plan {
       });
       const rd = (day - T) / (T * T);
       vars.forEach((v, i) => {
-        const share = (T * weightOf(meals[v.j].slot)) / wSum;
+        const share = (T * wOf(v.j, k)) / wSum[k];
         const rm = (perMeal[v.j] - share) / (T * T);
         g[i] += KW[k] * (2 * rd * v.f[k] + 2 * MEAL_W * rm * v.f[k]);
       });
@@ -437,7 +514,7 @@ export function makePlan(inp: PlanInput): Plan {
   }
 
   // ---------- rounded amounts, then close the gaps from the user's own list ----------
-  type Cell = { j: number; f: Food; role: Role; g: number; lb: number; ub: number; step: number; fixed: boolean };
+  type Cell = { j: number; f: Food; role: Role; g: number; lb: number; ub: number; step: number; fixed: boolean; must?: boolean };
   const stepOf = (f: Food, r: Role) =>
     f.unit && f.unit[1] <= 150 ? (f.unit[1] < 60 && !(r === 'fat' && f.f > 80) ? f.unit[1] : f.unit[1] / 2) : r === 'veg' ? 10 : 5;
   const snap = (g: number, st: number, lb: number, ub: number) => {
@@ -454,7 +531,7 @@ export function makePlan(inp: PlanInput): Plan {
         return;
       }
       const vi = vars.findIndex((v) => v.j === j && v.q === q);
-      cells.push({ j, f: it.f, role: it.role, g: snap(x[vi] * 100, st, it.lb, it.ub), lb: it.lb, ub: it.ub, step: st, fixed: false });
+      cells.push({ j, f: it.f, role: it.role, g: snap(x[vi] * 100, st, it.lb, it.ub), lb: it.lb, ub: it.ub, step: st, fixed: false, must: it.must });
     }),
   );
   // the same score as above, on real (rounded) amounts; inside ±TOL of the day's target costs nothing
@@ -475,9 +552,10 @@ export function makePlan(inp: PlanInput): Plan {
       const d = Math.max(0, Math.abs(diff) - tolOf(T) / 2); // aim well inside the "reached" range
       e += ((diff > 0 ? OVER_W : 1) * KW[k] * d * d) / (T * T);
       per.forEach((pm, j) => {
-        const share = (T * weightOf(meals[j].slot)) / wSum;
+        const share = (T * wOf(j, k)) / wSum[k];
         e += (KW[k] * 0.05 * (pm[k] - share) ** 2) / (T * T);
       });
+      if (k === 'p' && minP) for (const j of mains) if (per[j].p < minP) e += (KW.p * (minP - per[j].p) ** 2) / (T * T);
     }
     if (t.s) {
       // sugar from the fixed vegetables can't be avoided; count only what comes above it
@@ -502,6 +580,7 @@ export function makePlan(inp: PlanInput): Plan {
             dir < 0 &&
             c.g > 0 &&
             (c.role === 'fruit' || c.role === 'snack' || c.role === 'fat') &&
+            !c.must &&
             cells.some((o) => o !== c && o.j === c.j && o.g > 0)
           )
             ng = 0;
@@ -601,7 +680,7 @@ export function makePlan(inp: PlanInput): Plan {
     const ord: Role[] = ['protein', 'dish', 'carb', 'veg', 'fat', 'fruit', 'snack', 'drink'];
     const rOf = (id: string) => ord.indexOf(role(foods.find((f) => f.id === id)!));
     items.sort((a, b) => rOf(a.foodId) - rOf(b.foodId));
-    return { time: m.time, slot: m.slot, type: m.kind, items };
+    return { time: m.time, slot: m.slot, type: m.kind, locked: m.locked || undefined, items };
   });
   // the meal kind may change after additions (kosher badge)
   out.forEach((m) => {
@@ -638,14 +717,14 @@ export function makePlan(inp: PlanInput): Plan {
 }
 
 /** Foods that help close a gap in this nutrient (most of it per calorie), from the common list. */
-export function helpersFor(k: 'p' | 'c' | 'f', kosher: boolean, exclude: Set<string>): Food[] {
-  return FOODS.filter((f) => f.common && (!kosher || f.kosher) && !exclude.has(f.id) && f.kcal > 0 && f[k] > 0)
+export function helpersFor(k: 'p' | 'c' | 'f', kosher: boolean, exclude: Set<string>, ok: (f: Food) => boolean = () => true): Food[] {
+  return FOODS.filter((f) => f.common && (!kosher || f.kosher) && !exclude.has(f.id) && ok(f) && f.kcal > 0 && f[k] > 0)
     .sort((a, b) => b[k] / b.kcal - a[k] / a.kcal)
     .slice(0, 3);
 }
 
 /** Common foods that fill a missing part of a meal. */
-export function helpersForRole(r: Role, slot: Slot, kosher: boolean, exclude: Set<string>): Food[] {
+export function helpersForRole(r: Role, slot: Slot, kosher: boolean, exclude: Set<string>, ok: (f: Food) => boolean = () => true): Food[] {
   const names: Partial<Record<string, string[]>> = {
     'protein-b': ['ביצה', 'קוטג׳ 5%', 'יוגורט יווני 0%'],
     'protein-s': ['יוגורט יווני 0%', 'ביצה', 'בננה'],
@@ -657,5 +736,19 @@ export function helpersForRole(r: Role, slot: Slot, kosher: boolean, exclude: Se
   const key = `${r}-${slot === 'b' ? 'b' : slot === 's' && r === 'protein' ? 's' : 'm'}`;
   return (names[key] ?? [])
     .map((n) => FOODS.find((f) => f.id === n))
-    .filter((f): f is Food => !!f && !exclude.has(f.id) && (!kosher || f.kosher));
+    .filter((f): f is Food => !!f && !exclude.has(f.id) && ok(f) && (!kosher || f.kosher));
+}
+
+/** Foods that can take the place of `food` in this meal: same role, fit the meal and its kosher kind. */
+export function alternativesFor(food: Food, meal: Meal, pool: Food[], kosher: boolean): Food[] {
+  const r = roleOf(food);
+  const slot = meal.slot ?? 'l';
+  const inMeal = new Set(meal.items.map((it) => it.foodId));
+  return pool.filter(
+    (f) =>
+      !inMeal.has(f.id) &&
+      roleOf(f) === r &&
+      okFor(f, r, slot) &&
+      (!kosher || (f.kosher && (f.kind === 'p' || f.kind === food.kind))),
+  );
 }

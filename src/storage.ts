@@ -557,6 +557,29 @@ export interface NutritionState {
   wait: number; // hours meat → dairy
   variant: number;
   plan?: import('./mealPlan').Plan & { key: string };
+  // 1.21.0
+  tmode?: 'g' | 'k'; // targets in grams / by calories
+  kcal?: string;
+  style?: 'bal' | 'prot' | 'low';
+  trainOn?: boolean;
+  trainAt?: string; // HH:MM
+  profile?: NutritionProfile;
+  saved?: { id: string; name: string; plan: import('./mealPlan').Plan; createdAt: number }[];
+  must?: string[]; // ☆ every day
+  dislike?: string[]; // 🚫 not for me
+  noGluten?: boolean;
+  noLactose?: boolean;
+  week?: { plans: import('./mealPlan').Plan[]; key: string; start: number };
+  day?: number; // shown day of the week menu
+  track?: { date: string; key: number; eaten: number[]; water: number };
+}
+export interface NutritionProfile {
+  w: string;
+  h: string;
+  age: string;
+  sex: 'm' | 'f';
+  act: number;
+  goal: 'lose' | 'keep' | 'gain';
 }
 export const NUTRITION_KEY = '@avi_nutrition_v1';
 export const defaultNutrition = (): NutritionState => ({
