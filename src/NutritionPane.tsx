@@ -6,6 +6,7 @@ import * as FileSystem from 'expo-file-system';
 import { useAppStyles } from './appStyles';
 import { useTheme } from './theme';
 import { PopupShell, confirm } from './ui';
+import { AiFoodItem, AiFoodPopup } from './AiFood';
 import { hhmm, parseHHMM, pickTimeWheels } from './pickers';
 import { FOODS, FOOD_CATS, Food, FoodKind, KIND_LABEL } from './foods';
 import { KeepMeal, Meal, MealItem, Plan, SLOT_NAME, Totals, alternativesFor, slotsFor, helpersFor, helpersForRole, makePlan, totalsOf } from './mealPlan';
@@ -86,6 +87,7 @@ export default function NutritionPane({ dataVersion }: { active: boolean; dataVe
   const [shop, setShop] = useState<number | null>(null); // days
   const [addTo, setAddTo] = useState<number | null>(null); // manual: meal index to add a food to
   const [addQuery, setAddQuery] = useState('');
+  const [aiTo, setAiTo] = useState<number | null>(null); // manual: meal index for 🤖 "what I ate"
   const [amt, setAmt] = useState<{ j: number; idx: number | null; foodId: string; val: string; units: boolean } | null>(null);
   const [rename, setRename] = useState<{ j: number; name: string } | null>(null);
   const [micro, setMicro] = useState<{ title: string; items: { foodId: string; grams: number }[]; day: boolean } | null>(null);
@@ -746,6 +748,53 @@ table{width:100%;border-collapse:collapse}td{padding:3px 0;font-size:14px}td.n{t
     setManualMeals(manual.meals.map((m, i) => (i === amt.j ? { ...m, items: m.items.filter((_, k) => k !== amt.idx) } : m)));
     setAmt(null);
   };
+  /** 🤖 "what I ate": add the confirmed foods to a meal; the AI's own estimates become "my foods" */
+  const addFromAi = (items: { food?: Food; ai?: AiFoodItem; grams: number }[]) => {
+    if (aiTo === null || !manual) return;
+    let customs = st.custom;
+    const added: MealItem[] = items.map(({ food, ai, grams }) => {
+      let fd = food;
+      if (!fd && ai) {
+        fd = customs.find((x) => x.name === ai.name) ?? allFoods.find((x) => x.name === ai.name);
+        if (!fd) {
+          const r1 = (x: number) => Math.round(x * 10) / 10;
+          const cc = r1(ai.c);
+          fd = {
+            id: `c-${newId()}`,
+            name: ai.name,
+            cat: MY_CAT,
+            kind: ai.kind,
+            p: r1(ai.p),
+            c: cc,
+            f: r1(ai.f),
+            s: Math.min(r1(ai.s), cc),
+            kcal: r0(ai.kcal) || r0(ai.p * 4 + ai.c * 4 + ai.f * 9),
+            kosher: true,
+            max: 400,
+            custom: true,
+          };
+          customs = [...customs, fd];
+        }
+      }
+      const units = !!(fd!.unit && fd!.unit[1] <= 150);
+      return { foodId: fd!.id, grams, count: units ? grams / fd!.unit![1] : undefined };
+    });
+    const meals = manual.meals.map((m, i) => {
+      if (i !== aiTo) return m;
+      let its = m.items;
+      for (const it of added) {
+        const k = its.findIndex((x) => x.foodId === it.foodId);
+        if (k < 0) its = [...its, it];
+        else {
+          const g = its[k].grams + it.grams;
+          its = its.map((x, kk) => (kk === k ? { foodId: it.foodId, grams: g, count: it.count !== undefined ? (it.count * g) / it.grams : undefined } : x));
+        }
+      }
+      return { ...m, items: its };
+    });
+    setManualMeals(meals, customs !== st.custom ? { custom: customs } : {});
+    setAiTo(null);
+  };
   const clearManual = () =>
     confirm('🗑 ניקוי', 'למחוק את התפריט שבנית בעצמך?', 'מחק', () => update({ manual: undefined }));
 
@@ -758,6 +807,8 @@ table{width:100%;border-collapse:collapse}td{padding:3px 0;font-size:14px}td.n{t
         .sort((a, b) => aRank(a) - aRank(b) || a.name.length - b.name.length)
         .slice(0, 40)
     : allFoods.filter((f) => f.custom || st.selected.includes(f.id)).slice(0, 40);
+
+  const aiFoods = useMemo(() => (aiTo === null ? [] : allFoods.filter((f) => visible(f) && !dislike.has(f.id))), [aiTo, allFoods, st.kosher, st.noGluten, st.noLactose, dislike]);
 
   const manualMealCard = (m: Meal, j: number) => {
     const t = totalsOf(m.items, foodById);
@@ -805,9 +856,14 @@ table{width:100%;border-collapse:collapse}td{padding:3px 0;font-size:14px}td.n{t
           );
         })}
         {m.items.length ? <Text style={[styles.itemSub, { marginTop: 6 }]}>{macroLine(t)}</Text> : <Text style={styles.itemSub}>עדיין אין מזונות בארוחה.</Text>}
-        <TouchableOpacity style={[styles.grayBtn, { marginTop: 8, marginBottom: 0 }]} onPress={() => (setAddQuery(''), setAddTo(j))}>
-          <Text style={styles.grayBtnText}>➕ הוסף מזון</Text>
-        </TouchableOpacity>
+        <View style={[styles.row, { marginTop: 8, marginBottom: 0 }]}>
+          <TouchableOpacity style={[styles.grayBtn, styles.flex1, { marginBottom: 0 }]} onPress={() => (setAddQuery(''), setAddTo(j))}>
+            <Text style={styles.grayBtnText}>➕ הוסף מזון</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={[styles.grayBtn, styles.flex1, { marginBottom: 0 }]} onPress={() => setAiTo(j)}>
+            <Text style={styles.grayBtnText}>🤖 כתוב מה אכלת</Text>
+          </TouchableOpacity>
+        </View>
       </View>
     );
   };
@@ -1359,6 +1415,15 @@ table{width:100%;border-collapse:collapse}td{padding:3px 0;font-size:14px}td.n{t
         ))}
         {aq && !addResults.length ? <Text style={styles.itemSub}>לא נמצא. אפשר להוסיף מזון משלך במחשבון האוטומטי ("➕ מזון משלי").</Text> : null}
       </PopupShell>
+
+      {/* 🤖 what I ate */}
+      <AiFoodPopup
+        visible={aiTo !== null}
+        mealName={aiTo !== null ? manual?.meals[aiTo]?.name ?? '' : ''}
+        foods={aiFoods}
+        onClose={() => setAiTo(null)}
+        onAdd={addFromAi}
+      />
 
       {/* ✍️ amount */}
       <PopupShell

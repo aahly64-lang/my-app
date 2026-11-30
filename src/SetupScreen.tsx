@@ -35,6 +35,7 @@ import {
 } from './theme';
 import { isHex } from './colorUtil';
 import { ColorPicker } from './ColorPicker';
+import { AiSettings } from './AiUI';
 import { SoundKind, SoundSettings, loadSounds, saveSounds } from './storage';
 
 const TAB_NAMES: Record<string, string> = {
@@ -521,6 +522,8 @@ export default function SetupScreen({
               </Text>
             </TouchableOpacity>
           ))}
+
+          <AiSettings styles={styles} visible={visible} />
 
           <Text style={styles.section}>גיבוי ושחזור</Text>
           <Text style={styles.intro}>
