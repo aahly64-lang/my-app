@@ -1,4 +1,4 @@
-// 🤖 Free AI (Google Gemini API, free tier).
+// ✨ Free AI (Google Gemini API, free tier).
 // Zero cost by design: the key is the user's own, made in a Google AI Studio project with NO billing
 // account. Such a project can never be charged – over the free quota Google answers 429 and we show
 // "try tomorrow". On top of that the app keeps its own daily cap (DAILY_CAP).
@@ -55,7 +55,7 @@ export class AiError extends Error {}
  */
 export async function askAi(prompt: string, opts: { json?: boolean; system?: string } = {}): Promise<string> {
   const cfg = await loadAi();
-  if (!cfg.key) throw new AiError('עדיין לא הוגדר מפתח. הגדרות ⚙️ ← 🤖 בינה מלאכותית.');
+  if (!cfg.key) throw new AiError('עדיין לא הוגדר מפתח. הגדרות ⚙️ ← ✨ בינה מלאכותית.');
   if (cfg.enabled === false) throw new AiError('הבינה המלאכותית כבויה בהגדרות.');
   if ((await usageToday()) >= DAILY_CAP) throw new AiError(`הגעת למגבלה של ${DAILY_CAP} בקשות להיום (מגבלה של האפליקציה, לשמירה). אפשר שוב מחר.`);
 

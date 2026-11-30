@@ -1,4 +1,4 @@
-// 🤖 "כתוב מה אכלת": free text → foods from the built-in table with grams (Gemini, free tier).
+// ✨ "כתוב מה אכלת": free text → foods from the built-in table with grams (Gemini, free tier).
 // Nothing is added until the user presses "הוסף לארוחה"; every row can be switched or removed.
 import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, Text, TextInput, TouchableOpacity, View } from 'react-native';
@@ -84,8 +84,8 @@ export function AiFoodPopup({
         if (!aiReady(cfg)) {
           onClose();
           Alert.alert(
-            '🤖 בינה מלאכותית',
-            'כדי להשתמש בזה צריך פעם אחת להדביק מפתח חינמי של גוגל.\nהגדרות ⚙️ ← 🤖 בינה מלאכותית.',
+            '✨ בינה מלאכותית',
+            'כדי להשתמש בזה צריך פעם אחת להדביק מפתח חינמי של גוגל.\nהגדרות ⚙️ ← ✨ בינה מלאכותית.',
             onSetup ? [{ text: 'סגור', style: 'cancel' }, { text: 'להגדרות', onPress: onSetup }] : undefined,
           );
         }
@@ -113,7 +113,7 @@ export function AiFoodPopup({
           kind: x.kind === 'm' || x.kind === 'd' ? x.kind : 'p',
         }));
       if (!items.length) {
-        Alert.alert('🤖', 'לא זיהיתי מזונות בטקסט. נסה לכתוב למשל: "פיתה עם שקשוקה משתי ביצים".');
+        Alert.alert('✨', 'לא זיהיתי מזונות בטקסט. נסה לכתוב למשל: "פיתה עם שקשוקה משתי ביצים".');
         return;
       }
       setRows(items.map((ai) => {
@@ -121,7 +121,7 @@ export function AiFoodPopup({
         return { ai, cands, pick: cands.length ? 0 : -1, grams: String(ai.grams) };
       }));
     } catch (e: any) {
-      Alert.alert('🤖 בינה מלאכותית', e?.message ?? 'משהו השתבש. נסה שוב.');
+      Alert.alert('✨ בינה מלאכותית', e?.message ?? 'משהו השתבש. נסה שוב.');
     } finally {
       setBusy(false);
     }
@@ -152,7 +152,7 @@ export function AiFoodPopup({
   return (
     <PopupShell
       visible={visible}
-      title={`🤖 כתוב מה אכלת · ${mealName}`}
+      title={`✨ כתוב מה אכלת · ${mealName}`}
       onClose={onClose}
       yellow={false}
       footer={
@@ -173,7 +173,7 @@ export function AiFoodPopup({
         autoFocus
       />
       <TouchableOpacity style={[styles.grayBtn, { marginTop: 8 }]} onPress={run} disabled={busy || !text.trim()}>
-        {busy ? <ActivityIndicator color={c.text} /> : <Text style={styles.grayBtnText}>🤖 {rows ? 'תבין שוב' : 'תבין לי'}</Text>}
+        {busy ? <ActivityIndicator color={c.text} /> : <Text style={styles.grayBtnText}>✨ {rows ? 'תבין שוב' : 'תבין לי'}</Text>}
       </TouchableOpacity>
       {!rows ? (
         <Text style={styles.hintText}>

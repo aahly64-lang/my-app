@@ -1,7 +1,12 @@
-// 🤖 settings section (inside "הגדרות וגיבוי"): the user's own free Gemini key.
+// ✨ settings section (inside "הגדרות וגיבוי"): the user's own free Gemini key.
 import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, Linking, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { useTheme } from './theme';
+import { useAppStyles } from './appStyles';
+import { PopupShell } from './ui';
+import { Feather } from '@expo/vector-icons';
+import { GeoAlarm } from '../modules/geo-alarm';
+import { AI_SETUP_MSG, aiAvailable } from './aiTools';
 import { AiConfig, DAILY_CAP, loadAi, saveAi, testAi, usageToday } from './ai';
 
 const KEY_URL = 'https://aistudio.google.com/apikey';
@@ -38,10 +43,10 @@ export function AiSettings({ styles, visible }: { styles: Styles; visible: boole
     setBusy(true);
     try {
       await testAi();
-      if (!quiet) Alert.alert('🤖 בינה מלאכותית', '✓ החיבור עובד.');
+      if (!quiet) Alert.alert('✨ בינה מלאכותית', '✓ החיבור עובד.');
       return true;
     } catch (e: any) {
-      Alert.alert('🤖 בינה מלאכותית', e?.message ?? 'החיבור נכשל.');
+      Alert.alert('✨ בינה מלאכותית', e?.message ?? 'החיבור נכשל.');
       return false;
     } finally {
       setBusy(false);
@@ -58,7 +63,7 @@ export function AiSettings({ styles, visible }: { styles: Styles; visible: boole
     }
     await put({ key, enabled: true });
     setDraft('');
-    if (await check(true)) Alert.alert('🤖 בינה מלאכותית', '✓ המפתח נשמר והחיבור עובד.\nעכשיו בלשונית 🥗 תזונה ← ✍️ אני בונה יש "🤖 כתוב מה אכלת" בכל ארוחה.');
+    if (await check(true)) Alert.alert('✨ בינה מלאכותית', '✓ המפתח נשמר והחיבור עובד.\nאיפה יש ✨: משימות (ליד 🎤), שעון מעורר, תפריט המסמך ("סכם"), ותזונה ← ✍️ אני בונה ("כתוב מה אכלת").');
   };
 
   const howto = () =>
@@ -76,10 +81,10 @@ export function AiSettings({ styles, visible }: { styles: Styles; visible: boole
   const on = cfg.enabled !== false;
   return (
     <>
-      <Text style={styles.section}>🤖 בינה מלאכותית (חינם)</Text>
+      <Text style={styles.section}>✨ בינה מלאכותית (חינם)</Text>
       <Text style={styles.intro}>
         עוזר חכם של גוגל (Gemini), עם מפתח חינמי שלך. אין חיוב: בפרויקט בלי כרטיס אשראי גוגל לא יכולה לחייב, וכשהמכסה היומית נגמרת זה פשוט
-        מפסיק לעבוד עד מחר. צריך אינטרנט. שום דבר לא נשלח לבד – רק כשלוחצים על כפתור 🤖. בגרסה החינמית גוגל רשאית להשתמש במה שנשלח
+        מפסיק לעבוד עד מחר. צריך אינטרנט. שום דבר לא נשלח לבד – רק כשלוחצים על כפתור ✨. בגרסה החינמית גוגל רשאית להשתמש במה שנשלח
         לשיפור השירות שלה, אז לא לכתוב שם דברים פרטיים.
       </Text>
       {cfg.key ? (
@@ -133,5 +138,86 @@ export function AiSettings({ styles, visible }: { styles: Styles; visible: boole
       )}
       <Text style={styles.intro}>המפתח נשמר רק בטלפון – לא בגיבוי ולא בשום מקום אחר.</Text>
     </>
+  );
+}
+
+/** ✨ a small window: write (or say) a sentence → run(text). Errors are shown here; run closes the window when done. */
+export function AiAskPopup({
+  visible,
+  title,
+  placeholder,
+  hint,
+  onClose,
+  run,
+}: {
+  visible: boolean;
+  title: string;
+  placeholder: string;
+  hint: string;
+  onClose: () => void;
+  run: (text: string) => Promise<void>;
+}) {
+  const c = useTheme();
+  const styles = useAppStyles();
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!visible) return;
+    setText('');
+    aiAvailable().then((ok) => {
+      if (!ok) {
+        onClose();
+        Alert.alert('✨ בינה מלאכותית', AI_SETUP_MSG);
+      }
+    });
+  }, [visible]);
+  const go = async () => {
+    const t = text.trim();
+    if (!t) return;
+    setBusy(true);
+    try {
+      await run(t);
+    } catch (e: any) {
+      Alert.alert('✨ בינה מלאכותית', e?.message ?? 'משהו השתבש. נסה שוב.');
+    } finally {
+      setBusy(false);
+    }
+  };
+  const dictate = async () => {
+    const said = await GeoAlarm.listen(placeholder);
+    if (said === null) {
+      Alert.alert('הקלטה קולית', 'זיהוי דיבור לא זמין בטלפון. אפשר להשתמש במיקרופון שבמקלדת.');
+      return;
+    }
+    if (said.trim()) setText((q) => (q.trim() ? q.trim() + ' ' : '') + said.trim());
+  };
+  return (
+    <PopupShell
+      visible={visible}
+      title={title}
+      onClose={onClose}
+      yellow={false}
+      footer={
+        <TouchableOpacity style={styles.greenBtnWide} onPress={go} disabled={busy || !text.trim()}>
+          {busy ? <ActivityIndicator color={c.onAccent} /> : <Text style={styles.whiteBtnText}>✨ תבין לי</Text>}
+        </TouchableOpacity>
+      }
+    >
+      <View style={[styles.row, { alignItems: 'flex-start' }]}>
+        <TextInput
+          style={[styles.input, styles.flex1, { minHeight: 70, textAlignVertical: 'top' }]}
+          value={text}
+          onChangeText={setText}
+          placeholder={placeholder}
+          placeholderTextColor={c.muted}
+          multiline
+          autoFocus
+        />
+        <TouchableOpacity style={styles.iconBtn} onPress={dictate} hitSlop={6}>
+          <Feather name="mic" size={20} color={c.text} />
+        </TouchableOpacity>
+      </View>
+      <Text style={styles.hintText}>{hint}</Text>
+    </PopupShell>
   );
 }

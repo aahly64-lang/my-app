@@ -87,7 +87,7 @@ export default function NutritionPane({ dataVersion }: { active: boolean; dataVe
   const [shop, setShop] = useState<number | null>(null); // days
   const [addTo, setAddTo] = useState<number | null>(null); // manual: meal index to add a food to
   const [addQuery, setAddQuery] = useState('');
-  const [aiTo, setAiTo] = useState<number | null>(null); // manual: meal index for 🤖 "what I ate"
+  const [aiTo, setAiTo] = useState<number | null>(null); // manual: meal index for ✨ "what I ate"
   const [amt, setAmt] = useState<{ j: number; idx: number | null; foodId: string; val: string; units: boolean } | null>(null);
   const [rename, setRename] = useState<{ j: number; name: string } | null>(null);
   const [micro, setMicro] = useState<{ title: string; items: { foodId: string; grams: number }[]; day: boolean } | null>(null);
@@ -748,7 +748,7 @@ table{width:100%;border-collapse:collapse}td{padding:3px 0;font-size:14px}td.n{t
     setManualMeals(manual.meals.map((m, i) => (i === amt.j ? { ...m, items: m.items.filter((_, k) => k !== amt.idx) } : m)));
     setAmt(null);
   };
-  /** 🤖 "what I ate": add the confirmed foods to a meal; the AI's own estimates become "my foods" */
+  /** ✨ "what I ate": add the confirmed foods to a meal; the AI's own estimates become "my foods" */
   const addFromAi = (items: { food?: Food; ai?: AiFoodItem; grams: number }[]) => {
     if (aiTo === null || !manual) return;
     let customs = st.custom;
@@ -861,7 +861,7 @@ table{width:100%;border-collapse:collapse}td{padding:3px 0;font-size:14px}td.n{t
             <Text style={styles.grayBtnText}>➕ הוסף מזון</Text>
           </TouchableOpacity>
           <TouchableOpacity style={[styles.grayBtn, styles.flex1, { marginBottom: 0 }]} onPress={() => setAiTo(j)}>
-            <Text style={styles.grayBtnText}>🤖 כתוב מה אכלת</Text>
+            <Text style={styles.grayBtnText}>✨ כתוב מה אכלת</Text>
           </TouchableOpacity>
         </View>
       </View>
@@ -1416,7 +1416,7 @@ table{width:100%;border-collapse:collapse}td{padding:3px 0;font-size:14px}td.n{t
         {aq && !addResults.length ? <Text style={styles.itemSub}>לא נמצא. אפשר להוסיף מזון משלך במחשבון האוטומטי ("➕ מזון משלי").</Text> : null}
       </PopupShell>
 
-      {/* 🤖 what I ate */}
+      {/* ✨ what I ate */}
       <AiFoodPopup
         visible={aiTo !== null}
         mealName={aiTo !== null ? manual?.meals[aiTo]?.name ?? '' : ''}

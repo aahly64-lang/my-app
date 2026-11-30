@@ -97,6 +97,8 @@ import { installCrashLog, showLastCrash } from './src/crashLog';
 
 installCrashLog();
 import { PopupShell, ReminderEditor, ReminderValue, confirm, emptyReminder } from './src/ui';
+import { AiAskPopup } from './src/AiUI';
+import { aiAlarm } from './src/aiTools';
 import { DAY_LETTERS, daysSummary, displayYMD, endOfDay, hhmm, parseHHMM, parseYMD, pickDate, pickTimeWheels } from './src/pickers';
 import {
   TIMER_RING_ID,
@@ -459,6 +461,7 @@ function AppInner({
   const [alarms, setAlarms] = useState<AlarmClock[]>([]);
   const [alarmForm, setAlarmForm] = useState<AlarmClock | null>(null);
   const [alarmFormIsNew, setAlarmFormIsNew] = useState(false);
+  const [aiAlarmOpen, setAiAlarmOpen] = useState(false);
   const [offCalOpen, setOffCalOpen] = useState(false);
   const alarmFormOpen = !!alarmForm;
   useEffect(() => {
@@ -906,6 +909,27 @@ function AppInner({
       hour: d.getHours(),
       minute: 0,
       days: [],
+      enabled: true,
+      snoozeEnabled: true,
+      snoozeMin: 10,
+      snoozeCount: 3,
+    });
+    setAlarmFormIsNew(true);
+  };
+
+  /** ✨ a sentence → the new-alarm form, filled in (the user checks and saves) */
+  const runAiAlarm = async (text: string) => {
+    const a = await aiAlarm(text);
+    setAiAlarmOpen(false);
+    setAlarmForm({
+      id: newId(),
+      label: a.label,
+      hour: a.hour,
+      minute: a.minute,
+      days: a.days,
+      date: a.date,
+      everyOtherWeek: a.everyOtherWeek || undefined,
+      weekAnchor: a.everyOtherWeek ? weekSunday(Date.now()) : undefined,
       enabled: true,
       snoozeEnabled: true,
       snoozeMin: 10,
@@ -1498,9 +1522,14 @@ function AppInner({
             <View style={styles.card}>
               <View style={styles.cardHeaderRow}>
                 <Text style={styles.subTitle}>⏰ שעון מעורר</Text>
-                <TouchableOpacity style={styles.smallDarkBtn} onPress={openNewAlarm}>
-                  <Text style={styles.whiteBtnText}>+ הוסף</Text>
-                </TouchableOpacity>
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <TouchableOpacity style={styles.smallDarkBtn} onPress={() => setAiAlarmOpen(true)}>
+                    <Text style={styles.whiteBtnText}>✨ במשפט</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={styles.smallDarkBtn} onPress={openNewAlarm}>
+                    <Text style={styles.whiteBtnText}>+ הוסף</Text>
+                  </TouchableOpacity>
+                </View>
               </View>
               <NextAlarmLine alarms={alarms} />
               <View style={styles.chipsWrapRow}>
@@ -1644,6 +1673,17 @@ function AppInner({
       </ScrollView>
       </Pane>
       ) : null}
+
+      <WhenOpen open={aiAlarmOpen}>
+        <AiAskPopup
+          visible={aiAlarmOpen}
+          title="✨ שעון מעורר במשפט"
+          placeholder='למשל: "תעיר אותי בימי ראשון ורביעי ב-6:30"'
+          hint="אחרי ההבנה ייפתח חלון השעון עם הכול ממולא – בודקים ולוחצים שמור."
+          onClose={() => setAiAlarmOpen(false)}
+          run={runAiAlarm}
+        />
+      </WhenOpen>
 
       {/* ---------- note screens (full screen) ---------- */}
       <WhenOpen open={createVisible}>

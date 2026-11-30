@@ -42,6 +42,7 @@ import { connectDrive, loadDriveBackup, saveDriveBackup } from './driveBackup';
 import DriveBrowser from './DriveBrowser';
 import { docsDriveFolderName, syncDocFiles } from './driveFiles';
 import { OcrSuggestion, suggestFromText } from './ocrSuggest';
+import { AI_SETUP_MSG, AiDocSummary, aiAvailable, aiDocSummary } from './aiTools';
 import DocPreview from './DocPreview';
 import { DATE_FILTERS, DateFilter, PERSONAL_SLOTS, PersonalSlot, addYear, allTags, passesDate, slotOf } from './docInfo';
 import {
@@ -250,7 +251,7 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
   const [recent, setRecent] = useState<RecentDoc[]>([]);
   const [menu, setMenu] = useState<DocEntry | null>(null);
   const [panel, setPanel] = useState<
-    'menu' | 'rename' | 'expiry' | 'link' | 'rotate' | 'pages' | 'protect' | 'note' | 'tags' | 'personal' | 'ocr'
+    'menu' | 'rename' | 'expiry' | 'link' | 'rotate' | 'pages' | 'protect' | 'note' | 'tags' | 'personal' | 'ocr' | 'ai'
   >('menu');
   const [password, setPassword] = useState('');
   // recycle bin
@@ -1153,6 +1154,50 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
     setOcr({ text, sg: suggestFromText(text) });
   };
 
+  // ---------- ✨ AI summary (the text is read on the phone, then only the text goes to Gemini) ----------
+  const [aiSum, setAiSum] = useState<{ step: string; res?: AiDocSummary; err?: string; added: string[] } | null>(null);
+  const summarizeDoc = async (e: DocEntry) => {
+    if (meta[e.uri]?.locked) {
+      Alert.alert('✨ סיכום', 'מסמך נעול לא נשלח לבינה המלאכותית. אפשר לבטל את הנעילה אם אתה רוצה לסכם אותו.');
+      return;
+    }
+    if (!(await aiAvailable())) {
+      Alert.alert('✨ בינה מלאכותית', AI_SETUP_MSG);
+      return;
+    }
+    setPanel('ai');
+    setAiSum({ step: '⏳ קורא את הטקסט (בתוך הטלפון)…', added: [] });
+    try {
+      const text = await GeoAlarm.readText(e.uri, e.mime, 4);
+      if (!text || text.trim().length < 15) {
+        setAiSum({ step: '', err: 'לא הצלחתי לקרוא טקסט מהקובץ (אולי הסריקה לא חדה, או שהקובץ מוגן).', added: [] });
+        return;
+      }
+      setAiSum({ step: '✨ מסכם…', added: [] });
+      const res = await aiDocSummary(text, e.name);
+      setAiSum({ step: '', res, added: [] });
+    } catch (err: any) {
+      setAiSum({ step: '', err: err?.message ?? 'משהו השתבש. נסה שוב.', added: [] });
+    }
+  };
+  /** a date from the summary → a task (with the document attached) */
+  const taskFromDate = async (e: DocEntry, d: { date: string; what: string }) => {
+    const tasks = await loadTasks();
+    const minOrder = tasks.reduce((m, t) => Math.min(m, t.order ?? 0), 0);
+    const t: Task = {
+      id: newId(),
+      title: d.what,
+      done: false,
+      createdAt: Date.now(),
+      order: minOrder - 1,
+      due: d.date,
+      subtasks: [],
+      docs: [{ uri: e.uri, name: e.name, mime: e.mime }],
+    };
+    await saveTasks([t, ...tasks]);
+    setAiSum((s) => (s ? { ...s, added: [...s.added, d.date + d.what] } : s));
+  };
+
   // ---------- shrink before sending ----------
   const shareSmall = async (e: DocEntry) => {
     if (meta[e.uri]?.locked && !(await ensureUnlocked('שיתוף מסמך נעול'))) return;
@@ -1660,6 +1705,9 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
           ) : null}
           {canPreview(menu.mime) ? <MenuItem styles={styles} label="✍️  חתימה על המסמך" onPress={() => startSign(menu)} /> : null}
           {canPreview(menu.mime) ? (
+            <MenuItem styles={styles} label="✨  סכם (בינה מלאכותית)" onPress={() => summarizeDoc(menu)} />
+          ) : null}
+          {canPreview(menu.mime) ? (
             <MenuItem styles={styles} label="🔎  זהה טקסט (הצעת שם ותוקף)" onPress={() => readDocText(menu)} />
           ) : null}
           {menu.mime.includes('pdf') || menu.mime.startsWith('image/') ? (
@@ -1762,6 +1810,48 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
             ) : null}
           </>
         )
+      ) : null}
+
+      {menu && panel === 'ai' && aiSum ? (
+        aiSum.step ? (
+          <View style={{ paddingVertical: 20 }}>
+            <ActivityIndicator />
+            <Text style={[styles.hint, { textAlign: 'center' }]}>{aiSum.step}</Text>
+          </View>
+        ) : aiSum.err ? (
+          <Text style={styles.hint}>{aiSum.err}</Text>
+        ) : aiSum.res ? (
+          <>
+            <Text style={styles.label}>✨ סיכום</Text>
+            <Text style={styles.ocrText} selectable>
+              {aiSum.res.summary}
+            </Text>
+            {aiSum.res.dates.length ? <Text style={styles.label}>תאריכים חשובים</Text> : null}
+            {aiSum.res.dates.map((d) => {
+              const done = aiSum.added.includes(d.date + d.what);
+              return (
+                <React.Fragment key={d.date + d.what}>
+                  <MenuItem
+                    styles={styles}
+                    label={done ? `✓  נוספה משימה: ${d.what} · ${displayYMD(d.date)}` : `➕  משימה: ${d.what} · ${displayYMD(d.date)}`}
+                    onPress={() => (done ? undefined : taskFromDate(menu, d))}
+                  />
+                  {d.expiry && m?.expiry !== d.date ? (
+                    <MenuItem
+                      styles={styles}
+                      label={`📅  קבע תוקף למסמך: ${displayYMD(d.date)}`}
+                      onPress={async () => {
+                        await applySuggest(menu, d.date);
+                        setPanel('expiry');
+                      }}
+                    />
+                  ) : null}
+                </React.Fragment>
+              );
+            })}
+            <Text style={styles.hint}>הסיכום נעשה ע"י בינה מלאכותית ועלול לטעות – בדוק מול המסמך לפני שמסתמכים עליו.</Text>
+          </>
+        ) : null
       ) : null}
 
       {menu && panel === 'note' ? (

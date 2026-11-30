@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Image, Linking, Modal, ScrollView, Share, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Alert, Image, Linking, Modal, ScrollView, Share, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import * as FileSystem from 'expo-file-system';
 import * as Location from 'expo-location';
 import MapPicker, { MapSelection } from './MapPicker';
 import { GeoAlarm } from '../modules/geo-alarm';
 import { normalizeSpokenTime, parseQuickTask } from './taskParse';
+import { AI_SETUP_MSG, AiTask, aiAvailable, aiTasks } from './aiTools';
 import { hasRepeat, nextRepeatDue, noRepeat, repeatSummary } from './repeat';
 import { scheduleMorning } from './morning';
 import { CalendarSettings, MeetingsCard } from './CalendarUI';
@@ -120,6 +121,9 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
   const [quick, setQuick] = useState('');
   const [quickDue, setQuickDue] = useState<string | undefined>(undefined);
   const [quickStar, setQuickStar] = useState(false);
+  /** ✨ AI: tasks understood from the sentence, waiting for approval */
+  const [aiList, setAiList] = useState<AiTask[] | null>(null);
+  const [aiBusy, setAiBusy] = useState(false);
   const [showDone, setShowDone] = useState(false);
   const [undo, setUndo] = useState<{ msg: string; prev: Task[] } | null>(null);
   const [menuTask, setMenuTask] = useState<Task | null>(null);
@@ -218,6 +222,74 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
     if (!said.trim()) return;
     setSmartOff(false);
     setQuick((q) => (q.trim() ? q.trim() + ' ' : '') + normalizeSpokenTime(said.trim()));
+  };
+
+  /** a new task from a title + date/time/repeat (used by "הוסף" and by ✨) */
+  const makeTask = (p: { title: string; due?: string; time?: string; repeat?: AiTask['repeat'] }, order: number, list?: string, star = false): Task => {
+    const rep = {
+      repeatDays: p.repeat?.days,
+      repeatMonthDay: p.repeat?.monthDay,
+      repeatEvery: p.repeat?.every,
+    };
+    const due = hasRepeat(rep) ? nextRepeatDue(rep, p.due ?? today, true) : p.due ?? (p.time ? today : undefined);
+    return {
+      id: newId(),
+      title: p.title,
+      done: false,
+      createdAt: Date.now(),
+      order,
+      star,
+      due,
+      ...rep,
+      reminder: !!p.time,
+      reminderTime: p.time,
+      subtasks: [],
+      list: list ?? (listId !== 'all' ? listId : undefined),
+    };
+  };
+
+  // ✨ AI: the sentence in the add field → one or more tasks, shown for approval
+  const askAiTasks = async () => {
+    const text = quick.trim();
+    if (!text) {
+      Alert.alert('✨ בינה מלאכותית', 'כתוב (או אמור 🎤) משפט חופשי, למשל:\n"מחר בעשר להתקשר לרופא, וכל ראשון בשבע לשלם ועד בית"\nואז לחץ ✨.');
+      return;
+    }
+    if (!(await aiAvailable())) {
+      Alert.alert('✨ בינה מלאכותית', AI_SETUP_MSG);
+      return;
+    }
+    setAiBusy(true);
+    try {
+      const list = await aiTasks(text, lists.map((l) => l.name));
+      if (!list.length) Alert.alert('✨', 'לא מצאתי משימה במשפט. נסה לנסח אחרת.');
+      else setAiList(list);
+    } catch (e: any) {
+      Alert.alert('✨ בינה מלאכותית', e?.message ?? 'משהו השתבש. נסה שוב.');
+    } finally {
+      setAiBusy(false);
+    }
+  };
+  const addAiTasks = async () => {
+    if (!aiList?.length) return;
+    const minOrder = tasks.reduce((m, t) => Math.min(m, t.order), 0);
+    const created = aiList.map((p, i) => makeTask(p, minOrder - aiList.length + i, p.list ? lists.find((l) => l.name === p.list)?.id : undefined));
+    persist([...created, ...tasks]);
+    setAiList(null);
+    setQuick('');
+    setSmartOff(false);
+    for (const t of created) if (t.reminder) await scheduleTaskReminder(t);
+  };
+  const aiLine = (p: AiTask) => {
+    const due = p.due ?? (p.time ? today : undefined);
+    return [
+      due && !p.repeat ? `📅 ${due === today ? 'היום' : due === addDays(today, 1) ? 'מחר' : displayYMD(due)}` : '',
+      p.time ? `🔔 ${p.time}` : '',
+      p.repeat ? `🔁 ${repeatSummary({ repeatDays: p.repeat.days, repeatMonthDay: p.repeat.monthDay, repeatEvery: p.repeat.every })}` : '',
+      p.list ? `📋 ${p.list}` : '',
+    ]
+      .filter(Boolean)
+      .join('  ');
   };
 
   const addQuick = async () => {
@@ -762,6 +834,9 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
                 <TouchableOpacity style={styles.iconBtn} onPress={dictate} hitSlop={6}>
                   <Feather name="mic" size={20} color={c.text} />
                 </TouchableOpacity>
+                <TouchableOpacity style={styles.iconBtn} onPress={askAiTasks} hitSlop={6} disabled={aiBusy}>
+                  {aiBusy ? <ActivityIndicator color={c.text} /> : <Text style={{ fontSize: 19 }}>✨</Text>}
+                </TouchableOpacity>
                 <TouchableOpacity style={styles.darkBtn} onPress={addQuick}>
                   <Text style={styles.whiteBtnText}>הוסף</Text>
                 </TouchableOpacity>
@@ -811,6 +886,35 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
           </TouchableOpacity>
         </View>
       ) : null}
+
+      {/* ✨ tasks understood by the AI – approve before adding */}
+      <PopupShell
+        visible={!!aiList}
+        title="✨ המשימות שהבנתי"
+        onClose={() => setAiList(null)}
+        yellow={false}
+        footer={
+          aiList?.length ? (
+            <TouchableOpacity style={styles.greenBtnWide} onPress={addAiTasks}>
+              <Text style={styles.whiteBtnText}>➕ הוסף {aiList.length === 1 ? 'משימה' : `${aiList.length} משימות`}</Text>
+            </TouchableOpacity>
+          ) : undefined
+        }
+      >
+        <Text style={styles.hintText}>בדוק שזה נכון. ✕ מוחק משימה מהרשימה. אחרי ההוספה אפשר לשנות כל משימה כרגיל.</Text>
+        {(aiList ?? []).map((p, i) => (
+          <View key={i} style={[styles.row, { alignItems: 'center', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: c.borderSoft }]}>
+            <View style={styles.flex1}>
+              <Text style={styles.itemTitle}>{p.title}</Text>
+              {aiLine(p) ? <Text style={styles.itemSub}>{aiLine(p)}</Text> : <Text style={styles.itemSub}>בלי תאריך</Text>}
+            </View>
+            <TouchableOpacity onPress={() => setAiList(aiList!.filter((_, k) => k !== i))} hitSlop={8} style={{ paddingHorizontal: 8 }}>
+              <Text style={{ fontSize: 18, color: c.danger }}>✕</Text>
+            </TouchableOpacity>
+          </View>
+        ))}
+        {aiList && !aiList.length ? <Text style={styles.itemSub}>לא נשארו משימות.</Text> : null}
+      </PopupShell>
 
       <PopupShell visible={!!menuTask} title={menuTask?.title ?? ''} onClose={() => setMenuTask(null)} yellow={false}>
         {menuTask ? (
