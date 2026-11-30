@@ -69,6 +69,9 @@ const has = (f: Food, re: RegExp) => re.test(f.name);
 const BREAKFAST_ONLY = /שיבולת שועל|קוואקר|דגני בוקר|גרנולה|קורנפלקס|דייסה|מוזלי|מוסלי|פצפוצי/;
 const MAIN_CARB = /אורז|פסטה|קוסקוס|בורגול|קינואה|פתיתים|אטריות|ספגטי|לזניה|ניוקי|תפוח אדמה|תפוחי אדמה|תפו"א|בטטה|צ'יפס|צ׳יפס|פירה|כוסמת|גריסים|פריקה|מג'דרה|מג׳דרה/;
 const BREAKFAST_FISH = /טונה|סרדין|הרינג|מעושן|מקרל/;
+/** oats / cereal are eaten with milk, yogurt, cottage, eggs or protein powder – never alone, never with tuna */
+const oatsPartner = (f: Food) =>
+  (f.kind === 'd' && !has(f, /חמאה|שמנת/)) || f.cat === 'ביצים' || has(f, /אבקת חלבון|משקה סויה|חלב סויה|חלב שקדים|חלב שיבולת/);
 
 export function roleOf(f: Food): Role {
   switch (f.cat) {
@@ -351,9 +354,10 @@ export function makePlan(inp: PlanInput): Plan {
       }
       // tuna/fish goes with bread, not with oats or cereal
       const fishy = items.some((x) => x.f.cat === 'דגים');
+      const partner = items.some((x) => oatsPartner(x.f));
       const carbs = cand('carb');
       const breadish = carbs.filter((f) => !has(f, BREAKFAST_ONLY));
-      const carb = pick(fishy && breadish.length ? breadish : carbs, 'carb');
+      const carb = pick(fishy || !partner ? breadish : carbs, 'carb');
       add(carb, 'carb');
       if (!carb) missing.push({ role: 'carb', slot });
       const oats = carb && has(carb, BREAKFAST_ONLY);
@@ -374,23 +378,19 @@ export function makePlan(inp: PlanInput): Plan {
       const side = [...cand('fruit'), ...cand('fat').filter((f) => f.cat === 'אגוזים וזרעים' && !has(f, /טחינה|ממרח|חמאת/))];
       const sd = pick(side, 'fruit');
       if (sd) add(sd, role(sd));
-      if (!items.length) {
-        // nothing snack-like in the list: tuna, oats, bread… whatever fits (repeats are fine here)
-        const any = pick([...cand('protein'), ...cand('snack'), ...cand('carb'), ...cand('drink')], 'carb');
-        if (any) add(any, role(any));
-      }
-      if (!items.length) {
-        // still nothing: take any protein or carb from the list rather than leave the meal empty
-        const any = pick(
-          foods.filter((f) => ['protein', 'carb', 'dish'].includes(role(f)) && kindOk(f) && (dairyOk || f.kind !== 'd')),
-          'carb',
-        );
-        if (any) {
-          const [lb, ub] = bounds(any, role(any), 'l');
-          items.push({ f: any, role: role(any), lb, ub: Math.min(ub, 150) });
+      // no yogurt/egg/protein snack in the list (or only fruit): a protein from the list (tuna…) with vegetables
+      if (!items.some((x) => x.f.p >= 8)) {
+        const ok = (f: Food) => role(f) === 'protein' && kindOk(f) && (dairyOk || f.kind !== 'd');
+        const light = foods.filter((f) => ok(f) && okFor(f, 'protein', slot));
+        const prot = pick(light.length ? light : foods.filter(ok), 'protein');
+        if (prot && !items.some((x) => x.f.id === prot.id)) {
+          const [lb, ub] = bounds(prot, 'protein', 's');
+          items.push({ f: prot, role: 'protein', lb, ub: Math.min(ub, 150) });
+          const vegs = foods.filter((f) => role(f) === 'veg');
+          for (let q = 0; q < Math.min(2, vegs.length); q++) add(pick(vegs.filter((v) => !items.some((x) => x.f.id === v.id)), 'veg'), 'veg');
         }
       }
-      if (!items.some((x) => x.f.kind === 'd' || x.f.cat === 'ביצים' || x.role === 'fruit')) missing.push({ role: 'protein', slot });
+      if (!items.some((x) => oatsPartner(x.f) || x.role === 'fruit')) missing.push({ role: 'protein', slot });
     }
     // vegetables: a fixed salad-size amount
     const vegItems = items.filter((x) => x.role === 'veg');
@@ -555,7 +555,12 @@ export function makePlan(inp: PlanInput): Plan {
         const share = (T * wOf(j, k)) / wSum[k];
         e += (KW[k] * 0.05 * (pm[k] - share) ** 2) / (T * T);
       });
-      if (k === 'p' && minP) for (const j of mains) if (per[j].p < minP) e += (KW.p * (minP - per[j].p) ** 2) / (T * T);
+      if (k === 'p' && minP) {
+        for (const j of mains) if (per[j].p < minP) e += (KW.p * (minP - per[j].p) ** 2) / (T * T);
+        per.forEach((pm, j) => {
+          if (meals[j].slot === 's' && pm.p < 10) e += (KW.p * (10 - pm.p) ** 2) / (T * T);
+        });
+      }
     }
     if (t.s) {
       // sugar from the fixed vegetables can't be avoided; count only what comes above it
@@ -624,6 +629,7 @@ export function makePlan(inp: PlanInput): Plan {
         if (!m.canAdd(f)) continue;
         const r = role(f);
         if ((r === 'fruit' || r === 'snack') && cells.some((c) => c.f.id === f.id)) continue; // no repeats
+        if (has(f, BREAKFAST_ONLY) && !cells.some((c) => c.j === j && c.g > 0 && oatsPartner(c.f))) continue; // never oats alone
         // only what the meal is still missing (no rice next to sweet potato); breakfast/snack may get a 2nd protein
         const same = cells.filter((c) => c.j === j && (c.role === r || (r === 'carb' && c.role === 'dish'))).length;
         if (same >= (r === 'protein' && m.slot !== 'l' && m.slot !== 'd' ? 2 : 1)) continue;

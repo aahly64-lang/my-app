@@ -3,6 +3,7 @@
 // kind: m = meat (בשרי), d = dairy (חלבי), p = parve (פרווה). The name is the id – don't rename.
 
 import TZAMERET from './foodsDb.json';
+import MICRO from './microDb.json';
 
 export type FoodKind = 'm' | 'd' | 'p';
 
@@ -22,6 +23,8 @@ export interface Food {
   custom?: boolean;
   common?: boolean; // one of the short hand-picked list (shown first)
   sugarUnknown?: boolean;
+  /** vitamins & minerals per 100 g, in the order of MICROS (src/micro.ts); null = unknown */
+  mic?: (number | null)[];
 }
 
 type Row = [string, FoodKind, number, number, number, number, number, ([string, number] | null)?, boolean?];
@@ -277,9 +280,12 @@ const CAT_MAX: Record<string, number> = {
 // Israeli Ministry of Health national nutrition table (צמרת), built by scripts/build-foods.py.
 type DbRow = [string, string, FoodKind, number, number, number, number, number, number, string?, number?];
 const seen = new Set(COMMON.map((f) => f.id));
+const MIC = MICRO as unknown as { t: ((number | null)[] | null)[]; c: Record<string, (number | null)[]> };
+for (const f of COMMON) f.mic = MIC.c[f.id];
 const BIG: Food[] = (TZAMERET as unknown as DbRow[])
-  .filter((r) => !seen.has(r[0]))
-  .map(([name, cat, kind, kcal, p, c, f, s, kosher, unitLabel, unitG]) => ({
+  .map((r, i) => [r, i] as const)
+  .filter(([r]) => !seen.has(r[0]))
+  .map(([[name, cat, kind, kcal, p, c, f, s, kosher, unitLabel, unitG], i]) => ({
     id: name,
     name,
     cat,
@@ -293,6 +299,7 @@ const BIG: Food[] = (TZAMERET as unknown as DbRow[])
     kosher: kosher === 1,
     unit: unitLabel && unitG ? ([unitLabel, unitG] as [string, number]) : undefined,
     max: (s > 40 && cat !== 'שמנים ורטבים' ? 80 : CAT_MAX[cat]) ?? 400,
+    mic: MIC.t[i] ?? undefined,
   }));
 
 export const FOODS: Food[] = [...COMMON, ...BIG];

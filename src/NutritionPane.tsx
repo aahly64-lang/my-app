@@ -9,7 +9,8 @@ import { PopupShell, confirm } from './ui';
 import { hhmm, parseHHMM, pickTimeWheels } from './pickers';
 import { FOODS, FOOD_CATS, Food, FoodKind, KIND_LABEL } from './foods';
 import { KeepMeal, Meal, Plan, SLOT_NAME, Totals, alternativesFor, helpersFor, helpersForRole, makePlan, totalsOf } from './mealPlan';
-import { byEye } from './measures';
+import { byEye, dryNote } from './measures';
+import { MICROS, fmtMicro, microMark, microTotals, rdaOf, richIn } from './micro';
 import {
   NutritionProfile,
   NutritionState,
@@ -82,6 +83,7 @@ export default function NutritionPane({ dataVersion }: { active: boolean; dataVe
   const [calc, setCalc] = useState<NutritionProfile | null>(null);
   const [saveName, setSaveName] = useState<string | null>(null);
   const [shop, setShop] = useState<number | null>(null); // days
+  const [micro, setMicro] = useState<{ title: string; items: { foodId: string; grams: number }[]; day: boolean } | null>(null);
 
   useEffect(() => {
     loadNutrition().then(setSt);
@@ -453,7 +455,8 @@ export default function NutritionPane({ dataVersion }: { active: boolean; dataVe
       for (const it of m.items) {
         const fd = foodById(it.foodId);
         const eye = fd ? byEye(fd, it.grams) : null;
-        if (fd) out.push(`• ${fd.name} – ${amountOf(it, fd)}${eye ? ` (${eye})` : ''}`);
+        const dry = fd ? dryNote(fd) : null;
+        if (fd) out.push(`• ${fd.name} – ${amountOf(it, fd)}${eye ? ` (${eye})` : ''}${dry ? ` – ${dry}` : ''}`);
       }
     });
     out.push('', `*סה״כ ליום:* ${macroLine(day)}`);
@@ -528,12 +531,18 @@ table{width:100%;border-collapse:collapse}td{padding:3px 0;font-size:14px}td.n{t
           <TouchableOpacity style={[styles.chip, styles.chipSmall, m.locked && styles.chipActive]} onPress={() => toggleLock(j)}>
             <Text style={[styles.chipText, m.locked && styles.chipTextActive]}>{m.locked ? '🔒 נעולה' : '🔓 נעל'}</Text>
           </TouchableOpacity>
+          {m.items.length ? (
+            <TouchableOpacity style={[styles.chip, styles.chipSmall]} onPress={() => setMicro({ title: mealTitle(m, j), items: m.items, day: false })}>
+              <Text style={styles.chipText}>🔬 ויטמינים</Text>
+            </TouchableOpacity>
+          ) : null}
         </View>
         {m.items.length === 0 ? <Text style={styles.itemSub}>אין מה לשים בארוחה הזו (מעט מזונות או יעד נמוך).</Text> : null}
         {m.items.map((it) => {
           const fd = foodById(it.foodId);
           if (!fd) return null;
           const eye = byEye(fd, it.grams);
+          const dry = dryNote(fd);
           return (
             <TouchableOpacity key={it.foodId} style={s.itemRow} onPress={() => (m.locked ? toggleLock(j) : setSwap({ j, foodId: it.foodId }))} disabled={busy}>
               <Text style={[styles.itemTitle, styles.flex1]}>
@@ -543,6 +552,7 @@ table{width:100%;border-collapse:collapse}td{padding:3px 0;font-size:14px}td.n{t
               <View style={{ alignItems: 'flex-end' }}>
                 <Text style={s.amount}>{amountOf(it, fd)}</Text>
                 {eye ? <Text style={styles.itemSub}>{eye}</Text> : null}
+                {dry ? <Text style={styles.itemSub}>{dry}</Text> : null}
               </View>
             </TouchableOpacity>
           );
@@ -617,6 +627,9 @@ table{width:100%;border-collapse:collapse}td{padding:3px 0;font-size:14px}td.n{t
             </View>
           ) : null;
         })()}
+        <TouchableOpacity style={[styles.grayBtn, { marginTop: 10, marginBottom: 0 }]} onPress={() => plan && setMicro({ title: 'כל היום', items: dayItems, day: true })}>
+          <Text style={styles.grayBtnText}>🔬 ויטמינים ומינרלים של היום</Text>
+        </TouchableOpacity>
         {trackBlock()}
       </View>
     );
@@ -1087,6 +1100,53 @@ table{width:100%;border-collapse:collapse}td{padding:3px 0;font-size:14px}td.n{t
                   <TouchableOpacity style={[styles.grayBtn, { marginTop: 12 }]} onPress={() => (setSwap(null), foodMenu(fd))}>
                     <Text style={styles.grayBtnText}>☆ / 🚫 אפשרויות למזון הזה</Text>
                   </TouchableOpacity>
+                </>
+              );
+            })()
+          : null}
+      </PopupShell>
+
+      {/* vitamins & minerals */}
+      <PopupShell visible={!!micro} title={`🔬 ויטמינים ומינרלים · ${micro?.title ?? ''}`} onClose={() => setMicro(null)} yellow={false}>
+        {micro
+          ? (() => {
+              const sex = st.profile?.sex ?? 'm';
+              const mt = microTotals(micro.items, foodById);
+              const lows: number[] = [];
+              return (
+                <>
+                  <Text style={styles.hintText}>
+                    כמות ואחוז מההמלצה היומית למבוגר{sex === 'f' ? 'ת' : ''}. {micro.day ? '✅ 80% ומעלה · 🟡 50–80% · 🔴 פחות מ-50% (בנתרן – אדום כשיש יותר מדי).' : 'ארוחה אחת – לא אמורה להגיע ל-100%.'}
+                  </Text>
+                  {MICROS.map((m, i) => {
+                    const v = mt.values[i];
+                    const share = v / rdaOf(m, sex);
+                    const mark = microMark(m, share);
+                    if (micro.day && mark === '🔴' && !m.max) lows.push(i);
+                    return (
+                      <View key={m.name} style={s.itemRow}>
+                        {micro.day ? <Text style={{ width: 22 }}>{mark}</Text> : null}
+                        <Text style={[styles.itemTitle, styles.flex1]}>{m.name}</Text>
+                        <Text style={styles.itemSub}>
+                          {fmtMicro(v)} {m.unit}
+                          {mt.known[i] < 0.7 ? ' ?' : ''}
+                        </Text>
+                        <Text style={[s.amount, { width: 52, textAlign: 'left' }]}>{Math.round(share * 100)}%</Text>
+                      </View>
+                    );
+                  })}
+                  {MICROS.some((_, i) => mt.known[i] < 0.7) ? (
+                    <Text style={styles.hintText}>"?" – לחלק מהמזונות אין נתון (למשל מזון שהוספת בעצמך), אז הכמות האמיתית גבוהה יותר.</Text>
+                  ) : null}
+                  {lows.slice(0, 5).map((i) => {
+                    const sug = richIn(i, suggestOk, new Set(), 3);
+                    return sug.length ? (
+                      <Text key={i} style={[styles.itemSub, { marginTop: 6 }]}>
+                        💡 חסר {MICROS[i].name} – עשירים בו: {sug.map((f) => f.name).join(', ')}
+                      </Text>
+                    ) : null;
+                  })}
+                  <Text style={styles.hintText}>נתונים: מאגר צמרת של משרד הבריאות. הערכה כללית, לא ייעוץ רפואי.</Text>
                 </>
               );
             })()

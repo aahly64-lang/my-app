@@ -38,3 +38,9 @@ export function byEye(f: Food, grams: number): string | null {
   else text = `${whole}${frac ? ` ו${fracWord}` : ''} ${m.many}`;
   return `≈ ${text}`;
 }
+
+/** Foods weighed dry (oats, dry pasta…): say how they're eaten. */
+export function dryNote(f: Food): string | null {
+  if (!/יבש/.test(f.name)) return null;
+  return /שיבולת שועל|קוואקר|דייסה/.test(f.name) ? 'משקל יבש – מבשלים עם מים או חלב' : 'משקל יבש, לפני בישול';
+}
