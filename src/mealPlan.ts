@@ -225,6 +225,8 @@ type Slotted = {
   kind: 'm' | 'd' | 'p';
   locked?: boolean;
   canAdd: (f: Food) => boolean;
+  /** dairy allowed at this time (kosher wait after meat) */
+  dairyOk: boolean;
   items: { f: Food; role: Role; lb: number; ub: number; fixed?: number; must?: boolean }[];
 };
 
@@ -374,13 +376,13 @@ export function makePlan(inp: PlanInput): Plan {
     } else {
       // snack: something with protein (yogurt, protein snack) + fruit or nuts
       const protLike = [...cand('protein').filter((f) => f.kind === 'd' || f.cat === 'ביצים'), ...cand('snack').filter((f) => f.p >= 15)];
-      const pl = pick(protLike, 'protein');
+      const pl = pick(protLike.length ? protLike : cand('protein'), 'protein');
       if (pl) add(pl, role(pl));
       const side = [...cand('fruit'), ...cand('fat').filter((f) => f.cat === 'אגוזים וזרעים' && !has(f, /טחינה|ממרח|חמאת/))];
       const sd = pick(side, 'fruit');
       if (sd) add(sd, role(sd));
       // no yogurt/egg/protein snack in the list (or only fruit): a protein from the list (tuna…) with vegetables
-      if (!items.some((x) => x.f.p >= 8)) {
+      if (!items.some((x) => x.role === 'protein' || x.f.p >= 15)) {
         const ok = (f: Food) => role(f) === 'protein' && kindOk(f) && (dairyOk || f.kind !== 'd');
         const light = foods.filter((f) => ok(f) && okFor(f, 'protein', slot));
         const prot = pick(light.length ? light : foods.filter(ok), 'protein');
@@ -406,7 +408,7 @@ export function makePlan(inp: PlanInput): Plan {
       if (r === 'veg' || r === 'drink' || r === 'dish') return false;
       return fits(f, r) && kindOk(f);
     };
-    return { time, slot, kind: kinds.has('m') ? 'm' : kinds.has('d') ? 'd' : 'p', locked: !!kp?.locked, canAdd, items };
+    return { time, slot, kind: kinds.has('m') ? 'm' : kinds.has('d') ? 'd' : 'p', locked: !!kp?.locked, canAdd, dairyOk, items };
   });
 
   // ☆ foods that must be in the menu every day
@@ -587,6 +589,8 @@ export function makePlan(inp: PlanInput): Plan {
             c.g > 0 &&
             (c.role === 'fruit' || c.role === 'snack' || c.role === 'fat') &&
             !c.must &&
+            c.f.p < 10 && // never drop the meal's protein (a protein bar/powder is a 'snack')
+            !(oatsPartner(c.f) && cells.some((o) => o.j === c.j && o.g > 0 && has(o.f, BREAKFAST_ONLY))) &&
             cells.some((o) => o !== c && o.j === c.j && o.g > 0)
           )
             ng = 0;
@@ -662,6 +666,80 @@ export function makePlan(inp: PlanInput): Plan {
     cells.push(bestCell);
     climb();
   }
+  // last check, meal by meal: protein and a carb in every meal, and never oats/cereal without milk/yogurt/eggs
+  const mealSum = (j: number, k: 'p' | 'c') => cells.reduce((a, c) => a + (c.j === j ? (c.f[k] * c.g) / 100 : 0), 0);
+  const live = (j: number) => cells.filter((c) => c.j === j && c.g > 0);
+  const addCell = (j: number, f: Food) => {
+    const r = role(f);
+    const [lb, ub] = bounds(f, r, meals[j].slot);
+    if (ub <= 0) return false;
+    const st = stepOf(f, r);
+    const old = cells.find((c) => c.j === j && c.f.id === f.id);
+    if (old) old.g = snap(lb, st, lb, ub);
+    else cells.push({ j, f, role: r, g: snap(lb, st, lb, ub), lb, ub, step: st, fixed: false });
+    return true;
+  };
+  const isOats = (f: Food) => has(f, BREAKFAST_ONLY);
+  let fixedSome = false;
+  meals.forEach((m, j) => {
+    if (m.locked) return;
+    // a looser "fits this meal" for the last resort: kosher rules still hold, breakfast-only foods stay out of lunch/dinner
+    const loose = (f: Food) => {
+      const r = role(f);
+      if ((m.slot === 'l' || m.slot === 'd') && (isOats(f) || r === 'snack' || r === 'drink')) return false;
+      if (!inp.kosher || f.kind === 'p') return true;
+      const ks = new Set(live(j).map((c) => c.f.kind));
+      if (f.kind === 'd') return m.dairyOk && !ks.has('m');
+      return !ks.has('d') && (m.slot === 'l' || m.slot === 'd' || m.kind !== 'd');
+    };
+    const pickFrom = (ok: (f: Food) => boolean, strict = true) => {
+      const pool = foods.filter((f) => ok(f) && !live(j).some((c) => c.f.id === f.id));
+      const fit = pool.filter((f) => m.canAdd(f));
+      if (fit.length || strict) return fit.sort((a, b) => b.p - a.p)[0];
+      // nothing that "belongs" here: fish/eggs/legumes before poultry before red meat
+      const rank = (f: Food) => (f.cat === 'בשר' ? 2 : f.cat === 'עוף והודו' ? 1 : 0);
+      return pool.filter(loose).sort((a, b) => rank(a) - rank(b) || b.p - a.p)[0];
+    };
+    // oats need a partner: one already in the meal, one from the list, or the oats go
+    if (live(j).some((c) => isOats(c.f)) && !live(j).some((c) => oatsPartner(c.f))) {
+      const inMeal = cells.find((c) => c.j === j && oatsPartner(c.f));
+      const partner = inMeal?.f ?? pickFrom((f) => oatsPartner(f) && role(f) !== 'drink') ?? pickFrom(oatsPartner, false);
+      if (partner && addCell(j, partner)) fixedSome = true;
+      else {
+        for (const c of cells) if (c.j === j && isOats(c.f)) c.g = 0;
+        const carb = pickFrom((f) => (role(f) === 'carb' || role(f) === 'fruit') && !isOats(f));
+        if (carb) addCell(j, carb);
+        fixedSome = true;
+      }
+    }
+    // protein
+    if (mealSum(j, 'p') < (m.slot === 's' ? 7 : 10)) {
+      const isProt = (f: Food) => role(f) === 'protein' || (role(f) === 'snack' && f.p >= 15);
+      const prot = pickFrom(isProt) ?? pickFrom(isProt, false);
+      if (prot && addCell(j, prot)) fixedSome = true;
+    }
+    // carb (bread/rice/fruit…; oats only with a partner)
+    if (mealSum(j, 'c') < 10) {
+      const partner = live(j).some((c) => oatsPartner(c.f));
+      const isCarb = (f: Food) => (role(f) === 'carb' || role(f) === 'fruit') && (partner || !isOats(f));
+      const carb = pickFrom(isCarb) ?? pickFrom(isCarb, false);
+      if (carb && addCell(j, carb)) fixedSome = true;
+      else if (!partner && m.slot !== 'l' && m.slot !== 'd') {
+        // no bread or fruit: oats/cereal together with milk/yogurt from the list
+        const oats = pickFrom(isOats, false);
+        const pt = pickFrom(oatsPartner, false);
+        if (oats && pt && addCell(j, pt) && addCell(j, oats)) fixedSome = true;
+      }
+    }
+  });
+  if (fixedSome) {
+    // re-balance, but keep what was just added in the meal
+    const keepers = cells.filter((c) => c.g > 0 && (c.role === 'protein' || c.role === 'carb' || oatsPartner(c.f) || c.f.p >= 10));
+    const saved = keepers.map((c) => c.lb);
+    keepers.forEach((c) => (c.lb = Math.max(c.lb, c.step)));
+    climb();
+    keepers.forEach((c, i) => (c.lb = saved[i]));
+  }
   const finalDay = score().day;
   if (t.f && finalDay.f > t.f + tolOf(t.f))
     warnings.push(
@@ -674,7 +752,7 @@ export function makePlan(inp: PlanInput): Plan {
         : `הסוכר יצא ${Math.round(finalDay.s - t.s)} גרם מעל הגבול.`,
     );
   if (keys.some((k) => finalDay[k] < t[k]! - tolOf(t[k]!)))
-    warnings.push('עם המזונות שבחרת ובכמויות הגיוניות אי אפשר להגיע לכל היעד. כדאי להוסיף לרשימה מזון מההצעות למעלה ולצור תפריט שוב.');
+    warnings.push('עם המזונות שבחרת ובכמויות הגיוניות אי אפשר להגיע לכל היעד. כדאי להוסיף לרשימה מזון מההצעות למעלה וליצור תפריט שוב.');
 
   const out: Meal[] = meals.map((m, j) => {
     const items: MealItem[] = [];
@@ -718,7 +796,14 @@ export function makePlan(inp: PlanInput): Plan {
       continue;
     }
     if (!roleName[ms.role]) continue;
-    warnings.push(`ל${SLOT_NAME[ms.slot]} חסר ${roleName[ms.role]} – הוסף למשל ${example[`${ms.role}-${ms.slot}`] ?? ''}.`);
+    const k = ms.role === 'protein' ? 'p' : 'c';
+    const filled = meals.every((m, j) => (m.slot === 'd' ? 'l' : m.slot) !== (ms.slot === 'd' ? 'l' : ms.slot) || mealSum(j, k) >= 10);
+    const ex = example[`${ms.role}-${ms.slot}`] ?? '';
+    warnings.push(
+      filled
+        ? `ל${SLOT_NAME[ms.slot]} השלמתי ${roleName[ms.role]} ממה שיש ברשימה. לארוחה מתאימה יותר כדאי להוסיף למשל ${ex}.`
+        : `ל${SLOT_NAME[ms.slot]} חסר ${roleName[ms.role]} – הוסף למשל ${ex}.`,
+    );
   }
   return { meals: out, warnings, missing: uniqueMissing, createdAt: Date.now() };
 }
