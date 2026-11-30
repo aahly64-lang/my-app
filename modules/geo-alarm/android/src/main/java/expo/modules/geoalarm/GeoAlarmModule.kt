@@ -145,6 +145,26 @@ class GeoAlarmModule : Module() {
       Unit
     }
 
+    // ---------- phone calendar (synced with Google Calendar) ----------
+    Function("calendarPermission") {
+      mapOf("read" to CalendarSync.hasRead(context), "write" to CalendarSync.hasWrite(context))
+    }
+    Function("listCalendars") {
+      CalendarSync.listCalendars(context)
+    }
+    Function("upsertCalendarEvent") { json: String ->
+      CalendarSync.upsertEvent(context, json)
+    }
+    Function("deleteCalendarEvent") { id: String ->
+      CalendarSync.deleteEvent(context, id)
+    }
+    AsyncFunction("calendarEvents") { calIds: List<String>, from: Double, to: Double ->
+      CalendarSync.eventsBetween(context, calIds, from, to)
+    }
+    Function("openCalendarEvent") { id: String, begin: Double, end: Double ->
+      CalendarSync.openEvent(context, id, begin, end)
+    }
+
     AsyncFunction("listDocuments") { uri: String ->
       DocumentsHelper.list(context, uri)
     }
