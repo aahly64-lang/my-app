@@ -103,7 +103,7 @@ export default function SearchScreen({
         .filter((n) => (n.locked ? has(n.title) : has(n.title, n.body, n.html ? htmlToPlain(n.html) : undefined)))
         .slice(0, 30),
       alarms: alarms.filter((a) => has(a.label)),
-      areas: areas.filter((a) => has(a.label)),
+      areas: areas.filter((a) => !a.taskOnly && has(a.label)),
     };
   }, [query, tasks, notes, alarms, areas]);
 

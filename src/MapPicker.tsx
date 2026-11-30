@@ -39,6 +39,9 @@ export const MAP_TYPES: { key: MapType; label: string }[] = [
   { key: 'hybrid', label: '🛰️ היברידית' },
 ];
 
+/** Radius a new place starts with (the user can change it). */
+export const DEFAULT_RADIUS_M = 2000;
+
 const step = (r: number) => (r < 500 ? 50 : r < 1000 ? 100 : 250);
 const fmt = (r: number) => (r >= 1000 ? `${Math.round(r / 10) / 100} ק"מ` : `${r} מטר`);
 // Rough zoom so the whole circle fits.
@@ -71,7 +74,7 @@ export default function MapPicker({ visible, initial, fallbackCenter, onClose, o
   const frame = useScreenFrame();
   const mapRef = useRef<MapView>(null);
   const [center, setCenter] = useState<{ lat: number; lon: number } | null>(null);
-  const [radius, setRadius] = useState(250);
+  const [radius, setRadius] = useState(DEFAULT_RADIUS_M);
   const [mapType, setMapType] = useState<MapType>('standard');
   const [hasLocPerm, setHasLocPerm] = useState(false);
   const [query, setQuery] = useState('');
@@ -83,7 +86,7 @@ export default function MapPicker({ visible, initial, fallbackCenter, onClose, o
   useEffect(() => {
     if (!visible) return;
     setCenter(initial ? { lat: initial.lat, lon: initial.lon } : null);
-    setRadius(Math.max(MIN_RADIUS_M, initial?.radius ?? 250));
+    setRadius(Math.max(MIN_RADIUS_M, initial?.radius ?? DEFAULT_RADIUS_M));
     setQuery('');
     setResults(null);
     Location.getForegroundPermissionsAsync()

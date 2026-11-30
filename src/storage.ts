@@ -63,6 +63,8 @@ export interface AlarmArea {
   note?: string;
   /** Precise mode: the app follows the position itself (faster ring, more battery). */
   precise?: boolean;
+  /** Made from a task ("📍 בחר מקום על המפה"): hidden in the clocks tab, rings only while its task is open. */
+  taskOnly?: boolean;
 }
 
 /** Runtime state written by the background task (kept separate from the areas list). */
@@ -135,6 +137,15 @@ export const saveBoard = (state: BoardState) => writeJson(STORAGE_KEY, state);
 
 export const loadAreas = async () => (await readJson<AlarmArea[]>(AREAS_KEY)) ?? [];
 export const saveAreas = (areas: AlarmArea[]) => writeJson(AREAS_KEY, areas);
+
+/** Removes task-only places that no task points to any more. Returns the kept list. */
+export async function pruneTaskAreas(tasks: { areaId?: string }[]): Promise<AlarmArea[]> {
+  const areas = await loadAreas();
+  const used = new Set(tasks.map((t) => t.areaId).filter(Boolean));
+  const kept = areas.filter((a) => !a.taskOnly || used.has(a.id));
+  if (kept.length !== areas.length) await saveAreas(kept);
+  return kept;
+}
 
 export const loadAreaStates = async () =>
   (await readJson<Record<string, AreaRuntimeState>>(AREA_STATE_KEY)) ?? {};

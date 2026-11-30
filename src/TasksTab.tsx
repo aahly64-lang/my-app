@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Image, Linking, Modal, ScrollView, Share, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import * as FileSystem from 'expo-file-system';
+import * as Location from 'expo-location';
+import MapPicker, { MapSelection } from './MapPicker';
 import { GeoAlarm } from '../modules/geo-alarm';
 import { normalizeSpokenTime, parseQuickTask } from './taskParse';
 import { hasRepeat, nextRepeatDue, noRepeat, repeatSummary } from './repeat';
@@ -30,6 +32,8 @@ import {
   loadTasks,
   localDateString,
   newId,
+  pruneTaskAreas,
+  saveAreas,
   saveMorning,
   saveTaskLists,
   saveTaskTemplates,
@@ -111,6 +115,8 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
   const c = useTheme();
   const [tasks, setTasks] = useState<Task[]>([]);
   const [areas, setAreas] = useState<AlarmArea[]>([]);
+  /** Map for picking a task's own place ("📍 בחר מקום על המפה"). */
+  const [placeMap, setPlaceMap] = useState<{ initial: MapSelection | null; fallback: { lat: number; lon: number } | null } | null>(null);
   const [quick, setQuick] = useState('');
   const [quickDue, setQuickDue] = useState<string | undefined>(undefined);
   const [quickStar, setQuickStar] = useState(false);
@@ -151,7 +157,7 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
       const all = loaded.filter((t) => !t.done || (t.doneAt ?? 0) > cutoff);
       setTasks(all);
       if (all.length !== loaded.length) saveTasks(all); // write only when old done tasks were dropped
-      setAreas(await loadAreas());
+      setAreas(await pruneTaskAreas(loaded));
       setLists(await loadTaskLists());
       setTemplates(await loadTaskTemplates());
       setMorning(await loadMorning());
@@ -443,8 +449,17 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
     const before = tasks.find((t) => t.id === updated.id);
     persist(tasks.map((t) => (t.id === updated.id ? updated : t)));
     await scheduleTaskReminder(updated);
-    if ((before?.areaId ?? '') !== (updated.areaId ?? '')) syncGeofences(await loadAreas());
+    const placeChanged =
+      (before?.areaId ?? '') !== (updated.areaId ?? '') || areas.some((a) => a.id === updated.areaId && a.taskOnly);
     setEdit(null);
+    if (placeChanged) {
+      const r = await syncGeofences(await loadAreas(), updated.areaId ? { resetIds: [updated.areaId] } : {});
+      if (updated.areaId && r === 'no-permission') {
+        Alert.alert('חסרות הרשאות מיקום', 'המקום נשמר, אבל כדי שהמשימה תצלצל כשתגיע צריך לאשר מיקום "כל הזמן" והתראות. אפשר לסדר את זה ב-⚙️ הגדרות → הרשאות.');
+      } else if (updated.areaId && r === 'error') {
+        Alert.alert('שגיאה', 'לא הצלחתי להפעיל את מעקב המיקום. בדוק שה-GPS דלוק.');
+      }
+    }
   };
 
   const deleteFromEdit = () => {
@@ -614,6 +629,59 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
         </TouchableOpacity>
       </ReanimatedSwipeable>
     );
+  };
+
+  /** Opens the map for the task being edited (at its own place, or near the current position). */
+  const openPlaceMap = async () => {
+    const own = areas.find((a) => a.id === edit?.areaId && a.taskOnly);
+    let fallback: { lat: number; lon: number } | null = null;
+    if (!own) {
+      try {
+        const last = await Location.getLastKnownPositionAsync();
+        if (last) fallback = { lat: last.coords.latitude, lon: last.coords.longitude };
+      } catch {
+        // no position yet: the map starts at the center of Israel
+      }
+    }
+    setPlaceMap({
+      initial: own ? { lat: own.latitude, lon: own.longitude, radius: own.radiusMeters } : null,
+      fallback,
+    });
+  };
+
+  /** Short place name from the phone's own geocoder (free); falls back to a generic name. */
+  const placeName = async (sel: MapSelection) => {
+    try {
+      const [r] = await Location.reverseGeocodeAsync({ latitude: sel.lat, longitude: sel.lon });
+      const street = [r?.street, r?.streetNumber].filter(Boolean).join(' ');
+      const name = [street || r?.name, r?.city].filter(Boolean).join(', ');
+      if (name) return name;
+    } catch {
+      // offline or no result
+    }
+    return 'מקום שבחרתי';
+  };
+
+  const onPlaceSaved = async (sel: MapSelection) => {
+    setPlaceMap(null);
+    const label = await placeName(sel);
+    const all = await loadAreas();
+    const ownId = all.find((a) => a.id === edit?.areaId && a.taskOnly)?.id;
+    const id = ownId ?? newId();
+    const place: AlarmArea = {
+      id,
+      label,
+      latitude: sel.lat,
+      longitude: sel.lon,
+      radiusMeters: sel.radius,
+      enabled: false, // rings through its open task, not as a clock
+      mode: 'every',
+      taskOnly: true,
+    };
+    const next = ownId ? all.map((a) => (a.id === id ? place : a)) : [...all, place];
+    await saveAreas(next);
+    setAreas(next);
+    setEdit((e) => (e ? { ...e, areaId: id } : e));
   };
 
   const chip = (label: string, active: boolean, onPress: () => void) => (
@@ -901,14 +969,28 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
             ) : null}
 
             <Text style={styles.label}>📍 הזכר לי כשאני מגיע ל... (לא חובה)</Text>
-            {areas.length === 0 ? (
-              <Text style={styles.hintText}>עוד אין אזורים. אפשר להוסיף בטאב "שעונים".</Text>
-            ) : (
-              <View style={styles.chipsWrapRow}>
-                {chip('ללא', !edit.areaId, () => setEdit({ ...edit, areaId: undefined }))}
-                {areas.map((a) => chip(a.label, edit.areaId === a.id, () => setEdit({ ...edit, areaId: a.id })))}
-              </View>
-            )}
+            {(() => {
+              const own = areas.find((a) => a.id === edit.areaId && a.taskOnly);
+              const shared = areas.filter((a) => !a.taskOnly);
+              return (
+                <>
+                  <TouchableOpacity style={[styles.grayBtn, { alignItems: 'center', marginBottom: 6 }]} onPress={openPlaceMap}>
+                    <Text style={styles.grayBtnText}>{own ? '🗺️ שנה את המקום במפה' : '🗺️ בחר מקום על המפה'}</Text>
+                  </TouchableOpacity>
+                  <View style={styles.chipsWrapRow}>
+                    {chip('ללא', !edit.areaId, () => setEdit({ ...edit, areaId: undefined }))}
+                    {own ? chip('📍 ' + own.label, true, openPlaceMap) : null}
+                    {shared.map((a) => chip(a.label, edit.areaId === a.id, () => setEdit({ ...edit, areaId: a.id })))}
+                  </View>
+                  {edit.areaId ? (
+                    <Text style={styles.hintText}>
+                      {own ? `רדיוס ${own.radiusMeters >= 1000 ? (own.radiusMeters / 1000).toFixed(1).replace('.0', '') + ' ק"מ' : own.radiusMeters + ' מ\''} · ` : ''}
+                      יצלצל עם שם המשימה כשתגיע, כל עוד היא לא סומנה ✓.
+                    </Text>
+                  ) : null}
+                </>
+              );
+            })()}
 
             {lists.length ? (
               <>
@@ -1018,6 +1100,16 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
           </>
         ) : null}
       </PopupShell>
+
+      {placeMap ? (
+        <MapPicker
+          visible
+          initial={placeMap.initial}
+          fallbackCenter={placeMap.fallback}
+          onClose={() => setPlaceMap(null)}
+          onSave={onPlaceSaved}
+        />
+      ) : null}
 
       {/* snooze */}
       <PopupShell visible={!!snooze} title={`⏭ לדחות את "${snooze?.title ?? ''}"`} onClose={() => setSnooze(null)} yellow={false}>
