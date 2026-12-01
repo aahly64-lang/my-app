@@ -35,6 +35,42 @@ export interface RingSpec {
   speak?: boolean; // read aloud the time and today's tasks after stopping
 }
 
+/** Rest timer sounds (1.29.0). */
+export interface RestOpts {
+  sound: 'both' | 'beep' | 'vibrate';
+  voice: boolean;
+  voiceHp: boolean; // speak only when headphones are connected
+  warn: boolean; // 10 seconds left
+  count: boolean; // 3-2-1
+  notif: boolean; // live countdown notification while resting
+  volume: number; // 10..100
+}
+export interface RestSeg {
+  ms: number;
+  label: string; // notification title for this part (intervals)
+  say: string; // spoken when this part starts (intervals)
+}
+export interface RestSpec {
+  segs: RestSeg[];
+  title: string;
+  sub: string;
+  sayStart: string;
+  sayEnd: string;
+  opts: RestOpts;
+  /** anything else the app wants to keep with the rest (which set it follows…) */
+  meta?: any;
+}
+export interface RestNativeState extends Partial<RestSpec> {
+  idx?: number;
+  segEnd?: number;
+  pausedLeft?: number;
+  endedAt?: number;
+  startedAt?: number;
+  skipped?: boolean;
+  seq?: number;
+  now: number;
+}
+
 export interface MoveResult {
   status: 'moved' | 'copied' | 'failed';
   uri?: string;
@@ -105,6 +141,16 @@ export interface CalendarEventInput {
 type GeoAlarmNative = {
   triggerAlarm(title: string, body: string, kind: string, sound: string | null, durationMs: number): void;
   scheduleRing(json: string): void;
+  restStart(json: string): void;
+  restAdjust(deltaMs: number): void;
+  restPause(): void;
+  restResume(): void;
+  restSkip(): void;
+  restStop(): void;
+  restState(): string;
+  restPreview(optsJson: string): void;
+  restSpeak(text: string, volume: number, headphonesOnly: boolean): void;
+  keepScreenOn(on: boolean): void;
   quietNotifications(taskName: string): void;
   cancelRing(id: string): void;
   getScheduledRingIds(): string[];
@@ -201,6 +247,21 @@ export const GeoAlarm = {
     safe(() => native!.triggerAlarm(title, body, kind, sound, durationMs), undefined),
   /** Removes old badge-showing channels and prepares a silent, badge-less channel for the location service. */
   quietNotifications: (taskName: string) => safe(() => native!.quietNotifications(taskName), undefined),
+  // rest between sets: the countdown, its sounds and its notification live in the native side
+  restStart: (spec: RestSpec) => safe(() => native!.restStart(JSON.stringify(spec)), undefined),
+  restAdjust: (deltaMs: number) => safe(() => native!.restAdjust(deltaMs), undefined),
+  restPause: () => safe(() => native!.restPause(), undefined),
+  restResume: () => safe(() => native!.restResume(), undefined),
+  restSkip: () => safe(() => native!.restSkip(), undefined),
+  restStop: () => safe(() => native!.restStop(), undefined),
+  restState: (): RestNativeState | null =>
+    safe(() => {
+      const raw = native!.restState();
+      return raw ? (JSON.parse(raw) as RestNativeState) : null;
+    }, null),
+  restPreview: (opts: RestOpts) => safe(() => native!.restPreview(JSON.stringify(opts)), undefined),
+  restSpeak: (text: string, volume: number, headphonesOnly: boolean) => safe(() => native!.restSpeak(text, volume, headphonesOnly), undefined),
+  keepScreenOn: (on: boolean) => safe(() => native!.keepScreenOn(on), undefined),
   scheduleRing: (spec: RingSpec) => safe(() => native!.scheduleRing(JSON.stringify(spec)), undefined),
   cancelRing: (id: string) => safe(() => native!.cancelRing(id), undefined),
   getScheduledRingIds: () => safe(() => native!.getScheduledRingIds(), [] as string[]),

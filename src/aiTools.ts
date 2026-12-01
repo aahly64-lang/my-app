@@ -306,3 +306,12 @@ export async function aiProgress(exercise: string, history: string[]): Promise<s
     'איך ההתקדמות, האם יש תקיעות, ו-2–3 עצות מעשיות לאימונים הבאים (למשל משקל/חזרות יעד). בלי הקדמות.';
   return (await askAi(`התרגיל: ${exercise}\n${history.join('\n').slice(0, 6000)}`, { system })).trim();
 }
+
+// ---------------------------------------------------------------- fitness: a tip during the rest (1.29.0)
+
+export async function aiRestTip(exercise: string, next?: string): Promise<string> {
+  const system =
+    'אתה מאמן כושר. המשתמש באמצע מנוחה בין סטים. כתוב בעברית טיפ אחד קצר ומעשי (עד 2 שורות) לסט הבא בתרגיל: ' +
+    'טכניקה, נשימה או ריכוז. בלי הקדמות ובלי סימני עיצוב.';
+  return (await askAi(`התרגיל: ${exercise}${next ? `\nהסט הבא: ${next}` : ''}`, { system })).trim();
+}

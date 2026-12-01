@@ -1,11 +1,31 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Alert, Linking, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, Vibration, View } from 'react-native';
+import { Alert, Linking, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { useAppStyles } from './appStyles';
 import { useTheme } from './theme';
 import { PopupShell, confirm } from './ui';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AiAnswerPopup } from './AiUI';
 import { AiPlanDay, aiProgress, aiWorkoutPlan } from './aiTools';
+import RestCard, { useRestState } from './RestCard';
+import {
+  GOAL_REST,
+  RestMeta,
+  WorkoutSession,
+  loadRestSettings,
+  loadSession,
+  hmmss,
+  mmss,
+  restLabel,
+  restRunning,
+  restStop,
+  restAdjust,
+  restSkip,
+  restMeta,
+  restLeft,
+  saveSession,
+  startRest,
+  warmupSets,
+} from './restTimer';
 import { DAY_LETTERS, parseYMD } from './pickers';
 import {
   Exercise,
@@ -16,16 +36,13 @@ import {
   loadExercises,
   loadGroups,
   loadWorkoutLog,
-  loadRestPresets,
   localDateString,
   newId,
   saveExercises,
-  saveRestPresets,
   saveWorkoutLog,
 } from './storage';
 
 const MONTHS = ['ינואר', 'פברואר', 'מרץ', 'אפריל', 'מאי', 'יוני', 'יולי', 'אוגוסט', 'ספטמבר', 'אוקטובר', 'נובמבר', 'דצמבר'];
-const restLabel = (s: number) => (s % 60 === 0 ? `${s / 60} דק׳` : s > 60 ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : `${s} שנ׳`);
 
 /** "12.5" / "12,5" → 12.5; empty or bad → undefined */
 function num(s: string): number | undefined {
@@ -35,7 +52,13 @@ function num(s: string): number | undefined {
 const fmtNum = (n: number) => (Math.round(n * 10) / 10).toString();
 
 /** "3×10 · 12 ק״ג" when all sets match, otherwise each set. */
-export function setsSummary(sets: WorkoutSet[]): string {
+export function setsSummary(all: WorkoutSet[]): string {
+  const sets = all.filter((x) => !x.warmup);
+  const warm = all.length - sets.length;
+  const core = workSummary(sets);
+  return warm ? `${core}${core ? ' ' : ''}(+${warm} חימום)` : core;
+}
+function workSummary(sets: WorkoutSet[]): string {
   if (!sets.length) return '';
   const w0 = sets[0].weight ?? 0;
   if (sets.every((s) => s.reps === sets[0].reps && (s.weight ?? 0) === w0)) {
@@ -59,163 +82,70 @@ function dayTitle(ymd: string): string {
   return d ? `יום ${DAY_LETTERS[d.getDay()]}׳, ${shortDate(ymd)}` : ymd;
 }
 
-type SetDraft = { reps: string; weight: string };
-type LogDraft = { exerciseId: string; date: string; sets: SetDraft[]; note: string; entryId?: string; fromLast: boolean };
-type ExDraft = { id?: string; name: string; videoId?: string };
+type SetDraft = { reps: string; weight: string; warmup?: boolean; done?: boolean; doneAt?: number; feel?: 1 | 2 | 3; rest?: number };
+type LogDraft = {
+  exerciseId: string;
+  date: string;
+  sets: SetDraft[];
+  note: string;
+  entryId?: string;
+  fromLast: boolean;
+  feelHint?: string;
+  pr?: string;
+  supersetTo?: string; // superset: go to this exercise now (no rest in between)
+};
+type ExDraft = { id?: string; name: string; videoId?: string; restSec?: number; pairWith?: string };
 
-// ---------------------------------------------------------------- rest timer
+// ---------------------------------------------------------------- rest (1.29.0)
 
-function RestTimer({ active, dataVersion }: { active: boolean; dataVersion: number }) {
+const REST_CHOICES = [30, 45, 60, 90, 120, 150, 180, 240, 300];
+/** seconds of work in a set, roughly (3 seconds a rep), to measure the rest before it */
+const workSec = (reps: number) => Math.max(10, Math.min(60, reps * 3));
+
+/** Average rest after sets (seconds) of some entries; null when nothing was measured. */
+function avgRest(entries: WorkoutEntry[]): number | null {
+  const r = entries.flatMap((e) => e.sets.filter((x) => !x.warmup && x.rest).map((x) => x.rest as number));
+  return r.length ? r.reduce((a, b) => a + b, 0) / r.length : null;
+}
+
+/** The live rest inside the log window: time left, or "next set" after the end. */
+function RestMini({ visible }: { visible: boolean }) {
   const styles = useAppStyles();
   const c = useTheme();
-  const [endAt, setEndAt] = useState<number | null>(null);
-  const [now, setNow] = useState(Date.now());
-  const [ended, setEnded] = useState(false);
-  const [presets, setPresets] = useState<number[]>([]);
-  const [edit, setEdit] = useState<{ index: number | null; min: string; sec: string } | null>(null);
+  const { st, now } = useRestState(visible);
+  if (!st || !st.segs?.length) return null;
+  if (restRunning(st)) {
+    const { left } = restLeft(st, now);
+    return (
+      <View style={[styles.row, { alignItems: 'center', backgroundColor: c.subtle, borderRadius: 12, padding: 8, marginBottom: 8 }]}>
+        <Text style={[styles.itemTitle, styles.flex1]}>
+          ⏱ מנוחה {mmss(Math.ceil(left))}
+          {st.pausedLeft ? ' (מושהה)' : ''}
+        </Text>
+        <TouchableOpacity onPress={() => restAdjust(15)} hitSlop={8} style={{ paddingHorizontal: 8 }}>
+          <Text style={styles.linkText}>+15</Text>
+        </TouchableOpacity>
+        <TouchableOpacity onPress={restSkip} hitSlop={8} style={{ paddingHorizontal: 8 }}>
+          <Text style={styles.linkText}>⏭ דלג</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
+  if (st.endedAt && !st.skipped && now - st.endedAt < 10 * 60_000 && !restMeta(st).intervals) {
+    return (
+      <View style={{ backgroundColor: c.okBg, borderRadius: 12, padding: 8, marginBottom: 8 }}>
+        <Text style={[styles.itemTitle, { color: c.okText }]}>✅ לסט הבא! (עברו {mmss((now - st.endedAt) / 1000)})</Text>
+      </View>
+    );
+  }
+  return null;
+}
 
-  useEffect(() => {
-    loadRestPresets().then(setPresets);
-  }, [dataVersion]);
-
-  const persistPresets = (next: number[]) => {
-    setPresets(next);
-    saveRestPresets(next);
-  };
-  const openEdit = (index: number | null) => {
-    const v = index === null ? 0 : presets[index];
-    setEdit({ index, min: v ? String(Math.floor(v / 60)) : '', sec: v ? String(v % 60) : '' });
-  };
-  const presetMenu = (i: number) =>
-    Alert.alert(restLabel(presets[i]), 'מה לעשות עם הזמן הזה?', [
-      { text: 'ביטול', style: 'cancel' },
-      { text: 'מחק', style: 'destructive', onPress: () => persistPresets(presets.filter((_, j) => j !== i)) },
-      { text: 'שנה', onPress: () => openEdit(i) },
-    ]);
-  const saveEdit = (andStart: boolean) => {
-    if (!edit) return;
-    const total = (parseInt(edit.min || '0', 10) || 0) * 60 + (parseInt(edit.sec || '0', 10) || 0);
-    if (total < 5 || total > 3600) {
-      Alert.alert('זמן לא תקין', 'בחר זמן בין 5 שניות לשעה.');
-      return;
-    }
-    let next = edit.index === null ? [...presets, total] : presets.map((x, j) => (j === edit.index ? total : x));
-    next = [...new Set(next)].sort((a, b) => a - b);
-    persistPresets(next);
-    setEdit(null);
-    if (andStart) start(total);
-  };
-
-  // Fires the vibration even while the tab is hidden (the app has to be open).
-  useEffect(() => {
-    if (!endAt) return;
-    const t = setTimeout(() => {
-      // Coming back to the app long after the end: don't buzz late.
-      if (Date.now() - endAt < 5000) Vibration.vibrate([0, 600, 250, 600, 250, 600]);
-      setEndAt(null);
-      setEnded(true);
-    }, Math.max(0, endAt - Date.now()));
-    return () => clearTimeout(t);
-  }, [endAt]);
-
-  // The countdown only redraws while it's on screen.
-  useEffect(() => {
-    if (!endAt || !active) return;
-    setNow(Date.now());
-    const i = setInterval(() => setNow(Date.now()), 250);
-    return () => clearInterval(i);
-  }, [endAt, active]);
-
-  const start = (sec: number) => {
-    setEnded(false);
-    setNow(Date.now());
-    setEndAt(Date.now() + sec * 1000);
-  };
-  const left = endAt ? Math.max(0, Math.ceil((endAt - now) / 1000)) : 0;
-
+function Stat({ label, value, styles, c }: { label: string; value: string; styles: ReturnType<typeof useAppStyles>; c: ReturnType<typeof useTheme> }) {
   return (
-    <View style={styles.card}>
-      <Text style={styles.subTitle}>⏱ מנוחה בין סטים</Text>
-      {endAt ? (
-        <>
-          <Text style={[styles.timerText, { color: c.text }]}>
-            {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}
-          </Text>
-          <View style={styles.row}>
-            <TouchableOpacity style={[styles.grayBtn, styles.flex1]} onPress={() => setEndAt((e) => (e ? e + 15000 : e))}>
-              <Text style={styles.grayBtnText}>+15 שנ׳</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={[styles.grayBtn, styles.flex1]} onPress={() => setEndAt(null)}>
-              <Text style={styles.grayBtnText}>עצור</Text>
-            </TouchableOpacity>
-          </View>
-        </>
-      ) : (
-        <>
-          {ended ? <Text style={[styles.itemTitle, { marginBottom: 8 }]}>✅ המנוחה נגמרה – לסט הבא!</Text> : null}
-          <View style={[styles.row, { flexWrap: 'wrap' }]}>
-            {presets.map((sec, i) => (
-              <TouchableOpacity
-                key={`${sec}-${i}`}
-                style={[styles.chip, { minWidth: 56, alignItems: 'center' }]}
-                onPress={() => start(sec)}
-                onLongPress={() => presetMenu(i)}
-                delayLongPress={400}
-              >
-                <Text style={styles.chipText}>{restLabel(sec)}</Text>
-              </TouchableOpacity>
-            ))}
-            <TouchableOpacity style={[styles.chip, { alignItems: 'center' }]} onPress={() => openEdit(null)}>
-              <Text style={styles.chipText}>➕ זמן משלי</Text>
-            </TouchableOpacity>
-          </View>
-          <Text style={styles.hintText}>לחיצה ארוכה על זמן: שינוי או מחיקה. בסוף המנוחה הטלפון ירטוט (כשהאפליקציה פתוחה).</Text>
-        </>
-      )}
-      <PopupShell
-        visible={!!edit}
-        title={edit?.index === null ? 'זמן מנוחה משלי' : 'שינוי זמן מנוחה'}
-        onClose={() => setEdit(null)}
-        yellow={false}
-      >
-        {edit ? (
-          <>
-            <View style={styles.row}>
-              <View style={styles.flex1}>
-                <Text style={styles.label}>דקות</Text>
-                <TextInput
-                  style={[styles.input, { textAlign: 'center' }]}
-                  keyboardType="number-pad"
-                  value={edit.min}
-                  onChangeText={(v) => setEdit({ ...edit, min: v.replace(/\D/g, '') })}
-                  placeholder="0"
-                  placeholderTextColor={c.muted}
-                  autoFocus
-                />
-              </View>
-              <View style={styles.flex1}>
-                <Text style={styles.label}>שניות</Text>
-                <TextInput
-                  style={[styles.input, { textAlign: 'center' }]}
-                  keyboardType="number-pad"
-                  value={edit.sec}
-                  onChangeText={(v) => setEdit({ ...edit, sec: v.replace(/\D/g, '') })}
-                  placeholder="0"
-                  placeholderTextColor={c.muted}
-                />
-              </View>
-            </View>
-            <View style={styles.row}>
-              <TouchableOpacity style={[styles.greenBtnWide, styles.flex1]} onPress={() => saveEdit(false)}>
-                <Text style={styles.whiteBtnText}>שמור</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={[styles.grayBtn, styles.flex1]} onPress={() => saveEdit(true)}>
-                <Text style={styles.grayBtnText}>שמור והתחל</Text>
-              </TouchableOpacity>
-            </View>
-          </>
-        ) : null}
-      </PopupShell>
+    <View style={{ backgroundColor: c.subtle, borderRadius: 12, paddingVertical: 8, paddingHorizontal: 12, minWidth: 92, alignItems: 'center' }}>
+      <Text style={[styles.itemTitle, { fontSize: 17 }]}>{value}</Text>
+      <Text style={styles.itemSub}>{label}</Text>
     </View>
   );
 }
@@ -244,6 +174,16 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
   const [plan, setPlan] = useState<AiPlanDay[] | null>(null);
   const [planAsk, setPlanAsk] = useState(false);
   const [progressOf, setProgressOf] = useState<string | null>(null);
+  // rest between sets: today's workout (time, sets, rests, records)
+  const [session, setSession] = useState<WorkoutSession | null>(null);
+  const [summaryOpen, setSummaryOpen] = useState(false);
+  useEffect(() => {
+    loadSession().then(setSession);
+  }, [dataVersion, active]);
+  const persistSession = (x: WorkoutSession | null) => {
+    setSession(x);
+    saveSession(x);
+  };
   useEffect(() => {
     AsyncStorage.getItem(AI_PLAN_KEY)
       .then((x) => setPlan(x ? JSON.parse(x) : null))
@@ -341,7 +281,19 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
       Alert.alert('חסר שם', 'כתוב שם לתרגיל.');
       return;
     }
-    persistEx(exercises.map((x) => (x.id === exDraft.id ? { ...x, name, videoId: exDraft.videoId } : x)));
+    const id = exDraft.id;
+    const pair = exDraft.pairWith && exDraft.pairWith !== id ? exDraft.pairWith : undefined;
+    const before = exercises.find((x) => x.id === id)?.pairWith;
+    persistEx(
+      exercises.map((x) => {
+        if (x.id === id) return { ...x, name, videoId: exDraft.videoId, restSec: exDraft.restSec, pairWith: pair };
+        // a superset goes both ways
+        if (pair && x.id === pair) return { ...x, pairWith: id };
+        if (x.pairWith === id && x.id !== pair) return { ...x, pairWith: undefined };
+        if (before && x.id === before && before !== pair) return { ...x, pairWith: undefined };
+        return x;
+      })
+    );
     setExDraft(null);
     setPickVideo(false);
   };
@@ -362,33 +314,69 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
 
   const openLog = (exerciseId: string, forDate: string) => {
     const existing = log.find((e) => e.exerciseId === exerciseId && e.date === forDate);
-    const toDraft = (sets: WorkoutSet[]) => sets.map((x) => ({ reps: String(x.reps), weight: x.weight ? fmtNum(x.weight) : '' }));
+    const toDraft = (sets: WorkoutSet[]): SetDraft[] =>
+      sets.map((x) => ({ reps: String(x.reps), weight: x.weight ? fmtNum(x.weight) : '', warmup: x.warmup }));
+    const prev = (byExercise.get(exerciseId) ?? []).filter((e) => e.date < forDate).pop();
+    // how the last time felt → a hint for today's weight
+    let feelHint: string | undefined;
+    const rated = (prev?.sets ?? []).filter((x) => !x.warmup && x.feel);
+    if (rated.length >= 2) {
+      if (rated.every((x) => x.feel === 1)) feelHint = '😊 בפעם הקודמת כל הסטים היו קלים – אולי להוסיף משקל (2.5 ק״ג) או חזרות.';
+      else if (rated.filter((x) => x.feel === 3).length * 2 >= rated.length) feelHint = '😵 בפעם הקודמת היה קשה – כדאי להישאר באותו משקל.';
+    }
     if (existing) {
-      setLogDraft({ exerciseId, date: forDate, sets: toDraft(existing.sets), note: existing.note ?? '', entryId: existing.id, fromLast: false });
+      setLogDraft({
+        exerciseId,
+        date: forDate,
+        sets: existing.sets.map((x) => ({
+          reps: String(x.reps),
+          weight: x.weight ? fmtNum(x.weight) : '',
+          warmup: x.warmup,
+          done: !!x.doneAt,
+          doneAt: x.doneAt,
+          feel: x.feel,
+          rest: x.rest,
+        })),
+        note: existing.note ?? '',
+        entryId: existing.id,
+        fromLast: false,
+        feelHint,
+      });
       return;
     }
-    const prev = (byExercise.get(exerciseId) ?? []).filter((e) => e.date < forDate).pop();
     setLogDraft({
       exerciseId,
       date: forDate,
       sets: prev ? toDraft(prev.sets) : [{ reps: '', weight: '' }],
       note: '',
       fromLast: !!prev,
+      feelHint,
     });
   };
 
   const updateSet = (i: number, patch: Partial<SetDraft>) =>
     setLogDraft((d) => (d ? { ...d, sets: d.sets.map((x, j) => (j === i ? { ...x, ...patch } : x)) } : d));
 
-  const saveLog = () => {
-    if (!logDraft) return;
+  const draftSets = (list: SetDraft[]): WorkoutSet[] => {
     const sets: WorkoutSet[] = [];
-    for (const x of logDraft.sets) {
+    for (const x of list) {
       const reps = num(x.reps);
       if (!reps) continue;
       const weight = num(x.weight);
-      sets.push(weight ? { reps: Math.round(reps), weight } : { reps: Math.round(reps) });
+      const out: WorkoutSet = { reps: Math.round(reps) };
+      if (weight) out.weight = weight;
+      if (x.warmup) out.warmup = true;
+      if (x.done && x.doneAt) out.doneAt = x.doneAt;
+      if (x.feel) out.feel = x.feel;
+      if (x.rest) out.rest = x.rest;
+      sets.push(out);
     }
+    return sets;
+  };
+
+  const saveLog = () => {
+    if (!logDraft) return;
+    const sets = draftSets(logDraft.sets);
     if (!sets.length) {
       Alert.alert('אין סטים', 'כתוב כמה חזרות עשית לפחות בסט אחד.');
       return;
@@ -400,6 +388,177 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
       { id: logDraft.entryId ?? newId(), date: logDraft.date, exerciseId: logDraft.exerciseId, sets, note, at: Date.now() },
     ]);
     setLogDraft(null);
+  };
+
+  // ---------- ✓ a set → rest (1.29.0) ----------
+
+  const doneSet = async (i: number) => {
+    const d = logDraft;
+    if (!d) return;
+    const x = d.sets[i];
+    if (x.done) {
+      // un-tick
+      setLogDraft({ ...d, sets: d.sets.map((y, j) => (j === i ? { ...y, done: false, doneAt: undefined } : y)), pr: undefined });
+      return;
+    }
+    const reps = num(x.reps);
+    if (!reps) {
+      Alert.alert('חסרות חזרות', 'כתוב כמה חזרות עשית בסט הזה.');
+      return;
+    }
+    const settings = await loadRestSettings();
+    const now = Date.now();
+    const today = localDateString();
+    const ex = exercises.find((e) => e.id === d.exerciseId);
+    const exNm = ex?.name ?? '';
+    const entryId = d.entryId ?? newId();
+    let sets: SetDraft[] = d.sets.map((y, j) => (j === i ? { ...y, done: true, doneAt: now } : y));
+    let nextLog = [...log];
+
+    // the session, and how long the previous rest really was
+    let sess: WorkoutSession = (await loadSession()) ?? { date: today, startAt: now, lastAt: now, sets: 0, restSec: 0, rests: 0, prs: [] };
+    const pend = sess.pending;
+    if (pend) {
+      const taken = Math.round((now - workSec(Math.round(reps)) * 1000 - pend.startAt) / 1000);
+      if (taken > 0 && taken < 15 * 60) {
+        sess = { ...sess, restSec: sess.restSec + taken, rests: sess.rests + 1 };
+        if (pend.entryId === entryId) sets = sets.map((y) => (y.doneAt === pend.doneAt ? { ...y, rest: taken } : y));
+        else
+          nextLog = nextLog.map((e) =>
+            e.id === pend.entryId ? { ...e, sets: e.sets.map((y) => (y.doneAt === pend.doneAt ? { ...y, rest: taken } : y)) } : e
+          );
+      }
+    }
+    sess = { ...sess, pending: undefined, lastAt: now, sets: sess.sets + 1 };
+
+    // personal record?
+    let pr: string | undefined;
+    if (!x.warmup) {
+      const history = nextLog.filter((e) => e.exerciseId === d.exerciseId && e.id !== entryId);
+      const earlier = [...history.flatMap((e) => e.sets), ...draftSets(sets.filter((y, j) => j !== i && y.done))].filter((y) => !y.warmup);
+      const w = num(x.weight);
+      if (history.length && earlier.length) {
+        if (w) {
+          const best = Math.max(0, ...earlier.map((y) => y.weight ?? 0));
+          if (best > 0 && w > best) pr = `שיא חדש: ${fmtNum(w)} ק״ג!`;
+        } else {
+          const best = Math.max(0, ...earlier.filter((y) => !y.weight).map((y) => y.reps));
+          if (best > 0 && reps > best) pr = `שיא חדש: ${Math.round(reps)} חזרות!`;
+        }
+      }
+    }
+    if (pr) sess = { ...sess, prs: [...sess.prs, `${exNm} – ${pr.replace('שיא חדש: ', '').replace('!', '')}`] };
+    const water = settings.waterEvery > 0 && sess.sets % settings.waterEvery === 0;
+
+    // save now (the window stays open)
+    const entrySets = draftSets(sets);
+    const old = nextLog.find((e) => e.id === entryId);
+    nextLog = [
+      ...nextLog.filter((e) => e.id !== entryId),
+      { id: entryId, date: d.date, exerciseId: d.exerciseId, sets: entrySets, note: d.note.trim() || undefined, at: old?.at ?? now },
+    ];
+    persistLog(nextLog);
+
+    // superset: straight to the partner while it's behind in this round
+    const partner = ex?.pairWith ? exercises.find((e) => e.id === ex.pairWith) : undefined;
+    const doneCount = (list: WorkoutSet[] | SetDraft[]) => (list as { doneAt?: number; warmup?: boolean }[]).filter((y) => y.doneAt && !y.warmup).length;
+    const partnerDone = partner ? doneCount(nextLog.find((e) => e.exerciseId === partner.id && e.date === d.date)?.sets ?? []) : 0;
+    if (partner && !x.warmup && partnerDone < doneCount(entrySets)) {
+      persistSession(sess);
+      setLogDraft({ ...d, sets, entryId, pr, supersetTo: partner.id });
+      return;
+    }
+
+    // the rest
+    let sec = ex?.restSec ?? GOAL_REST[settings.goal];
+    if (partner) sec = Math.max(sec, partner.restSec ?? GOAL_REST[settings.goal]);
+    if (x.warmup) sec = Math.min(sec, 60);
+    const nextIdx = sets.findIndex((y, j) => j > i && !y.done && num(y.reps));
+    const firstOpen = nextIdx >= 0 ? nextIdx : sets.findIndex((y) => !y.done && num(y.reps));
+    const isLast = firstOpen < 0;
+    if (isLast) sec += settings.transitionExtra;
+    let next: string;
+    let nextWeight: number | undefined;
+    let sayEnd: string;
+    if (isLast && !partner) {
+      next = `סיימת את ${exNm} – לתרגיל הבא`;
+      sayEnd = 'קדימה, לתרגיל הבא';
+    } else if (partner) {
+      next = `סופרסט – חוזרים ל${partner.name}`;
+      sayEnd = `קדימה, ${partner.name}`;
+    } else {
+      const ny = sets[firstOpen];
+      nextWeight = num(ny.weight);
+      const prevEntry = (byExercise.get(d.exerciseId) ?? []).filter((e) => e.date < d.date).pop();
+      const py = prevEntry?.sets[firstOpen];
+      next =
+        `סט ${firstOpen + 1} מתוך ${sets.length}${ny.warmup ? ' (חימום)' : ''} · ${nextWeight ? `${fmtNum(nextWeight)} ק״ג × ` : ''}${ny.reps}` +
+        (py ? ` (בפעם הקודמת: ${py.weight ? `${fmtNum(py.weight)} × ` : ''}${py.reps})` : '');
+      sayEnd = ny.warmup ? `קדימה, סט חימום של ${exNm}` : `קדימה! סט ${firstOpen + 1} של ${exNm}`;
+    }
+    const meta: RestMeta = {
+      exerciseId: d.exerciseId,
+      entryId,
+      date: d.date,
+      setIdx: now, // the set's "doneAt": identifies it for "how was it?"
+      next,
+      nextWeight,
+      nextExerciseId: partner?.id,
+      water,
+      pr,
+      feelAsked: !x.warmup,
+    };
+    if (settings.autoStart) {
+      await startRest({
+        sec,
+        title: `⏱ מנוחה · ${exNm}`,
+        sub: next,
+        sayStart: [pr ? 'שיא אישי חדש!' : '', water ? 'זמן לשתות מים' : ''].filter(Boolean).join('. '),
+        sayEnd,
+        meta,
+      });
+      sess = { ...sess, pending: { entryId, doneAt: now, startAt: now } };
+    }
+    persistSession(sess);
+    setLogDraft({ ...d, sets, entryId, pr, supersetTo: undefined });
+  };
+
+  /** "how was it?" on the rest card → saved on that set. */
+  const onFeel = (meta: RestMeta, feel: 1 | 2 | 3) => {
+    if (!meta.entryId || !meta.setIdx) return;
+    const at = meta.setIdx;
+    persistLog(log.map((e) => (e.id === meta.entryId ? { ...e, sets: e.sets.map((y) => (y.doneAt === at ? { ...y, feel } : y)) } : e)));
+    setLogDraft((d) => (d && d.entryId === meta.entryId ? { ...d, sets: d.sets.map((y) => (y.doneAt === at ? { ...y, feel } : y)) } : d));
+  };
+
+  const addWarmup = async () => {
+    const d = logDraft;
+    if (!d) return;
+    const w = Math.max(0, ...d.sets.filter((y) => !y.warmup).map((y) => num(y.weight) ?? 0));
+    const { barKg } = await loadRestSettings();
+    const warm = warmupSets(w, barKg || 0);
+    if (!warm.length) {
+      Alert.alert('🔥 חימום', 'כדי להציע סטי חימום צריך משקל בסטים (לפחות 20 ק״ג מעל המוט).');
+      return;
+    }
+    setLogDraft({ ...d, sets: [...warm.map((x) => ({ reps: String(x.reps), weight: fmtNum(x.weight), warmup: true })), ...d.sets] });
+  };
+
+  /** Superset: keep what's in the window, then open the partner for the same day. */
+  const openExerciseNow = (exerciseId: string) => {
+    const d = logDraft;
+    if (!d) return;
+    const sets = draftSets(d.sets);
+    if (sets.length) {
+      const id = d.entryId ?? newId();
+      const old = log.find((e) => e.id === id);
+      persistLog([
+        ...log.filter((e) => e.id !== id),
+        { id, date: d.date, exerciseId: d.exerciseId, sets, note: d.note.trim() || undefined, at: old?.at ?? Date.now() },
+      ]);
+    }
+    setLogDraft(null);
+    setTimeout(() => openLog(exerciseId, d.date), 50);
   };
 
   const deleteLog = () => {
@@ -477,8 +636,26 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
     const ex = exercises.find((x) => x.id === graphId);
     const entries = graphId ? byExercise.get(graphId) ?? [] : [];
     const byWeight = entries.some((e) => e.sets.some((x) => x.weight));
+    const work = (e: WorkoutEntry) => e.sets.filter((x) => !x.warmup);
     const value = (e: WorkoutEntry) =>
-      byWeight ? Math.max(0, ...e.sets.map((x) => x.weight ?? 0)) : e.sets.reduce((a, x) => a + x.reps, 0);
+      byWeight ? Math.max(0, ...work(e).map((x) => x.weight ?? 0)) : work(e).reduce((a, x) => a + x.reps, 0);
+    // rest: average, and how the next set went after a long vs a short rest
+    const restAvg = avgRest(entries);
+    const pairs: { rest: number; reps: number }[] = [];
+    for (const e of entries) {
+      const w = work(e);
+      for (let k = 1; k < w.length; k++) if (w[k - 1].rest) pairs.push({ rest: w[k - 1].rest as number, reps: w[k].reps });
+    }
+    let restInsight = '';
+    if (pairs.length >= 6) {
+      const sorted = [...pairs].sort((a, b) => a.rest - b.rest);
+      const mid = sorted[Math.floor(sorted.length / 2)].rest;
+      const avg = (l: typeof pairs) => (l.length ? l.reduce((a, x) => a + x.reps, 0) / l.length : 0);
+      const long = pairs.filter((x) => x.rest > mid);
+      const short = pairs.filter((x) => x.rest <= mid);
+      if (long.length >= 2 && short.length >= 2)
+        restInsight = `אחרי מנוחה של יותר מ-${mmss(mid)} עשית בממוצע ${fmtNum(avg(long))} חזרות בסט הבא, ואחרי מנוחה קצרה יותר ${fmtNum(avg(short))}.`;
+    }
     const shown = entries.slice(-30);
     const max = Math.max(1, ...shown.map(value));
     const best = entries.reduce<WorkoutEntry | null>((b, e) => (!b || value(e) > value(b) ? e : b), null);
@@ -502,6 +679,8 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
               {entries.length} אימונים
               {best ? ` · שיא: ${fmtNum(value(best))}${byWeight ? ' ק״ג' : ' חזרות'} (${shortDate(best.date)})` : ''}
             </Text>
+            {restAvg ? <Text style={styles.itemSub}>⏱ מנוחה ממוצעת בין סטים: {mmss(restAvg)}</Text> : null}
+            {restInsight ? <Text style={styles.itemSub}>💡 {restInsight}</Text> : null}
             <TouchableOpacity style={[styles.grayBtn, { marginTop: 10 }]} onPress={() => (setGraphId(null), setProgressOf(ex?.id ?? null))}>
               <Text style={styles.grayBtnText}>✨ נתח את ההתקדמות</Text>
             </TouchableOpacity>
@@ -553,7 +732,19 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
       >
         {logDraft ? (
           <>
+            <RestMini visible={!!logDraft} />
+            {logDraft.pr ? (
+              <View style={{ backgroundColor: c.okBg, borderRadius: 12, padding: 8, marginBottom: 8 }}>
+                <Text style={[styles.itemTitle, { color: c.okText }]}>🏆 {logDraft.pr}</Text>
+              </View>
+            ) : null}
+            {logDraft.supersetTo ? (
+              <TouchableOpacity style={[styles.greenBtnWide, { marginBottom: 8 }]} onPress={() => openExerciseNow(logDraft.supersetTo!)}>
+                <Text style={styles.whiteBtnText}>➡️ סופרסט: עכשיו {exName(logDraft.supersetTo)}</Text>
+              </TouchableOpacity>
+            ) : null}
             {logDraft.fromLast ? <Text style={styles.hintText}>מולא לפי הפעם הקודמת – שנה מה שצריך.</Text> : null}
+            {logDraft.feelHint ? <Text style={styles.hintText}>{logDraft.feelHint}</Text> : null}
             {ex?.videoId ? (
               <TouchableOpacity onPress={() => openVideo(ex.videoId)} style={{ marginBottom: 8 }}>
                 <Text style={styles.linkText}>🎬 איך עושים את התרגיל</Text>
@@ -563,11 +754,15 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
               <Text style={[styles.label, { width: 44 }]}>סט</Text>
               <Text style={[styles.label, styles.flex1]}>חזרות</Text>
               <Text style={[styles.label, styles.flex1]}>משקל (ק״ג)</Text>
+              <Text style={[styles.label, { width: 44, textAlign: 'center' }]}>בוצע</Text>
               <View style={{ width: 36 }} />
             </View>
             {logDraft.sets.map((x, i) => (
               <View key={i} style={styles.row}>
-                <Text style={[styles.itemTitle, { width: 44, textAlign: 'center' }]}>{i + 1}</Text>
+                <Text style={[styles.itemTitle, { width: 44, textAlign: 'center' }, x.warmup && { color: c.muted }]}>
+                  {x.warmup ? '🔥' : i + 1}
+                  {x.feel ? (x.feel === 1 ? '😊' : x.feel === 2 ? '😐' : '😵') : ''}
+                </Text>
                 <TextInput
                   style={[styles.input, styles.flex1, styles.noMargin, { textAlign: 'center' }]}
                   keyboardType="number-pad"
@@ -584,6 +779,13 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
                   placeholder="—"
                   placeholderTextColor={c.muted}
                 />
+                <TouchableOpacity
+                  style={[s.doneBtn, x.done && { backgroundColor: c.success, borderColor: c.success }]}
+                  onPress={() => doneSet(i)}
+                  accessibilityLabel={x.done ? 'בטל סימון' : 'סיימתי את הסט'}
+                >
+                  <Text style={[s.doneText, x.done && { color: c.card }]}>✓</Text>
+                </TouchableOpacity>
                 <TouchableOpacity
                   style={[styles.iconBtn, { width: 36 }]}
                   onPress={() =>
@@ -603,7 +805,14 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
             >
               <Text style={styles.grayBtnText}>➕ הוסף סט</Text>
             </TouchableOpacity>
-            <Text style={styles.hintText}>בלי משקל (משקל גוף)? השאר ריק.</Text>
+            {!logDraft.sets.some((y) => y.warmup) && logDraft.sets.some((y) => (num(y.weight) ?? 0) >= 30) ? (
+              <TouchableOpacity onPress={addWarmup} style={{ marginBottom: 6 }}>
+                <Text style={styles.linkText}>🔥 הוסף סטי חימום (50% · 70% · 85%)</Text>
+              </TouchableOpacity>
+            ) : null}
+            <Text style={styles.hintText}>
+              ✓ כשסיימת סט – הוא נשמר והמנוחה מתחילה. בלי משקל (משקל גוף)? השאר ריק.
+            </Text>
             <TextInput
               style={styles.input}
               value={logDraft.note}
@@ -650,6 +859,41 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
               onChangeText={(t) => setExDraft({ ...exDraft, name: t })}
               placeholderTextColor={c.muted}
             />
+            <Text style={styles.label}>⏱ מנוחה בין הסטים בתרגיל הזה</Text>
+            <View style={[styles.row, { flexWrap: 'wrap', marginBottom: 8 }]}>
+              <TouchableOpacity
+                style={[styles.chip, exDraft.restSec === undefined && styles.chipActive]}
+                onPress={() => setExDraft({ ...exDraft, restSec: undefined })}
+              >
+                <Text style={[styles.chipText, exDraft.restSec === undefined && styles.chipTextActive]}>לפי המטרה</Text>
+              </TouchableOpacity>
+              {REST_CHOICES.map((sec) => (
+                <TouchableOpacity
+                  key={sec}
+                  style={[styles.chip, exDraft.restSec === sec && styles.chipActive]}
+                  onPress={() => setExDraft({ ...exDraft, restSec: sec })}
+                >
+                  <Text style={[styles.chipText, exDraft.restSec === sec && styles.chipTextActive]}>{restLabel(sec)}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            <Text style={styles.label}>🔗 סופרסט עם (בלי מנוחה ביניהם, מנוחה אחרי שניהם)</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 10 }} contentContainerStyle={{ gap: 6 }}>
+              <TouchableOpacity style={[styles.chip, !exDraft.pairWith && styles.chipActive]} onPress={() => setExDraft({ ...exDraft, pairWith: undefined })}>
+                <Text style={[styles.chipText, !exDraft.pairWith && styles.chipTextActive]}>בלי</Text>
+              </TouchableOpacity>
+              {exercises
+                .filter((x) => x.id !== exDraft.id)
+                .map((x) => (
+                  <TouchableOpacity
+                    key={x.id}
+                    style={[styles.chip, exDraft.pairWith === x.id && styles.chipActive]}
+                    onPress={() => setExDraft({ ...exDraft, pairWith: x.id })}
+                  >
+                    <Text style={[styles.chipText, exDraft.pairWith === x.id && styles.chipTextActive]}>{x.name}</Text>
+                  </TouchableOpacity>
+                ))}
+            </ScrollView>
             <Text style={styles.label}>סרטון שמראה איך עושים</Text>
             {exDraft.videoId ? (
               <View style={s.linkedRow}>
@@ -706,6 +950,87 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
     );
   };
 
+  // ---------- workout summary (🏁) ----------
+
+  const summaryPopup = () => {
+    if (!summaryOpen) return null;
+    const today = localDateString();
+    const entries = log.filter((e) => e.date === today).sort((a, b) => a.at - b.at);
+    const work = entries.flatMap((e) => e.sets.filter((x) => !x.warmup));
+    const volume = work.reduce((a, x) => a + x.reps * (x.weight ?? 0), 0);
+    const times = entries.flatMap((e) => e.sets.map((x) => x.doneAt ?? 0)).filter(Boolean);
+    const start = session?.startAt ?? (times.length ? Math.min(...times) : 0);
+    const end = times.length ? Math.max(...times) : Date.now();
+    const restAll = avgRest(entries);
+    const finish = () => {
+      persistSession(null);
+      restStop();
+      setSummaryOpen(false);
+    };
+    return (
+      <PopupShell
+        visible
+        title="🏁 סיכום האימון"
+        onClose={() => setSummaryOpen(false)}
+        yellow={false}
+        footer={
+          <View style={[styles.row, { marginBottom: 0 }]}>
+            <TouchableOpacity style={[styles.greenBtnWide, styles.flex1]} onPress={finish}>
+              <Text style={styles.whiteBtnText}>🏁 סיים אימון</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={[styles.grayBtn, styles.flex1, { alignItems: 'center' }]} onPress={() => setSummaryOpen(false)}>
+              <Text style={styles.grayBtnText}>עוד לא</Text>
+            </TouchableOpacity>
+          </View>
+        }
+      >
+        {entries.length === 0 ? (
+          <Text style={styles.emptyText}>עוד לא נרשם היום אף סט.</Text>
+        ) : (
+          <>
+            <View style={[styles.row, { flexWrap: 'wrap' }]}>
+              {start ? <Stat label="זמן אימון" value={hmmss((end - start) / 1000)} styles={styles} c={c} /> : null}
+              <Stat label="תרגילים" value={String(entries.length)} styles={styles} c={c} />
+              <Stat label="סטים" value={String(work.length)} styles={styles} c={c} />
+              {volume ? <Stat label="נפח (ק״ג × חזרות)" value={Math.round(volume).toLocaleString('he-IL')} styles={styles} c={c} /> : null}
+              {restAll ? <Stat label="מנוחה ממוצעת" value={mmss(restAll)} styles={styles} c={c} /> : null}
+            </View>
+            {session?.prs.length ? (
+              <View style={{ backgroundColor: c.okBg, borderRadius: 12, padding: 10, marginVertical: 8 }}>
+                <Text style={[styles.itemTitle, { color: c.okText }]}>🏆 שיאים חדשים היום</Text>
+                {session.prs.map((x, i) => (
+                  <Text key={i} style={[styles.itemSub, { color: c.okText }]}>
+                    • {x}
+                  </Text>
+                ))}
+              </View>
+            ) : null}
+            <Text style={[styles.label, { marginTop: 8 }]}>התרגילים</Text>
+            {entries.map((e) => {
+              const r = avgRest([e]);
+              const usual = avgRest((byExercise.get(e.exerciseId) ?? []).filter((x) => x.date !== today));
+              const diff = r && usual ? Math.round(((r - usual) / usual) * 100) : 0;
+              return (
+                <View key={e.id} style={s.histRow}>
+                  <View style={styles.flex1}>
+                    <Text style={styles.itemTitle}>{exName(e.exerciseId)}</Text>
+                    <Text style={styles.itemSub}>{setsSummary(e.sets)}</Text>
+                    {r ? (
+                      <Text style={styles.itemSub}>
+                        ⏱ מנוחה {mmss(r)}
+                        {usual && Math.abs(diff) >= 15 ? ` · ${diff > 0 ? `${diff}% יותר` : `${-diff}% פחות`} מהרגיל (${mmss(usual)})` : ''}
+                      </Text>
+                    ) : null}
+                  </View>
+                </View>
+              );
+            })}
+          </>
+        )}
+      </PopupShell>
+    );
+  };
+
   // ---------- render ----------
 
   const doneToday = new Set(dayEntries.map((e) => e.exerciseId));
@@ -713,7 +1038,15 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
   return (
     <View style={styles.flex1}>
       <ScrollView contentContainerStyle={styles.deskContent} keyboardShouldPersistTaps="handled">
-        <RestTimer active={active} dataVersion={dataVersion} />
+        <RestCard
+          active={active}
+          dataVersion={dataVersion}
+          session={session}
+          exName={exName}
+          onFeel={onFeel}
+          onOpenExercise={(id) => openLog(id, localDateString())}
+          onFinish={() => setSummaryOpen(true)}
+        />
         {plan ? (
           <View style={styles.card}>
             <View style={[styles.row, { alignItems: 'center', marginBottom: 4 }]}>
@@ -792,7 +1125,7 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
               <TouchableOpacity
                 style={styles.flex1}
                 onPress={() => {
-                  setExDraft({ id: ex.id, name: ex.name, videoId: ex.videoId });
+                  setExDraft({ id: ex.id, name: ex.name, videoId: ex.videoId, restSec: ex.restSec, pairWith: ex.pairWith });
                   setPickVideo(false);
                   setVideoQuery('');
                 }}
@@ -826,6 +1159,7 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
       {logPopup()}
       {exercisePopup()}
       {graphPopup()}
+      {summaryPopup()}
       <AiAnswerPopup
         visible={planAsk}
         title="✨ תוכנית אימון"
@@ -854,7 +1188,18 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
         run={() =>
           aiProgress(
             exName(progressOf!),
-            (byExercise.get(progressOf!) ?? []).slice(-40).map((e) => `${e.date}: ${e.sets.map((x) => `${x.reps}${x.weight ? `@${x.weight}` : ''}`).join(', ')}`)
+            (byExercise.get(progressOf!) ?? []).slice(-40).map((e) => {
+              const w = e.sets.filter((x) => !x.warmup);
+              const r = avgRest([e]);
+              const hard = w.filter((x) => x.feel === 3).length;
+              const easy = w.filter((x) => x.feel === 1).length;
+              return (
+                `${e.date}: ${w.map((x) => `${x.reps}${x.weight ? `@${x.weight}` : ''}`).join(', ')}` +
+                (r ? ` · מנוחה ~${mmss(r)}` : '') +
+                (hard ? ` · קשה×${hard}` : '') +
+                (easy ? ` · קל×${easy}` : '')
+              );
+            })
           )
         }
       />
@@ -895,6 +1240,16 @@ function makeStyles(c: ReturnType<typeof useTheme>) {
       borderBottomWidth: StyleSheet.hairlineWidth,
       borderBottomColor: c.border,
     },
+    doneBtn: {
+      width: 44,
+      height: 40,
+      borderRadius: 12,
+      borderWidth: 2,
+      borderColor: c.border,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    doneText: { fontSize: 18, fontWeight: '800', color: c.muted },
     linkedRow: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: c.subtle, borderRadius: 12, padding: 10, marginBottom: 8 },
   });
 }

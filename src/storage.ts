@@ -528,10 +528,16 @@ export interface Exercise {
   videoId?: string; // a WorkoutLink id from the video library ("how to do it")
   group?: string; // muscle group name (חזה, גב…) for grouping the list
   createdAt: number;
+  restSec?: number; // rest between sets of this exercise (1.29.0); undefined = by the goal in the rest settings
+  pairWith?: string; // superset partner (exercise id): no rest between the two, rest after both
 }
 export interface WorkoutSet {
   reps: number;
   weight?: number; // kg
+  warmup?: boolean; // warm-up set (not counted in progress / records)
+  feel?: 1 | 2 | 3; // how it felt: 1 easy, 2 ok, 3 hard
+  doneAt?: number; // when "✓" was pressed
+  rest?: number; // seconds actually rested after this set (≈)
 }
 /** One exercise on one day (one entry per exercise per day). */
 export interface WorkoutEntry {

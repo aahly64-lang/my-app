@@ -42,6 +42,7 @@ export interface BackupData {
   exercises?: Exercise[];
   workoutLog?: WorkoutEntry[];
   restPresets?: number[];
+  restSettings?: import('./restTimer').RestSettings;
   nutrition?: NutritionState;
 }
 
@@ -110,6 +111,7 @@ export function parseBackup(raw: string): BackupData | null {
       exercises: Array.isArray(parsed.exercises) ? parsed.exercises : undefined,
       workoutLog: Array.isArray(parsed.workoutLog) ? parsed.workoutLog : undefined,
       restPresets: Array.isArray(parsed.restPresets) ? parsed.restPresets : undefined,
+      restSettings: parsed.restSettings && typeof parsed.restSettings === 'object' ? parsed.restSettings : undefined,
       nutrition: parsed.nutrition && typeof parsed.nutrition === 'object' ? parsed.nutrition : undefined,
     };
   } catch {

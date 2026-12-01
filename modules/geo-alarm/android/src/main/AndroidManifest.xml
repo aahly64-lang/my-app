@@ -29,6 +29,9 @@
       android:name="expo.modules.geoalarm.RingReceiver"
       android:exported="false" />
     <receiver
+      android:name="expo.modules.geoalarm.RestReceiver"
+      android:exported="false" />
+    <receiver
       android:name="expo.modules.geoalarm.BootReceiver"
       android:exported="true">
       <intent-filter>

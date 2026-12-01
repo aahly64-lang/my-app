@@ -543,6 +543,52 @@ class GeoAlarmModule : Module() {
       promise.resolve(mapOf("uri" to uriString, "title" to soundTitle(uriString)))
     }
 
+    // ---- rest between sets (1.29.0) ----
+    Function("restStart") { json: String ->
+      RestTimer.start(context, json)
+      Unit
+    }
+    Function("restAdjust") { deltaMs: Double ->
+      RestTimer.adjust(context, deltaMs.toLong())
+      Unit
+    }
+    Function("restPause") {
+      RestTimer.pause(context)
+      Unit
+    }
+    Function("restResume") {
+      RestTimer.resume(context)
+      Unit
+    }
+    Function("restSkip") {
+      RestTimer.skip(context)
+      Unit
+    }
+    Function("restStop") {
+      RestTimer.stop(context)
+      Unit
+    }
+    Function("restState") {
+      RestTimer.stateJson(context)
+    }
+    Function("restPreview") { optsJson: String ->
+      RestTimer.preview(context, optsJson)
+      Unit
+    }
+    Function("restSpeak") { text: String, volume: Double, headphonesOnly: Boolean ->
+      val hp = RestTimer.headphones(context)
+      if (!headphonesOnly || hp) RestTimer.speak(context, text, hp, volume.toFloat())
+      Unit
+    }
+    Function("keepScreenOn") { on: Boolean ->
+      val activity = appContext.currentActivity
+      activity?.runOnUiThread {
+        if (on) activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else activity.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+      }
+      Unit
+    }
+
     Function("stopAlarm") {
       AlarmNotifier.stop(context)
       AlarmActivity.finishIfShowing()
