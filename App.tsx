@@ -98,7 +98,8 @@ import { installCrashLog, showLastCrash } from './src/crashLog';
 installCrashLog();
 import { PopupShell, ReminderEditor, ReminderValue, confirm, emptyReminder } from './src/ui';
 import { AiAskPopup } from './src/AiUI';
-import { aiAlarm } from './src/aiTools';
+import { aiAlarm, aiAvailable, aiDuration } from './src/aiTools';
+import { parseDuration } from './src/duration';
 import { DAY_LETTERS, daysSummary, displayYMD, endOfDay, hhmm, parseHHMM, parseYMD, pickDate, pickTimeWheels } from './src/pickers';
 import {
   TIMER_RING_ID,
@@ -469,7 +470,11 @@ function AppInner({
   }, [alarmFormOpen]);
 
   // --- timer ---
+  const [timerHours, setTimerHours] = useState('0');
   const [timerMinutes, setTimerMinutes] = useState('3');
+  /** the countdown just reached zero: show "⏹ עצור" inside the timer (the phone beeps) */
+  const [timerDone, setTimerDone] = useState(false);
+  const [timerListening, setTimerListening] = useState(false);
   const [timerSeconds, setTimerSeconds] = useState('00');
   const [timer, setTimer] = useState<TimerState>({
     durationSec: 180,
@@ -572,7 +577,8 @@ function AppInner({
         } else {
           setTimer(t);
         }
-        setTimerMinutes(String(Math.floor(t.durationSec / 60)));
+        setTimerHours(String(Math.floor(t.durationSec / 3600)));
+        setTimerMinutes(String(Math.floor((t.durationSec % 3600) / 60)));
         setTimerSeconds(String(t.durationSec % 60).padStart(2, '0'));
       }
 
@@ -863,14 +869,27 @@ function AppInner({
 
   useEffect(() => {
     if (running && remainingSec <= 0) {
-      // Finished: the scheduled notification rings by itself (also when the app is closed).
+      // Finished: the scheduled notification beeps by itself (also when the app is closed).
       setTimer((t) => ({ ...t, endAt: null, pausedRemainingSec: null, notificationId: null }));
+      setTimerDone(true);
     }
   }, [running, remainingSec]);
 
-  const startTimer = async () => {
-    const secs = timer.pausedRemainingSec ?? timer.durationSec;
+  // the "done" box goes away by itself when the beeping stops (1 minute)
+  useEffect(() => {
+    if (!timerDone) return;
+    const id = setTimeout(() => setTimerDone(false), 60000);
+    return () => clearTimeout(id);
+  }, [timerDone]);
+  const stopTimerBeep = () => {
+    GeoAlarm.stopAlarm();
+    setTimerDone(false);
+  };
+
+  const startTimer = async (fromSec?: number) => {
+    const secs = fromSec ?? timer.pausedRemainingSec ?? timer.durationSec;
     if (secs <= 0) return;
+    if (timerDone) stopTimerBeep();
     const endAt = Date.now() + secs * 1000;
     await scheduleSimpleRing(TIMER_RING_ID, 'timer', endAt, 'הטיימר הסתיים', 'זמן הספירה לאחור הגיע לאפס');
     setNow(Date.now());
@@ -888,10 +907,44 @@ function AppInner({
   };
 
   const applyTimer = () => {
+    const h = Math.max(0, Math.min(99, parseInt(timerHours || '0', 10) || 0));
     const m = Math.max(0, parseInt(timerMinutes || '0', 10) || 0);
     const s = Math.max(0, Math.min(59, parseInt(timerSeconds || '0', 10) || 0));
     cancelRing(TIMER_RING_ID);
-    setTimer({ durationSec: m * 60 + s, endAt: null, pausedRemainingSec: null, notificationId: null });
+    setTimer({ durationSec: h * 3600 + m * 60 + s, endAt: null, pausedRemainingSec: null, notificationId: null });
+  };
+
+  /** 🎤 "רבע שעה" → set and start right away (understood on the phone; ✨ AI only if not) */
+  const timerByVoice = async () => {
+    const said = await GeoAlarm.listen('לכמה זמן? למשל "רבע שעה" או "שעה ועשרים"');
+    if (said === null) {
+      Alert.alert('הקלטה קולית', 'זיהוי דיבור לא זמין בטלפון. אפשר להתקין את אפליקציית Google.');
+      return;
+    }
+    if (!said.trim()) return;
+    let secs = parseDuration(said);
+    if (!secs && (await aiAvailable())) {
+      setTimerListening(true);
+      try {
+        secs = await aiDuration(said);
+      } catch (e: any) {
+        Alert.alert('⏱️ טיימר', e?.message ?? 'לא הבנתי.');
+        return;
+      } finally {
+        setTimerListening(false);
+      }
+    }
+    if (!secs) {
+      Alert.alert('⏱️ טיימר', `לא הבנתי לכמה זמן ("${said}"). נסה למשל: "רבע שעה", "10 דקות", "שעה ועשרים".`);
+      return;
+    }
+    secs = Math.min(secs, 99 * 3600 + 59 * 60 + 59);
+    cancelRing(TIMER_RING_ID);
+    setTimerHours(String(Math.floor(secs / 3600)));
+    setTimerMinutes(String(Math.floor((secs % 3600) / 60)));
+    setTimerSeconds(String(secs % 60).padStart(2, '0'));
+    setTimer({ durationSec: secs, endAt: null, pausedRemainingSec: null, notificationId: null });
+    await startTimer(secs);
   };
 
   // ---------- alarm clocks ----------
@@ -1046,9 +1099,9 @@ function AppInner({
     );
   };
 
-  const formattedTime = `${String(Math.floor(remainingSec / 60)).padStart(2, '0')}:${String(
-    remainingSec % 60
-  ).padStart(2, '0')}`;
+  const formattedTime =
+    (remainingSec >= 3600 ? `${Math.floor(remainingSec / 3600)}:${String(Math.floor((remainingSec % 3600) / 60)).padStart(2, '0')}` : String(Math.floor(remainingSec / 60)).padStart(2, '0')) +
+    `:${String(remainingSec % 60).padStart(2, '0')}`;
 
   // ---------- location areas ----------
 
@@ -1631,9 +1684,27 @@ function AppInner({
             </View>
 
             <View style={styles.card}>
-              <Text style={styles.subTitle}>⏱️ טיימר ספירה לאחור</Text>
+              <View style={styles.cardHeaderRow}>
+                <Text style={styles.subTitle}>⏱️ טיימר ספירה לאחור</Text>
+                <TouchableOpacity style={styles.smallDarkBtn} onPress={timerByVoice} disabled={timerListening}>
+                  <Text style={styles.whiteBtnText}>{timerListening ? '✨ …' : '🎤 אמור כמה זמן'}</Text>
+                </TouchableOpacity>
+              </View>
+              {timerDone ? (
+                <TouchableOpacity style={[styles.redBtn, { marginBottom: 10, alignItems: 'center', paddingVertical: 16 }]} onPress={stopTimerBeep}>
+                  <Text style={[styles.dangerBtnText, { fontSize: 18 }]}>⏰ הזמן נגמר · ⏹ עצור</Text>
+                </TouchableOpacity>
+              ) : null}
               <Text style={styles.timerText}>{formattedTime}</Text>
               <View style={styles.row}>
+                <TextInput placeholderTextColor={c.muted}
+                  style={[styles.input, styles.flex1, styles.noMargin, styles.centerText]}
+                  keyboardType="number-pad"
+                  placeholder="שעות"
+                  value={timerHours}
+                  onChangeText={setTimerHours}
+                />
+                <Text style={styles.colon}>:</Text>
                 <TextInput placeholderTextColor={c.muted}
                   style={[styles.input, styles.flex1, styles.noMargin, styles.centerText]}
                   keyboardType="number-pad"
@@ -1656,7 +1727,7 @@ function AppInner({
               <View style={styles.row}>
                 <TouchableOpacity
                   style={[styles.darkBtn, styles.flex1]}
-                  onPress={running ? pauseTimer : startTimer}
+                  onPress={running ? pauseTimer : () => startTimer()}
                 >
                   <Text style={styles.whiteBtnText}>{running ? 'השהה' : 'התחל'}</Text>
                 </TouchableOpacity>
@@ -1664,7 +1735,7 @@ function AppInner({
                   <Text style={styles.grayBtnText}>איפוס</Text>
                 </TouchableOpacity>
               </View>
-              <Text style={styles.hintText}>בסיום הטיימר יצלצל צלצול מלא, גם אם האפליקציה סגורה.</Text>
+              <Text style={styles.hintText}>שעות : דקות : שניות. בסיום הטלפון יצפצף עד דקה (גם כשהאפליקציה סגורה), עם "עצור" בהתראה ובטיימר עצמו.</Text>
             </View>
 
             <StopwatchCard key={`sw-${dataVersion}`} />

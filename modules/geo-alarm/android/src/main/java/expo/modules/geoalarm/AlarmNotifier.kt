@@ -159,9 +159,80 @@ object AlarmNotifier {
     }
   }
 
+  private const val TIMER_CHANNEL = "timer_beep_v1"
+  const val TIMER_BEEP_MS = 60L * 1000L
+
+  /**
+   * Countdown timer finished (1.27.0): a timer beep, not the alarm screen. A heads-up notification
+   * with "עצור" whose own sound (a short beep loop, res/raw/timer_beep) repeats (FLAG_INSISTENT) for
+   * up to a minute. The system plays it, so it keeps beeping even if the app's process is gone.
+   */
+  private fun showTimer(context: Context, ring: JSONObject) {
+    val resId = context.resources.getIdentifier("timer_beep", "raw", context.packageName)
+    val sound = if (resId != 0) Uri.parse("android.resource://" + context.packageName + "/" + resId)
+      else (RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION) ?: defaultSoundUri())
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+      if (manager.getNotificationChannel(TIMER_CHANNEL) == null) {
+        val ch = NotificationChannel(TIMER_CHANNEL, "טיימר", NotificationManager.IMPORTANCE_HIGH)
+        ch.setShowBadge(false)
+        ch.description = "צפצוף כשהספירה לאחור מסתיימת"
+        ch.setSound(sound, AudioAttributes.Builder()
+          .setUsage(AudioAttributes.USAGE_ALARM)
+          .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+          .build())
+        ch.enableVibration(true)
+        ch.vibrationPattern = longArrayOf(0, 300, 200, 300)
+        ch.setBypassDnd(true)
+        ch.lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
+        manager.createNotificationChannel(ch)
+      }
+    }
+    // audible but not startling: at least half of the alarm volume
+    try {
+      val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+      val max = audio.getStreamMaxVolume(AudioManager.STREAM_ALARM)
+      if (audio.getStreamVolume(AudioManager.STREAM_ALARM) < max / 2) audio.setStreamVolume(AudioManager.STREAM_ALARM, max / 2, 0)
+    } catch (e: Exception) {
+    }
+    val json = ring.toString()
+    val stopIntent = Intent(context, AlarmStopReceiver::class.java).apply {
+      action = ACTION_STOP
+      putExtra(EXTRA_RING, json)
+    }
+    val stopPi = PendingIntent.getBroadcast(context, 2, stopIntent, pendingFlags())
+    val launch = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: Intent()
+    val openPi = PendingIntent.getActivity(context, 9, launch, pendingFlags())
+    val builder = NotificationCompat.Builder(context, TIMER_CHANNEL)
+      .setSmallIcon(context.applicationInfo.icon)
+      .setContentTitle("⏱️ " + ring.optString("title", "הטיימר הסתיים"))
+      .setContentText(ring.optString("body", ""))
+      .setPriority(NotificationCompat.PRIORITY_MAX)
+      .setCategory(NotificationCompat.CATEGORY_ALARM)
+      .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+      .setContentIntent(openPi)
+      .setDeleteIntent(stopPi)
+      .setOngoing(true)
+      .setAutoCancel(false)
+      .setTimeoutAfter(TIMER_BEEP_MS)
+      .setSound(sound, AudioManager.STREAM_ALARM)
+      .setVibrate(longArrayOf(0, 300, 200, 300))
+      .addAction(0, "עצור", stopPi)
+    val notification = builder.build()
+    notification.flags = notification.flags or Notification.FLAG_INSISTENT
+    try {
+      NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
+    } catch (e: SecurityException) {
+    }
+  }
+
   fun show(context: Context, ring: JSONObject) {
     if (ring.optBoolean("silent", false)) {
       showSilent(context, ring)
+      return
+    }
+    if (ring.optString("kind") == "timer") {
+      showTimer(context, ring)
       return
     }
     val sound = soundUri(ring)

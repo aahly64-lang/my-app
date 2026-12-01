@@ -44,7 +44,6 @@ const MAX_CHOICES: [number, string][] = [
 const KINDS: [SoundKind, string][] = [
   ['alarm', '⏰ שעון מעורר'],
   ['geo', '📍 שעון לפי מיקום'],
-  ['timer', '⏱️ טיימר'],
   ['reminder', '📝 תזכורות'],
 ];
 

@@ -48,7 +48,6 @@ const TAB_NAMES: Record<string, string> = {
 
 const SOUND_ROWS: [SoundKind, string][] = [
   ['alarm', '⏰ שעון מעורר'],
-  ['timer', '⏱️ טיימר'],
   ['reminder', '📝 תזכורות פתקים'],
   ['geo', '📍 התראת מיקום'],
 ];
