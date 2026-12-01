@@ -98,7 +98,7 @@ import { installCrashLog, showLastCrash } from './src/crashLog';
 installCrashLog();
 import { PopupShell, ReminderEditor, ReminderValue, confirm, emptyReminder } from './src/ui';
 import { AiAskPopup } from './src/AiUI';
-import { aiAlarm, aiAvailable, aiDuration } from './src/aiTools';
+import { aiAlarm, aiDuration } from './src/aiTools';
 import { parseDuration } from './src/duration';
 import { DAY_LETTERS, daysSummary, displayYMD, endOfDay, hhmm, parseHHMM, parseYMD, pickDate, pickTimeWheels } from './src/pickers';
 import {
@@ -474,7 +474,6 @@ function AppInner({
   const [timerMinutes, setTimerMinutes] = useState('3');
   /** the countdown just reached zero: show "⏹ עצור" inside the timer (the phone beeps) */
   const [timerDone, setTimerDone] = useState(false);
-  const [timerListening, setTimerListening] = useState(false);
   const [timerSeconds, setTimerSeconds] = useState('00');
   const [timer, setTimer] = useState<TimerState>({
     durationSec: 180,
@@ -914,7 +913,7 @@ function AppInner({
     setTimer({ durationSec: h * 3600 + m * 60 + s, endAt: null, pausedRemainingSec: null, notificationId: null });
   };
 
-  /** 🎤 "רבע שעה" → set and start right away (understood on the phone; ✨ AI only if not) */
+  /** 🎙 "רבע שעה" → set and start right away (understood on the phone, no AI) */
   const timerByVoice = async () => {
     const said = await GeoAlarm.listen('לכמה זמן? למשל "רבע שעה" או "שעה ועשרים"');
     if (said === null) {
@@ -922,23 +921,22 @@ function AppInner({
       return;
     }
     if (!said.trim()) return;
-    let secs = parseDuration(said);
-    if (!secs && (await aiAvailable())) {
-      setTimerListening(true);
-      try {
-        secs = await aiDuration(said);
-      } catch (e: any) {
-        Alert.alert('⏱️ טיימר', e?.message ?? 'לא הבנתי.');
-        return;
-      } finally {
-        setTimerListening(false);
-      }
-    }
+    const secs = parseDuration(said);
     if (!secs) {
-      Alert.alert('⏱️ טיימר', `לא הבנתי לכמה זמן ("${said}"). נסה למשל: "רבע שעה", "10 דקות", "שעה ועשרים".`);
+      Alert.alert('⏱️ טיימר', `לא הבנתי לכמה זמן ("${said}"). נסה למשל "רבע שעה" או "שעה ועשרים", או לחץ ✨ למשפט חופשי.`);
       return;
     }
-    secs = Math.min(secs, 99 * 3600 + 59 * 60 + 59);
+    await startTimerFor(secs);
+  };
+  /** ✨ any sentence ("טיימר לביצה רכה") → the AI finds the time → start */
+  const [aiTimerOpen, setAiTimerOpen] = useState(false);
+  const runAiTimer = async (text: string) => {
+    const secs = parseDuration(text) ?? (await aiDuration(text));
+    setAiTimerOpen(false);
+    await startTimerFor(secs);
+  };
+  const startTimerFor = async (s0: number) => {
+    const secs = Math.min(s0, 99 * 3600 + 59 * 60 + 59);
     cancelRing(TIMER_RING_ID);
     setTimerHours(String(Math.floor(secs / 3600)));
     setTimerMinutes(String(Math.floor((secs % 3600) / 60)));
@@ -1686,9 +1684,14 @@ function AppInner({
             <View style={styles.card}>
               <View style={styles.cardHeaderRow}>
                 <Text style={styles.subTitle}>⏱️ טיימר ספירה לאחור</Text>
-                <TouchableOpacity style={styles.smallDarkBtn} onPress={timerByVoice} disabled={timerListening}>
-                  <Text style={styles.whiteBtnText}>{timerListening ? '✨ …' : '🎤 אמור כמה זמן'}</Text>
-                </TouchableOpacity>
+                <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                  <TouchableOpacity style={styles.iconBtn} onPress={timerByVoice} hitSlop={6} accessibilityLabel="אמור כמה זמן">
+                    <Feather name="mic" size={20} color={c.text} />
+                  </TouchableOpacity>
+                  <TouchableOpacity style={styles.iconBtn} onPress={() => setAiTimerOpen(true)} hitSlop={6} accessibilityLabel="טיימר במשפט">
+                    <Text style={{ fontSize: 19 }}>✨</Text>
+                  </TouchableOpacity>
+                </View>
               </View>
               {timerDone ? (
                 <TouchableOpacity style={[styles.redBtn, { marginBottom: 10, alignItems: 'center', paddingVertical: 16 }]} onPress={stopTimerBeep}>
@@ -1744,6 +1747,17 @@ function AppInner({
       </ScrollView>
       </Pane>
       ) : null}
+
+      <WhenOpen open={aiTimerOpen}>
+        <AiAskPopup
+          visible={aiTimerOpen}
+          title="✨ טיימר במשפט"
+          placeholder='למשל: "טיימר לביצה רכה" או "כמה זמן לבשל אורז"'
+          hint="ה-AI מבין כמה זמן, והטיימר מתחיל מיד."
+          onClose={() => setAiTimerOpen(false)}
+          run={runAiTimer}
+        />
+      </WhenOpen>
 
       <WhenOpen open={aiAlarmOpen}>
         <AiAskPopup

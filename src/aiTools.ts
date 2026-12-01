@@ -131,7 +131,8 @@ export async function aiDocSummary(text: string, fileName: string): Promise<AiDo
 
 export async function aiDuration(text: string): Promise<number> {
   const system =
-    'המשתמש אומר בעברית לכמה זמן לכוון טיימר ספירה לאחור. החזר JSON בלבד: {"seconds": מספר השניות הכולל} או {"seconds": null} אם לא ברור.';
+    'המשתמש כותב או אומר בעברית לכמה זמן לכוון טיימר ספירה לאחור, ישירות ("רבע שעה") או בעקיפין ("טיימר לביצה רכה", "כמה זמן לבשל אורז" – אז הזמן המקובל). ' +
+    'החזר JSON בלבד: {"seconds": מספר השניות הכולל} או {"seconds": null} אם לא ברור.';
   const x = parseJson<any>(await askAi(text, { json: true, system }));
   const s = Math.round(Number(x?.seconds));
   if (!s || s <= 0 || s > 99 * 3600) throw new AiError('לא הבנתי לכמה זמן. נסה למשל: "רבע שעה" או "שעה ועשרים".');
