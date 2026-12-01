@@ -53,7 +53,10 @@ export class AiError extends Error {}
  * One request to Gemini. Returns the text of the answer (JSON when json=true).
  * Throws AiError with a Hebrew message that can be shown as is.
  */
-export async function askAi(prompt: string, opts: { json?: boolean; system?: string } = {}): Promise<string> {
+export async function askAi(
+  prompt: string,
+  opts: { json?: boolean; system?: string; images?: { mime: string; b64: string }[] } = {}
+): Promise<string> {
   const cfg = await loadAi();
   if (!cfg.key) throw new AiError('עדיין לא הוגדר מפתח. הגדרות ⚙️ ← ✨ בינה מלאכותית.');
   if (cfg.enabled === false) throw new AiError('הבינה המלאכותית כבויה בהגדרות.');
@@ -61,7 +64,7 @@ export async function askAi(prompt: string, opts: { json?: boolean; system?: str
 
   const body = JSON.stringify({
     ...(opts.system ? { systemInstruction: { parts: [{ text: opts.system }] } } : {}),
-    contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    contents: [{ role: 'user', parts: [...(opts.images ?? []).map((im) => ({ inlineData: { mimeType: im.mime, data: im.b64 } })), { text: prompt }] }],
     generationConfig: { temperature: 0.2, ...(opts.json ? { responseMimeType: 'application/json' } : {}) },
   });
   const order = cfg.model ? [cfg.model, ...MODELS.filter((m) => m !== cfg.model)] : MODELS;

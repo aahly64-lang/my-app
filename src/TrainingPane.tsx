@@ -3,6 +3,9 @@ import { Alert, Linking, ScrollView, StyleSheet, Text, TextInput, TouchableOpaci
 import { useAppStyles } from './appStyles';
 import { useTheme } from './theme';
 import { PopupShell, confirm } from './ui';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { AiAnswerPopup } from './AiUI';
+import { AiPlanDay, aiProgress, aiWorkoutPlan } from './aiTools';
 import { DAY_LETTERS, parseYMD } from './pickers';
 import {
   Exercise,
@@ -237,6 +240,19 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
   const [pickVideo, setPickVideo] = useState(false);
   const [videoQuery, setVideoQuery] = useState('');
   const [graphId, setGraphId] = useState<string | null>(null);
+  // ✨ AI: weekly plan (kept on the phone) and progress analysis of one exercise
+  const [plan, setPlan] = useState<AiPlanDay[] | null>(null);
+  const [planAsk, setPlanAsk] = useState(false);
+  const [progressOf, setProgressOf] = useState<string | null>(null);
+  useEffect(() => {
+    AsyncStorage.getItem(AI_PLAN_KEY)
+      .then((x) => setPlan(x ? JSON.parse(x) : null))
+      .catch(() => {});
+  }, [dataVersion]);
+  const savePlan = (p: AiPlanDay[] | null) => {
+    setPlan(p);
+    (p ? AsyncStorage.setItem(AI_PLAN_KEY, JSON.stringify(p)) : AsyncStorage.removeItem(AI_PLAN_KEY)).catch(() => {});
+  };
 
   useEffect(() => {
     (async () => {
@@ -486,6 +502,9 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
               {entries.length} אימונים
               {best ? ` · שיא: ${fmtNum(value(best))}${byWeight ? ' ק״ג' : ' חזרות'} (${shortDate(best.date)})` : ''}
             </Text>
+            <TouchableOpacity style={[styles.grayBtn, { marginTop: 10 }]} onPress={() => (setGraphId(null), setProgressOf(ex?.id ?? null))}>
+              <Text style={styles.grayBtnText}>✨ נתח את ההתקדמות</Text>
+            </TouchableOpacity>
             <Text style={[styles.label, { marginTop: 14 }]}>היסטוריה</Text>
             {[...entries].reverse().map((e) => (
               <TouchableOpacity
@@ -695,6 +714,33 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
     <View style={styles.flex1}>
       <ScrollView contentContainerStyle={styles.deskContent} keyboardShouldPersistTaps="handled">
         <RestTimer active={active} dataVersion={dataVersion} />
+        {plan ? (
+          <View style={styles.card}>
+            <View style={[styles.row, { alignItems: 'center', marginBottom: 4 }]}>
+              <Text style={[styles.subTitle, styles.flex1, { marginBottom: 0 }]}>📋 התוכנית שלי</Text>
+              <TouchableOpacity onPress={() => setPlanAsk(true)} hitSlop={8} style={{ paddingHorizontal: 6 }}>
+                <Text style={styles.linkText}>✨ חדשה</Text>
+              </TouchableOpacity>
+              <TouchableOpacity onPress={() => confirm('📋 התוכנית שלי', 'למחוק את התוכנית? (התרגילים נשארים)', 'מחק', () => savePlan(null))} hitSlop={8} style={{ paddingHorizontal: 6 }}>
+                <Text style={{ fontSize: 16 }}>🗑</Text>
+              </TouchableOpacity>
+            </View>
+            {plan.map((d, i) => (
+              <View key={i} style={{ marginTop: 6 }}>
+                <Text style={styles.itemTitle}>{d.name}</Text>
+                {d.exercises.map((e, k) => (
+                  <Text key={k} style={styles.itemSub}>
+                    • {e.name} – {e.sets}×{e.reps}
+                  </Text>
+                ))}
+              </View>
+            ))}
+          </View>
+        ) : (
+          <TouchableOpacity style={[styles.grayBtn, { marginBottom: 10 }]} onPress={() => setPlanAsk(true)}>
+            <Text style={styles.grayBtnText}>✨ בנה לי תוכנית אימון</Text>
+          </TouchableOpacity>
+        )}
         {calendar()}
 
         <View style={styles.card}>
@@ -780,9 +826,45 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
       {logPopup()}
       {exercisePopup()}
       {graphPopup()}
+      <AiAnswerPopup
+        visible={planAsk}
+        title="✨ תוכנית אימון"
+        placeholder="למשל: 3 ימים בשבוע בחדר כושר, לבנות שריר, שעה כל אימון"
+        hint="התרגילים מהתוכנית נוספים ל״התרגילים שלי״ (מה שעוד אין), והתוכנית נשמרת בראש המסך."
+        onClose={() => setPlanAsk(false)}
+        run={async (q) => {
+          const days = await aiWorkoutPlan(q, exercises.map((x) => x.name));
+          const have = new Set(exercises.map((x) => x.name));
+          const added: Exercise[] = [];
+          for (const d of days)
+            for (const e of d.exercises)
+              if (!have.has(e.name)) {
+                have.add(e.name);
+                added.push({ id: newId(), name: e.name, group: e.group, createdAt: Date.now() });
+              }
+          if (added.length) persistEx([...exercises, ...added]);
+          savePlan(days);
+          return `✓ התוכנית נשמרה בראש המסך${added.length ? `, ונוספו ${added.length} תרגילים חדשים לרשימה` : ''}.\n\n` + planText(days);
+        }}
+      />
+      <AiAnswerPopup
+        visible={!!progressOf}
+        title={`✨ ניתוח התקדמות · ${exName(progressOf ?? '')}`}
+        onClose={() => setProgressOf(null)}
+        run={() =>
+          aiProgress(
+            exName(progressOf!),
+            (byExercise.get(progressOf!) ?? []).slice(-40).map((e) => `${e.date}: ${e.sets.map((x) => `${x.reps}${x.weight ? `@${x.weight}` : ''}`).join(', ')}`)
+          )
+        }
+      />
     </View>
   );
 }
+
+const AI_PLAN_KEY = '@avi_ai_workout_plan_v1';
+const planText = (days: AiPlanDay[]) =>
+  days.map((d) => `${d.name}\n` + d.exercises.map((e) => `• ${e.name} – ${e.sets}×${e.reps}`).join('\n')).join('\n\n');
 
 function makeStyles(c: ReturnType<typeof useTheme>) {
   return StyleSheet.create({

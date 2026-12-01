@@ -6,6 +6,7 @@ import { Palette, useTheme, useThemedStyles } from './theme';
 import { PopupShell } from './ui';
 import { docIcon } from './docLinks';
 import { OcrSuggestion, suggestFromText } from './ocrSuggest';
+import { AI_SETUP_MSG, aiAvailable, aiDocName } from './aiTools';
 import {
   DocFolder,
   DocLink,
@@ -35,6 +36,8 @@ export interface SaveRequest {
   mergeable?: boolean;
   /** a fresh scan (one PDF): show its pages, a tap turns a page upside down. turned = pages already set right automatically */
   pagesFlip?: { turned: number; diag?: string };
+  /** the scan's text (read on the phone): offers "✨ הצעת שם" */
+  aiText?: string | null;
 }
 
 /** Pages shown in the save window of a scan (tap to turn). */
@@ -65,6 +68,26 @@ export function useSaveDocs() {
   const [folders, setFolders] = useState<DocFolder[]>([]);
   const [folder, setFolder] = useState<DocFolder | null>(null);
   const [name, setName] = useState('');
+  const [aiNaming, setAiNaming] = useState(false);
+  const aiName = async () => {
+    const text = req?.aiText;
+    if (!text || text.trim().length < 15) {
+      Alert.alert('✨ הצעת שם', 'לא נמצא טקסט בסריקה, אין ממה להציע שם.');
+      return;
+    }
+    if (!(await aiAvailable())) {
+      Alert.alert('✨ בינה מלאכותית', AI_SETUP_MSG);
+      return;
+    }
+    setAiNaming(true);
+    try {
+      setName((await aiDocName(text)).name);
+    } catch (e: any) {
+      Alert.alert('✨ בינה מלאכותית', e?.message ?? 'משהו השתבש. נסה שוב.');
+    } finally {
+      setAiNaming(false);
+    }
+  };
   const [merge, setMerge] = useState(true);
   const [saving, setSaving] = useState(false);
   const [busyText, setBusyText] = useState<string | null>(null);
@@ -316,6 +339,11 @@ export function useSaveDocs() {
               placeholderTextColor={c.muted}
             />
             <View style={styles.chipsWrap}>
+              {req?.aiText ? (
+                <TouchableOpacity style={[styles.chip, styles.chipOn]} onPress={aiName} disabled={aiNaming}>
+                  <Text style={[styles.chipText, styles.chipTextOn]}>{aiNaming ? '✨ חושב…' : '✨ הצעת שם'}</Text>
+                </TouchableOpacity>
+              ) : null}
               {QUICK_NAMES.map((q) => (
                 <TouchableOpacity key={q} style={styles.chip} onPress={() => setName(q)}>
                   <Text style={styles.chipText}>{q}</Text>
@@ -456,6 +484,7 @@ export async function scanAndSave(
     files: [{ src, name: (name || suggest.name || (opts?.card ? 'כרטיס' : scanName())) + '.pdf', mime: 'application/pdf' }],
     folder,
     pagesFlip: { turned: up.turned, diag: up.diag },
+    aiText: text,
   });
   const d = saved?.[0];
   return d ? { ...d, suggest } : null;

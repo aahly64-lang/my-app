@@ -137,3 +137,171 @@ export async function aiDuration(text: string): Promise<number> {
   if (!s || s <= 0 || s > 99 * 3600) throw new AiError('לא הבנתי לכמה זמן. נסה למשל: "רבע שעה" או "שעה ועשרים".');
   return s;
 }
+
+// ---------------------------------------------------------------- tasks: steps, today
+
+export async function aiSubtasks(title: string, notes?: string): Promise<string[]> {
+  const system =
+    'פרק משימה לשלבים מעשיים וקצרים בעברית (3 עד 10). החזר JSON בלבד: מערך מחרוזות, כל שלב עד 8 מילים, בסדר הביצוע.';
+  const out = parseJson<any>(await askAi(`המשימה: ${title}${notes ? `\nפרטים: ${notes}` : ''}`, { json: true, system }));
+  const arr: any[] = Array.isArray(out) ? out : Array.isArray(out?.steps) ? out.steps : [];
+  const steps = arr.map((x) => (typeof x === 'string' ? x : x?.title)).filter((x): x is string => typeof x === 'string' && !!x.trim());
+  if (!steps.length) throw new AiError('לא הצלחתי לפרק את המשימה. נסה לכתוב בכותרת קצת יותר פרטים.');
+  return steps.slice(0, 12).map((x) => x.trim().slice(0, 120));
+}
+
+/** a short Hebrew answer: what matters today, from the open tasks (titles, dates, ⭐) */
+export async function aiToday(lines: string[]): Promise<string> {
+  const system =
+    'אתה עוזר אישי. ' + nowLine() +
+    ' לפניך רשימת המשימות הפתוחות. כתוב בעברית פשוטה, עד 6 שורות קצרות: מה הכי חשוב לעשות היום ובאיזה סדר (כולל מה שבאיחור), ' +
+    'ומה אפשר לדחות. בלי הקדמות. אפשר להשתמש בסימנים • ו-⭐. לא להמציא משימות שלא ברשימה.';
+  return (await askAi(lines.join('\n').slice(0, 8000), { system })).trim();
+}
+
+// ---------------------------------------------------------------- notes
+
+/** fix = spelling and wording (same content), summary = 2–4 short sentences */
+export async function aiNoteText(text: string, mode: 'fix' | 'summary'): Promise<string> {
+  const system =
+    mode === 'fix'
+      ? 'תקן שגיאות כתיב, פיסוק וניסוח בטקסט העברי, בלי לשנות את התוכן ובלי להוסיף דברים. שמור על חלוקה לשורות ועל רשימות. החזר רק את הטקסט המתוקן.'
+      : 'סכם את הפתק בעברית ב-2 עד 4 משפטים קצרים. החזר רק את הסיכום.';
+  const out = (await askAi(text.slice(0, 12000), { system })).trim();
+  if (!out) throw new AiError('לא התקבלה תשובה. נסה שוב.');
+  return out;
+}
+
+/** the note's content as short list items (for ☐ or for tasks) */
+export async function aiNoteItems(text: string): Promise<string[]> {
+  const system =
+    'הפוך את הפתק לרשימת פריטים קצרים לביצוע/לקנייה בעברית. החזר JSON בלבד: מערך מחרוזות, כל פריט עד 10 מילים. בלי כפילויות.';
+  const out = parseJson<any>(await askAi(text.slice(0, 12000), { json: true, system }));
+  const arr: any[] = Array.isArray(out) ? out : Array.isArray(out?.items) ? out.items : [];
+  const items = arr.filter((x): x is string => typeof x === 'string' && !!x.trim()).map((x) => x.trim().slice(0, 150));
+  if (!items.length) throw new AiError('לא מצאתי בפתק פריטים לרשימה.');
+  return items.slice(0, 50);
+}
+
+// ---------------------------------------------------------------- documents: name, question, translation
+
+/** a short file name (and an expiry date if there is one) for a scanned document */
+export async function aiDocName(text: string): Promise<{ name: string; expiry?: string }> {
+  const system =
+    'לפניך טקסט שזוהה ממסמך סרוק (עלול להכיל שגיאות). ' + nowLine() +
+    ' החזר JSON בלבד: {"name": שם קובץ קצר בעברית, 2 עד 5 מילים, שמתאר מה המסמך וממי (למשל "חשבון חשמל נובמבר 2026", "ביטוח רכב הראל"), ' +
+    '"expiry": "YYYY-MM-DD" אם יש למסמך תאריך תפוגה/תוקף, אחרת null}.';
+  const x = parseJson<any>(await askAi(text.slice(0, 8000), { json: true, system }));
+  const name = typeof x?.name === 'string' ? x.name.replace(/[\\/:*?"<>|]/g, '').trim().slice(0, 60) : '';
+  if (!name) throw new AiError('לא הצלחתי להציע שם.');
+  return { name, expiry: isYmd(x?.expiry) ? x.expiry : undefined };
+}
+
+export async function aiDocAsk(text: string, question: string): Promise<string> {
+  const system =
+    'ענה בעברית, קצר וברור, על שאלה לגבי מסמך סרוק. ' + nowLine() +
+    ' הסתמך רק על הטקסט של המסמך. אם התשובה לא מופיעה בו – אמור זאת.';
+  return (await askAi(`הטקסט של המסמך:\n${text.slice(0, 12000)}\n\nהשאלה: ${question}`, { system })).trim();
+}
+
+export async function aiTranslate(text: string): Promise<string> {
+  const system = 'תרגם לעברית פשוטה וברורה את הטקסט שזוהה ממסמך סרוק. שמור על מבנה השורות. החזר רק את התרגום.';
+  return (await askAi(text.slice(0, 12000), { system })).trim();
+}
+
+// ---------------------------------------------------------------- free search
+
+/** which of the given items (index: title) match a free question; returns indexes, best first */
+export async function aiSearch(question: string, items: string[]): Promise<number[]> {
+  const system =
+    'לפניך רשימה ממוספרת של פריטים מאפליקציה אישית (משימות, פתקים, מסמכים, שעונים) ושאלה חופשית. ' +
+    'החזר JSON בלבד: מערך של עד 8 מספרים של הפריטים שהכי מתאימים לשאלה, הכי מתאים ראשון. אם אין – [].';
+  const list = items.map((t, i) => `${i}: ${t}`).join('\n').slice(0, 20000);
+  const out = parseJson<any>(await askAi(`השאלה: ${question}\n\nהפריטים:\n${list}`, { json: true, system }));
+  const arr: any[] = Array.isArray(out) ? out : Array.isArray(out?.items) ? out.items : [];
+  return [...new Set(arr.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n < items.length))].slice(0, 8);
+}
+
+// ---------------------------------------------------------------- nutrition & fitness
+
+export async function aiNutritionAnswer(question: string): Promise<string> {
+  const system =
+    'אתה יועץ תזונה. ענה בעברית פשוטה, קצר וברור (עד 8 שורות), עם מספרים כשרלוונטי (ל-100 גרם או למנה רגילה). ' +
+    'לא לתת עצה רפואית אישית – במצב רפואי להמליץ לפנות לרופא או לדיאטנית.';
+  return (await askAi(question, { system })).trim();
+}
+
+export interface AiLabel {
+  name: string;
+  kcal: number;
+  p: number;
+  c: number;
+  f: number;
+  s: number;
+  kind: 'm' | 'd' | 'p';
+}
+/** a photo of a nutrition label → values per 100 g */
+export async function aiReadLabel(b64: string, mime = 'image/jpeg'): Promise<AiLabel> {
+  const system =
+    'בתמונה תווית ערכים תזונתיים של מוצר מזון. החזר JSON בלבד: {"name": שם המוצר בעברית אם מופיע (אחרת תיאור קצר), ' +
+    '"kcal","p","c","f","s": אנרגיה (קלוריות), חלבונים, פחמימות, שומנים וסוכרים ל-100 גרם (אם בתווית רק למנה – חשב ל-100 גרם), ' +
+    '"kind": "d" אם המוצר חלבי, "m" אם בשרי, אחרת "p", "ok": false אם אין בתמונה תווית תזונה}.';
+  const x = parseJson<any>(await askAi('קרא את התווית.', { json: true, system, images: [{ mime, b64 }] }));
+  if (!x || x.ok === false) throw new AiError('לא מצאתי תווית תזונה בתמונה. צלם את טבלת הערכים התזונתיים מקרוב ובאור טוב.');
+  const n = (v: unknown) => Math.max(0, Math.round((Number(v) || 0) * 10) / 10);
+  return {
+    name: typeof x.name === 'string' && x.name.trim() ? x.name.trim().slice(0, 60) : 'מוצר מהתווית',
+    kcal: n(x.kcal),
+    p: n(x.p),
+    c: n(x.c),
+    f: n(x.f),
+    s: n(x.s),
+    kind: x.kind === 'd' || x.kind === 'm' ? x.kind : 'p',
+  };
+}
+
+export async function aiRecipe(foods: string[]): Promise<string> {
+  const system =
+    'אתה שף ביתי. כתוב בעברית מתכון אחד או שניים פשוטים וטעימים (עד 20 שורות) שמשתמשים במזונות והכמויות שברשימה, ' +
+    'בלי להוסיף מרכיבים עיקריים שאין ברשימה (תבלינים ושמן מותר). שם, מרכיבים, שלבים קצרים.';
+  return (await askAi(foods.join('\n').slice(0, 4000), { system })).trim();
+}
+
+export interface AiPlanDay {
+  name: string;
+  exercises: { name: string; group?: string; sets: number; reps: string }[];
+}
+export async function aiWorkoutPlan(request: string, known: string[]): Promise<AiPlanDay[]> {
+  const system =
+    'אתה מאמן כושר. בנה תוכנית אימון שבועית בעברית לפי הבקשה. ' +
+    `תרגילים שכבר יש למשתמש (העדף אותם כשמתאים, באותו שם בדיוק): ${JSON.stringify(known.slice(0, 80))}. ` +
+    'החזר JSON בלבד: מערך ימים, כל יום: {"name": למשל "יום א׳ – חזה וכתפיים", "exercises": [{"name": שם התרגיל, "group": קבוצת שרירים (חזה/גב/רגליים/כתפיים/ידיים/בטן/אירובי), "sets": מספר סטים, "reps": למשל "8-12" או "30 שניות"}]}. 3 עד 7 תרגילים ליום.';
+  const out = parseJson<any>(await askAi(request, { json: true, system }));
+  const arr: any[] = Array.isArray(out) ? out : Array.isArray(out?.days) ? out.days : [];
+  const days = arr
+    .filter((d) => d && typeof d.name === 'string' && Array.isArray(d.exercises))
+    .slice(0, 7)
+    .map((d) => ({
+      name: d.name.trim().slice(0, 60),
+      exercises: d.exercises
+        .filter((e: any) => e && typeof e.name === 'string' && e.name.trim())
+        .slice(0, 10)
+        .map((e: any) => ({
+          name: e.name.trim().slice(0, 60),
+          group: typeof e.group === 'string' ? e.group.trim().slice(0, 20) : undefined,
+          sets: Math.max(1, Math.min(10, Math.round(Number(e.sets)) || 3)),
+          reps: String(e.reps ?? '10').slice(0, 20),
+        })),
+    }))
+    .filter((d) => d.exercises.length);
+  if (!days.length) throw new AiError('לא הצלחתי לבנות תוכנית. נסה לכתוב: מטרה, כמה ימים בשבוע, ואיפה מתאמנים.');
+  return days;
+}
+
+export async function aiProgress(exercise: string, history: string[]): Promise<string> {
+  const system =
+    'אתה מאמן כושר. ' + nowLine() +
+    ' לפניך היסטוריית האימונים של המשתמש בתרגיל אחד (תאריך: סטים×חזרות@משקל). כתוב בעברית, עד 8 שורות קצרות: ' +
+    'איך ההתקדמות, האם יש תקיעות, ו-2–3 עצות מעשיות לאימונים הבאים (למשל משקל/חזרות יעד). בלי הקדמות.';
+  return (await askAi(`התרגיל: ${exercise}\n${history.join('\n').slice(0, 6000)}`, { system })).trim();
+}

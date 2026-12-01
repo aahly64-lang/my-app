@@ -1,6 +1,6 @@
 // ✨ settings section (inside "הגדרות וגיבוי"): the user's own free Gemini key.
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Linking, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Alert, Linking, Share, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { useTheme } from './theme';
 import { useAppStyles } from './appStyles';
 import { PopupShell } from './ui';
@@ -218,6 +218,102 @@ export function AiAskPopup({
         </TouchableOpacity>
       </View>
       <Text style={styles.hintText}>{hint}</Text>
+    </PopupShell>
+  );
+}
+
+/**
+ * ✨ question → answer window. With a placeholder the user types (or says) a question;
+ * without one it runs once when opened (e.g. "a recipe from today's menu").
+ */
+export function AiAnswerPopup({
+  visible,
+  title,
+  placeholder,
+  hint,
+  onClose,
+  run,
+}: {
+  visible: boolean;
+  title: string;
+  placeholder?: string;
+  hint?: string;
+  onClose: () => void;
+  run: (question: string) => Promise<string>;
+}) {
+  const c = useTheme();
+  const styles = useAppStyles();
+  const [q, setQ] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [answer, setAnswer] = useState('');
+  const go = async (question: string) => {
+    setBusy(true);
+    setAnswer('');
+    try {
+      setAnswer(await run(question));
+    } catch (e: any) {
+      setAnswer('⚠️ ' + (e?.message ?? 'משהו השתבש. נסה שוב.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+  useEffect(() => {
+    if (!visible) return;
+    setQ('');
+    setAnswer('');
+    aiAvailable().then((ok) => {
+      if (!ok) {
+        onClose();
+        Alert.alert('✨ בינה מלאכותית', AI_SETUP_MSG);
+      } else if (!placeholder) go('');
+    });
+  }, [visible]);
+  const dictate = async () => {
+    const said = await GeoAlarm.listen(placeholder ?? '');
+    if (said && said.trim()) setQ(said.trim());
+  };
+  return (
+    <PopupShell
+      visible={visible}
+      title={title}
+      onClose={onClose}
+      yellow={false}
+      footer={
+        answer && !answer.startsWith('⚠️') ? (
+          <TouchableOpacity style={styles.grayBtn} onPress={() => Share.share({ message: answer }).catch(() => {})}>
+            <Text style={styles.grayBtnText}>📤 שתף</Text>
+          </TouchableOpacity>
+        ) : undefined
+      }
+    >
+      {placeholder ? (
+        <>
+          <View style={[styles.row, { alignItems: 'flex-start' }]}>
+            <TextInput
+              style={[styles.input, styles.flex1, { minHeight: 56, textAlignVertical: 'top' }]}
+              value={q}
+              onChangeText={setQ}
+              placeholder={placeholder}
+              placeholderTextColor={c.muted}
+              multiline
+              autoFocus
+            />
+            <TouchableOpacity style={styles.iconBtn} onPress={dictate} hitSlop={6}>
+              <Feather name="mic" size={20} color={c.text} />
+            </TouchableOpacity>
+          </View>
+          <TouchableOpacity style={[styles.greenBtnWide, { marginTop: 6 }]} onPress={() => go(q.trim())} disabled={busy || !q.trim()}>
+            <Text style={styles.whiteBtnText}>✨ שאל</Text>
+          </TouchableOpacity>
+        </>
+      ) : null}
+      {busy ? <ActivityIndicator style={{ marginVertical: 16 }} color={c.text} /> : null}
+      {answer ? (
+        <Text selectable style={{ color: c.text, fontSize: 15, lineHeight: 23, marginTop: 10, textAlign: 'right' }}>
+          {answer}
+        </Text>
+      ) : null}
+      {hint ? <Text style={styles.hintText}>{hint}</Text> : null}
     </PopupShell>
   );
 }

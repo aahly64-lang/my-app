@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Modal, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Alert, Modal, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useScreenFrame } from './ui';
 import { useAppStyles } from './appStyles';
@@ -7,6 +7,7 @@ import { useTheme } from './theme';
 import { GeoAlarm, DocEntry } from '../modules/geo-alarm';
 import { htmlToPlain } from './richNote';
 import { displayYMD, hhmm } from './pickers';
+import { AI_SETUP_MSG, aiAvailable, aiSearch } from './aiTools';
 import {
   AlarmArea,
   AlarmClock,
@@ -56,11 +57,44 @@ export default function SearchScreen({
   const [docs, setDocs] = useState<DocEntry[] | null>(null);
   const [docsBusy, setDocsBusy] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // ✨ smart search: only names/titles go to the AI (no note text, no locked documents)
+  type AiHit = { icon: string; title: string; sub?: string; open: () => void };
+  const [aiHits, setAiHits] = useState<AiHit[] | null>(null);
+  const [aiBusy, setAiBusy] = useState(false);
+  const smartSearch = async () => {
+    const question = q.trim();
+    if (!question) return;
+    if (!(await aiAvailable())) {
+      Alert.alert('✨ בינה מלאכותית', AI_SETUP_MSG);
+      return;
+    }
+    setAiBusy(true);
+    try {
+      const hits: AiHit[] = [];
+      tasks.filter((t) => !t.done).slice(0, 300).forEach((t) =>
+        hits.push({ icon: '✅', title: t.title, sub: t.due ? `📅 ${displayYMD(t.due)}` : undefined, open: () => targets.onTask(t) })
+      );
+      notes.filter((n) => n.title).forEach((n) => hits.push({ icon: n.locked ? '🔒' : '📝', title: n.title, open: () => targets.onNote(n) }));
+      const allDocs = roots.length ? await GeoAlarm.searchDocuments(roots, '.', 400) : [];
+      allDocs
+        .filter((d) => !d.isDir && !lockedDocs.has(d.uri))
+        .forEach((d) => hits.push({ icon: '📄', title: d.name, sub: d.folder, open: () => targets.onDoc(d) }));
+      alarms.filter((a) => a.label).forEach((a) => hits.push({ icon: '⏰', title: `${a.label} ${hhmm(a.hour, a.minute)}`, open: () => targets.onAlarm(a) }));
+      const kind: Record<string, string> = { '✅': 'משימה', '📝': 'פתק', '🔒': 'פתק', '📄': 'מסמך', '⏰': 'שעון' };
+      const idx = await aiSearch(question, hits.map((h) => `${kind[h.icon]}: ${h.title}${h.sub ? ` (${h.sub})` : ''}`));
+      setAiHits(idx.map((i) => hits[i]));
+    } catch (e: any) {
+      Alert.alert('✨ בינה מלאכותית', e?.message ?? 'משהו השתבש. נסה שוב.');
+    } finally {
+      setAiBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (!visible) {
       setQ('');
       setDocs(null);
+      setAiHits(null);
       return;
     }
     (async () => {
@@ -155,7 +189,10 @@ export default function SearchScreen({
             placeholder="🔍 חיפוש בכל האפליקציה..."
             placeholderTextColor={c.muted}
             value={q}
-            onChangeText={setQ}
+            onChangeText={(x) => {
+              setQ(x);
+              setAiHits(null);
+            }}
             autoFocus
             returnKeyType="search"
           />
@@ -167,12 +204,27 @@ export default function SearchScreen({
           contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: frame.bottomSpace }}
           keyboardShouldPersistTaps="handled"
         >
+          {q.trim().length >= 2 ? (
+            <TouchableOpacity style={[styles.grayBtn, { marginBottom: 8 }]} onPress={smartSearch} disabled={aiBusy}>
+              <Text style={styles.grayBtnText}>{aiBusy ? '✨ מחפש…' : '✨ חיפוש חכם (במילים חופשיות)'}</Text>
+            </TouchableOpacity>
+          ) : null}
+          {aiHits ? (
+            <View style={{ marginBottom: 8 }}>
+              <Text style={[styles.sectionTitle, { fontSize: 17, marginTop: 6 }]}>✨ אולי התכוונת ל… ({aiHits.length})</Text>
+              {aiHits.length ? (
+                aiHits.map((h, i) => <Row key={i} icon={h.icon} title={h.title} sub={h.sub} onPress={h.open} />)
+              ) : (
+                <Text style={styles.itemSub}>לא מצאתי משהו מתאים.</Text>
+              )}
+            </View>
+          ) : null}
           {!found ? (
             <Text style={[styles.itemSub, { textAlign: 'center', marginTop: 30, fontSize: 14 }]}>
-              מחפש במשימות, בפתקים, בשמות המסמכים, בשעונים ובאזורים.
+              מחפש במשימות, בפתקים, בשמות המסמכים, בשעונים ובאזורים.{'\n'}לשאלה חופשית ("איפה הביטוח של הרכב?") – כתוב ולחץ ✨.
             </Text>
           ) : null}
-          {found && total === 0 && !docsBusy ? (
+          {found && total === 0 && !docsBusy && !aiHits ? (
             <Text style={[styles.itemSub, { textAlign: 'center', marginTop: 30, fontSize: 14 }]}>לא נמצא כלום.</Text>
           ) : null}
           {found ? (

@@ -6,7 +6,7 @@ import * as Location from 'expo-location';
 import MapPicker, { MapSelection } from './MapPicker';
 import { GeoAlarm } from '../modules/geo-alarm';
 import { normalizeSpokenTime, parseQuickTask } from './taskParse';
-import { AI_SETUP_MSG, AiTask, aiAvailable, aiTasks } from './aiTools';
+import { AI_SETUP_MSG, AiTask, aiAvailable, aiSubtasks, aiTasks, aiToday } from './aiTools';
 import { hasRepeat, nextRepeatDue, noRepeat, repeatSummary } from './repeat';
 import { scheduleMorning } from './morning';
 import { CalendarSettings, MeetingsCard } from './CalendarUI';
@@ -250,14 +250,21 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
 
   // ✨ AI: the sentence in the add field → one or more tasks, shown for approval
   const askAiTasks = async () => {
-    const text = quick.trim();
-    if (!text) {
-      Alert.alert('✨ בינה מלאכותית', 'כתוב (או אמור 🎤) משפט חופשי, למשל:\n"מחר בעשר להתקשר לרופא, וכל ראשון בשבע לשלם ועד בית"\nואז לחץ ✨.');
-      return;
-    }
     if (!(await aiAvailable())) {
       Alert.alert('✨ בינה מלאכותית', AI_SETUP_MSG);
       return;
+    }
+    let text = quick.trim();
+    if (!text) {
+      // empty field: listen first – one long recording can hold several tasks
+      const said = await GeoAlarm.listen('אמור את המשימות, אפשר כמה ביחד: "מחר בעשר להתקשר לרופא, וכל ראשון בשבע לשלם ועד בית"');
+      if (said === null) {
+        Alert.alert('הקלטה קולית', 'זיהוי דיבור לא זמין בטלפון. אפשר לכתוב את המשפט בשדה ואז ללחוץ ✨.');
+        return;
+      }
+      text = said.trim();
+      if (!text) return;
+      setQuick(text);
     }
     setAiBusy(true);
     try {
@@ -475,6 +482,57 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
     const subs = (t.subtasks ?? []).map((x) => `  ${x.done ? '☑' : '☐'} ${x.title}`);
     const lines = [`${t.star ? '⭐ ' : ''}${t.title}${t.due ? ` (${displayYMD(t.due)})` : ''}`, ...subs];
     Share.share({ message: lines.join('\n') });
+  };
+
+  // ✨ break a task into steps (subtasks), after approval
+  const [aiWorking, setAiWorking] = useState('');
+  const splitTask = async (t: Task) => {
+    if (!(await aiAvailable())) {
+      Alert.alert('✨ בינה מלאכותית', AI_SETUP_MSG);
+      return;
+    }
+    setAiWorking('✨ מפרק לשלבים…');
+    try {
+      const steps = await aiSubtasks(t.title, t.notes);
+      Alert.alert('✨ פרק לשלבים', steps.map((x, i) => `${i + 1}. ${x}`).join('\n'), [
+        { text: 'ביטול', style: 'cancel' },
+        {
+          text: 'הוסף כתתי-משימות',
+          onPress: () => {
+            const subs = [...(t.subtasks ?? []), ...steps.map((title) => ({ id: newId(), title, done: false }))];
+            persist(tasks.map((x) => (x.id === t.id ? { ...x, subtasks: subs } : x)));
+          },
+        },
+      ]);
+    } catch (e: any) {
+      Alert.alert('✨ בינה מלאכותית', e?.message ?? 'משהו השתבש. נסה שוב.');
+    } finally {
+      setAiWorking('');
+    }
+  };
+  // ✨ what matters today (open tasks: titles, dates, ⭐, overdue)
+  const whatToday = async () => {
+    if (!(await aiAvailable())) {
+      Alert.alert('✨ בינה מלאכותית', AI_SETUP_MSG);
+      return;
+    }
+    const open = tasks.filter((t) => !t.done);
+    if (!open.length) {
+      Alert.alert('✨ מה חשוב היום', 'אין משימות פתוחות 🎉');
+      return;
+    }
+    const lines = open
+      .sort((a, b) => (a.due ?? '9999').localeCompare(b.due ?? '9999'))
+      .slice(0, 60)
+      .map((t) => `- ${t.title}${t.due ? ` | ${t.due < today ? `באיחור (${t.due})` : t.due}` : ''}${t.reminderTime ? ` ${t.reminderTime}` : ''}${t.star ? ' | ⭐ חשוב' : ''}`);
+    setAiWorking('✨ חושב מה חשוב היום…');
+    try {
+      Alert.alert('✨ מה חשוב היום', await aiToday(lines));
+    } catch (e: any) {
+      Alert.alert('✨ בינה מלאכותית', e?.message ?? 'משהו השתבש. נסה שוב.');
+    } finally {
+      setAiWorking('');
+    }
   };
 
   const fromMenu = (fn: (t: Task) => void) => {
@@ -872,6 +930,9 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
                 לחיצה ארוכה על משימה פותחת תפריט. החלקה ימינה ✓, החלקה שמאלה ⏭ דחייה או 🗑️ מחיקה. לסידור, החזק את ☰ וגרור. לחיצה ארוכה על רשימה: שינוי שם או מחיקה.
               </Text>
             </View>
+            <TouchableOpacity onPress={whatToday} disabled={!!aiWorking} style={{ alignSelf: 'flex-start', paddingVertical: 6, marginBottom: 4 }}>
+              <Text style={styles.linkText}>{aiWorking || '✨ מה חשוב היום?'}</Text>
+            </TouchableOpacity>
             <MeetingsCard active={active} />
             {rows.length === 0 ? <Text style={styles.emptyText}>אין משימות. כתוב משימה ולחץ "הוסף".</Text> : null}
           </View>
@@ -926,6 +987,7 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
                 [menuTask.star ? '☆  הסר סימון חשוב' : '⭐  סמן כחשובה', () => fromMenu(toggleStar)],
                 ['⏭  דחה', () => fromMenu(setSnooze)],
                 ['📤  שיתוף (וואטסאפ ועוד)', () => fromMenu(shareOne)],
+                ['✨  פרק לשלבים', () => fromMenu(splitTask)],
               ] as [string, () => void][]
             ).map(([label, fn]) => (
               <TouchableOpacity key={label} style={styles.menuItem} onPress={fn}>

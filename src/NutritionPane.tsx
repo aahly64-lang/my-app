@@ -7,6 +7,9 @@ import { useAppStyles } from './appStyles';
 import { useTheme } from './theme';
 import { PopupShell, confirm } from './ui';
 import { AiFoodItem, AiFoodPopup } from './AiFood';
+import { AiAnswerPopup } from './AiUI';
+import { AI_SETUP_MSG, aiAvailable, aiNutritionAnswer, aiReadLabel, aiRecipe } from './aiTools';
+import * as ImagePicker from 'expo-image-picker';
 import { hhmm, parseHHMM, pickTimeWheels } from './pickers';
 import { FOODS, FOOD_CATS, Food, FoodKind, KIND_LABEL } from './foods';
 import { KeepMeal, Meal, MealItem, Plan, SLOT_NAME, Totals, alternativesFor, slotsFor, helpersFor, helpersForRole, makePlan, totalsOf } from './mealPlan';
@@ -87,7 +90,9 @@ export default function NutritionPane({ dataVersion }: { active: boolean; dataVe
   const [shop, setShop] = useState<number | null>(null); // days
   const [addTo, setAddTo] = useState<number | null>(null); // manual: meal index to add a food to
   const [addQuery, setAddQuery] = useState('');
-  const [aiTo, setAiTo] = useState<number | null>(null); // manual: meal index for ✨ "what I ate"
+  const [aiTo, setAiTo] = useState<number | null>(null);
+  const [aiQa, setAiQa] = useState<null | 'ask' | 'recipe'>(null);
+  const [labelBusy, setLabelBusy] = useState(false); // manual: meal index for ✨ "what I ate"
   const [amt, setAmt] = useState<{ j: number; idx: number | null; foodId: string; val: string; units: boolean } | null>(null);
   const [rename, setRename] = useState<{ j: number; name: string } | null>(null);
   const [micro, setMicro] = useState<{ title: string; items: { foodId: string; grams: number }[]; day: boolean } | null>(null);
@@ -917,9 +922,60 @@ table{width:100%;border-collapse:collapse}td{padding:3px 0;font-size:14px}td.n{t
 
   // ---------- render ----------
 
+  // ✨ 📷 a nutrition label → a new "my food" (opens the usual own-food window, filled in, to check and save)
+  const readLabel = async () => {
+    if (!(await aiAvailable())) {
+      Alert.alert('✨ בינה מלאכותית', AI_SETUP_MSG);
+      return;
+    }
+    const pick = async (camera: boolean) => {
+      const opts: ImagePicker.ImagePickerOptions = { base64: true, quality: 0.6, mediaTypes: ['images'] };
+      if (camera) {
+        const perm = await ImagePicker.requestCameraPermissionsAsync();
+        if (!perm.granted) return;
+      }
+      const r = camera ? await ImagePicker.launchCameraAsync(opts) : await ImagePicker.launchImageLibraryAsync(opts);
+      const a = r.canceled ? null : r.assets?.[0];
+      if (!a?.base64) return;
+      setLabelBusy(true);
+      try {
+        const l = await aiReadLabel(a.base64, a.mimeType ?? 'image/jpeg');
+        setCustom({ name: l.name, kind: l.kind, p: String(l.p), c: String(l.c), f: String(l.f), s: String(l.s), kcal: String(l.kcal) });
+      } catch (e: any) {
+        Alert.alert('📷 תווית', e?.message ?? 'משהו השתבש. נסה שוב.');
+      } finally {
+        setLabelBusy(false);
+      }
+    };
+    Alert.alert('📷 צילום תווית', 'צלם את טבלת הערכים התזונתיים של המוצר. התמונה נשלחת ל-Gemini, ואחר כך תבדוק את הערכים לפני השמירה.', [
+      { text: 'ביטול', style: 'cancel' },
+      { text: 'מהגלריה', onPress: () => pick(false) },
+      { text: '📷 צלם', onPress: () => pick(true) },
+    ]);
+  };
+  const recipeFoods = () =>
+    (plan?.meals ?? []).flatMap((m) => m.items).map((it) => {
+      const fd = foodById(it.foodId);
+      return fd ? `${fd.name} – ${Math.round(it.grams)} גרם` : '';
+    }).filter(Boolean);
+
   return (
     <View style={styles.flex1}>
       <ScrollView contentContainerStyle={styles.deskContent} keyboardShouldPersistTaps="handled">
+        <View style={[styles.row, { marginBottom: 10 }]}>
+          <TouchableOpacity style={[styles.grayBtn, styles.flex1, { marginBottom: 0 }]} onPress={() => setAiQa('ask')}>
+            <Text style={styles.grayBtnText}>✨ שאלה</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={[styles.grayBtn, styles.flex1, { marginBottom: 0 }]} onPress={readLabel} disabled={labelBusy}>
+            {labelBusy ? <ActivityIndicator color={c.text} /> : <Text style={styles.grayBtnText}>📷 תווית</Text>}
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.grayBtn, styles.flex1, { marginBottom: 0 }]}
+            onPress={() => (recipeFoods().length ? setAiQa('recipe') : Alert.alert('✨ מתכון', 'אין עדיין תפריט. צור תפריט (או בנה אחד ב"✍️ אני בונה") ואז לחץ שוב.'))}
+          >
+            <Text style={styles.grayBtnText}>✨ מתכון</Text>
+          </TouchableOpacity>
+        </View>
         <View style={[styles.row, { marginBottom: 10 }]}>
           {([
             ['auto', '🍽 מחשבון אוטומטי'],
@@ -1415,6 +1471,15 @@ table{width:100%;border-collapse:collapse}td{padding:3px 0;font-size:14px}td.n{t
         ))}
         {aq && !addResults.length ? <Text style={styles.itemSub}>לא נמצא. אפשר להוסיף מזון משלך במחשבון האוטומטי ("➕ מזון משלי").</Text> : null}
       </PopupShell>
+
+      <AiAnswerPopup
+        visible={aiQa !== null}
+        title={aiQa === 'recipe' ? '✨ מתכון מהתפריט' : '✨ שאלה על תזונה'}
+        placeholder={aiQa === 'ask' ? 'למשל: כמה חלבון יש בקוטג׳? מה עדיף לפני אימון?' : undefined}
+        hint="תשובה של בינה מלאכותית – בקירוב, ולא במקום ייעוץ רפואי."
+        onClose={() => setAiQa(null)}
+        run={(q) => (aiQa === 'recipe' ? aiRecipe(recipeFoods()) : aiNutritionAnswer(q))}
+      />
 
       {/* ✨ what I ate */}
       <AiFoodPopup

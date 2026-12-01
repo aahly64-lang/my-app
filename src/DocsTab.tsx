@@ -42,7 +42,7 @@ import { connectDrive, loadDriveBackup, saveDriveBackup } from './driveBackup';
 import DriveBrowser from './DriveBrowser';
 import { docsDriveFolderName, syncDocFiles } from './driveFiles';
 import { OcrSuggestion, suggestFromText } from './ocrSuggest';
-import { AI_SETUP_MSG, AiDocSummary, aiAvailable, aiDocSummary } from './aiTools';
+import { AI_SETUP_MSG, AiDocSummary, aiAvailable, aiDocAsk, aiDocName, aiDocSummary, aiTranslate } from './aiTools';
 import DocPreview from './DocPreview';
 import { DATE_FILTERS, DateFilter, PERSONAL_SLOTS, PersonalSlot, addYear, allTags, passesDate, slotOf } from './docInfo';
 import {
@@ -1149,13 +1149,65 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
   const [ocr, setOcr] = useState<{ text: string | null; sg: OcrSuggestion } | null>(null);
   const readDocText = async (e: DocEntry) => {
     setOcr(null);
+    setAiSmart(null);
     setPanel('ocr');
     const text = await GeoAlarm.readText(e.uri, e.mime, 2);
     setOcr({ text, sg: suggestFromText(text) });
   };
 
   // ---------- ✨ AI summary (the text is read on the phone, then only the text goes to Gemini) ----------
-  const [aiSum, setAiSum] = useState<{ step: string; res?: AiDocSummary; err?: string; added: string[] } | null>(null);
+  const [aiSum, setAiSum] = useState<{
+    step: string;
+    res?: AiDocSummary;
+    err?: string;
+    added: string[];
+    text?: string;
+    answer?: string;
+    translation?: string;
+    busy?: string;
+  } | null>(null);
+  const [aiQ, setAiQ] = useState('');
+  const askDoc = async () => {
+    const q = aiQ.trim();
+    if (!q || !aiSum?.text) return;
+    setAiSum((s) => (s ? { ...s, busy: '✨ מחפש תשובה…', answer: undefined } : s));
+    try {
+      const answer = await aiDocAsk(aiSum.text, q);
+      setAiSum((s) => (s ? { ...s, busy: undefined, answer } : s));
+    } catch (err: any) {
+      setAiSum((s) => (s ? { ...s, busy: undefined, answer: '⚠️ ' + (err?.message ?? 'משהו השתבש.') } : s));
+    }
+  };
+  const translateDoc = async () => {
+    if (!aiSum?.text) return;
+    setAiSum((s) => (s ? { ...s, busy: '✨ מתרגם…' } : s));
+    try {
+      const translation = await aiTranslate(aiSum.text);
+      setAiSum((s) => (s ? { ...s, busy: undefined, translation } : s));
+    } catch (err: any) {
+      setAiSum((s) => (s ? { ...s, busy: undefined, translation: '⚠️ ' + (err?.message ?? 'משהו השתבש.') } : s));
+    }
+  };
+  // ✨ smarter name / expiry in the "🔎 זהה טקסט" panel
+  const [aiSmart, setAiSmart] = useState<{ busy?: boolean; name?: string; expiry?: string; err?: string } | null>(null);
+  const smartSuggest = async () => {
+    const text = ocr?.text;
+    if (!text || !menu) return;
+    if (meta[menu.uri]?.locked) {
+      Alert.alert('✨', 'מסמך נעול לא נשלח לבינה המלאכותית.');
+      return;
+    }
+    if (!(await aiAvailable())) {
+      Alert.alert('✨ בינה מלאכותית', AI_SETUP_MSG);
+      return;
+    }
+    setAiSmart({ busy: true });
+    try {
+      setAiSmart(await aiDocName(text));
+    } catch (err: any) {
+      setAiSmart({ err: err?.message ?? 'משהו השתבש.' });
+    }
+  };
   const summarizeDoc = async (e: DocEntry) => {
     if (meta[e.uri]?.locked) {
       Alert.alert('✨ סיכום', 'מסמך נעול לא נשלח לבינה המלאכותית. אפשר לבטל את הנעילה אם אתה רוצה לסכם אותו.');
@@ -1166,6 +1218,7 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
       return;
     }
     setPanel('ai');
+    setAiQ('');
     setAiSum({ step: '⏳ קורא את הטקסט (בתוך הטלפון)…', added: [] });
     try {
       const text = await GeoAlarm.readText(e.uri, e.mime, 4);
@@ -1175,7 +1228,7 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
       }
       setAiSum({ step: '✨ מסכם…', added: [] });
       const res = await aiDocSummary(text, e.name);
-      setAiSum({ step: '', res, added: [] });
+      setAiSum({ step: '', res, added: [], text });
     } catch (err: any) {
       setAiSum({ step: '', err: err?.message ?? 'משהו השתבש. נסה שוב.', added: [] });
     }
@@ -1705,7 +1758,7 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
           ) : null}
           {canPreview(menu.mime) ? <MenuItem styles={styles} label="✍️  חתימה על המסמך" onPress={() => startSign(menu)} /> : null}
           {canPreview(menu.mime) ? (
-            <MenuItem styles={styles} label="✨  סכם (בינה מלאכותית)" onPress={() => summarizeDoc(menu)} />
+            <MenuItem styles={styles} label="✨  סכם, שאל או תרגם (בינה מלאכותית)" onPress={() => summarizeDoc(menu)} />
           ) : null}
           {canPreview(menu.mime) ? (
             <MenuItem styles={styles} label="🔎  זהה טקסט (הצעת שם ותוקף)" onPress={() => readDocText(menu)} />
@@ -1797,6 +1850,36 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
                 onPress={() => applySuggest(menu, undefined, undefined, ocr.sg.tag)}
               />
             ) : null}
+            {ocr.text && ocr.text.trim().length >= 15 ? (
+              aiSmart?.name ? (
+                <>
+                  <MenuItem
+                    styles={styles}
+                    label={`✨  שנה שם ל"${aiSmart.name}"`}
+                    onPress={() => {
+                      setRenameText(aiSmart.name!);
+                      setPanel('rename');
+                    }}
+                  />
+                  {aiSmart.expiry ? (
+                    <MenuItem
+                      styles={styles}
+                      label={`✨  קבע תוקף ${displayYMD(aiSmart.expiry)}`}
+                      onPress={async () => {
+                        await applySuggest(menu, aiSmart.expiry);
+                        setPanel('expiry');
+                      }}
+                    />
+                  ) : null}
+                </>
+              ) : (
+                <MenuItem
+                  styles={styles}
+                  label={aiSmart?.busy ? '✨ חושב…' : aiSmart?.err ? `⚠️ ${aiSmart.err}` : '✨  הצעה חכמה (שם ותוקף)'}
+                  onPress={() => (aiSmart?.busy ? undefined : smartSuggest())}
+                />
+              )
+            ) : null}
             {ocr.text && ocr.text.trim() && !ocr.sg.name && !ocr.sg.expiry ? (
               <Text style={styles.hint}>לא מצאתי שם או תאריך תוקף בטקסט.</Text>
             ) : null}
@@ -1849,7 +1932,33 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
                 </React.Fragment>
               );
             })}
-            <Text style={styles.hint}>הסיכום נעשה ע"י בינה מלאכותית ועלול לטעות – בדוק מול המסמך לפני שמסתמכים עליו.</Text>
+            <Text style={styles.label}>✨ שאל על המסמך</Text>
+            <TextInput
+              style={styles.input}
+              value={aiQ}
+              onChangeText={setAiQ}
+              placeholder="למשל: כמה צריך לשלם ועד מתי?"
+              placeholderTextColor={c.muted}
+              onSubmitEditing={askDoc}
+              returnKeyType="send"
+            />
+            <MenuItem styles={styles} label={aiSum.busy === '✨ מחפש תשובה…' ? aiSum.busy : '✨  שאל'} onPress={() => (aiSum.busy ? undefined : askDoc())} />
+            {aiSum.answer ? (
+              <Text style={styles.ocrText} selectable>
+                {aiSum.answer}
+              </Text>
+            ) : null}
+            <MenuItem
+              styles={styles}
+              label={aiSum.busy === '✨ מתרגם…' ? aiSum.busy : '🌐  ✨ תרגם לעברית'}
+              onPress={() => (aiSum.busy ? undefined : translateDoc())}
+            />
+            {aiSum.translation ? (
+              <Text style={styles.ocrText} selectable>
+                {aiSum.translation}
+              </Text>
+            ) : null}
+            <Text style={styles.hint}>נעשה ע"י בינה מלאכותית ועלול לטעות – בדוק מול המסמך לפני שמסתמכים עליו.</Text>
           </>
         ) : null
       ) : null}
