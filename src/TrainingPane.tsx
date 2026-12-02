@@ -298,6 +298,65 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
     setPickVideo(false);
   };
 
+  // Removes exercises (and their journal entries); clears superset links to them.
+  const removeExercises = (ids: Set<string>) => {
+    persistEx(
+      exercises
+        .filter((x) => !ids.has(x.id))
+        .map((x) => (x.pairWith && ids.has(x.pairWith) ? { ...x, pairWith: undefined } : x))
+    );
+    if (log.some((e) => ids.has(e.exerciseId))) persistLog(log.filter((e) => !ids.has(e.exerciseId)));
+  };
+
+  // 🗑 on the plan: offer to delete its exercises too – only those with nothing in the journal.
+  const deletePlan = () => {
+    const names = new Set((plan ?? []).flatMap((d) => d.exercises.map((e) => e.name)));
+    const unused = exercises.filter((x) => names.has(x.name) && !(byExercise.get(x.id)?.length));
+    if (!unused.length) {
+      confirm('📋 התוכנית שלי', 'למחוק את התוכנית?', 'מחק', () => savePlan(null));
+      return;
+    }
+    Alert.alert(
+      '📋 התוכנית שלי',
+      `למחוק גם את ${unused.length} התרגילים מהתוכנית שעוד לא רשמת עליהם כלום ביומן?\n(תרגיל שיש לו רישום ביומן נשאר)`,
+      [
+        { text: 'ביטול', style: 'cancel' },
+        { text: 'רק את התוכנית', onPress: () => savePlan(null) },
+        {
+          text: 'מחק הכול',
+          style: 'destructive',
+          onPress: () => {
+            savePlan(null);
+            removeExercises(new Set(unused.map((x) => x.id)));
+          },
+        },
+      ]
+    );
+  };
+
+  // Multi-select: long press on an exercise → ☐ next to each, delete several at once.
+  const [selected, setSelected] = useState<Set<string> | null>(null);
+  const toggleSel = (id: string) =>
+    setSelected((cur) => {
+      const n = new Set(cur ?? []);
+      n.has(id) ? n.delete(id) : n.add(id);
+      return n;
+    });
+  const deleteSelected = () => {
+    if (!selected?.size) return;
+    const ids = selected;
+    const n = log.filter((e) => ids.has(e.exerciseId)).length;
+    confirm(
+      'מחיקת תרגילים',
+      `למחוק ${ids.size} תרגילים${n ? ` ואת ${n} הרישומים שלהם ביומן` : ''}?`,
+      'מחק',
+      () => {
+        removeExercises(ids);
+        setSelected(null);
+      }
+    );
+  };
+
   const deleteExercise = () => {
     const id = exDraft?.id;
     if (!id) return;
@@ -1054,7 +1113,7 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
               <TouchableOpacity onPress={() => setPlanAsk(true)} hitSlop={8} style={{ paddingHorizontal: 6 }}>
                 <Text style={styles.linkText}>✨ חדשה</Text>
               </TouchableOpacity>
-              <TouchableOpacity onPress={() => confirm('📋 התוכנית שלי', 'למחוק את התוכנית? (התרגילים נשארים)', 'מחק', () => savePlan(null))} hitSlop={8} style={{ paddingHorizontal: 6 }}>
+              <TouchableOpacity onPress={deletePlan} hitSlop={8} style={{ paddingHorizontal: 6 }}>
                 <Text style={{ fontSize: 16 }}>🗑</Text>
               </TouchableOpacity>
             </View>
@@ -1117,20 +1176,42 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
             <Text style={styles.whiteBtnText}>הוסף</Text>
           </TouchableOpacity>
         </View>
+        {selected ? (
+          <View style={[styles.row, { alignItems: 'center', marginTop: 8 }]}>
+            <TouchableOpacity
+              onPress={() => setSelected(selected.size === exercises.length ? new Set() : new Set(exercises.map((x) => x.id)))}
+              hitSlop={8}
+              style={{ paddingHorizontal: 6 }}
+            >
+              <Text style={styles.linkText}>{selected.size === exercises.length ? 'נקה בחירה' : 'בחר הכול'}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => setSelected(null)} hitSlop={8} style={{ paddingHorizontal: 6 }}>
+              <Text style={styles.linkText}>ביטול</Text>
+            </TouchableOpacity>
+            <View style={styles.flex1} />
+            <TouchableOpacity style={[styles.redBtn, { flex: 0, paddingHorizontal: 16 }, !selected.size && { opacity: 0.5 }]} onPress={deleteSelected} disabled={!selected.size}>
+              <Text style={styles.dangerBtnText}>🗑 מחק ({selected.size})</Text>
+            </TouchableOpacity>
+          </View>
+        ) : null}
         {exercises.map((ex) => {
           const entries = byExercise.get(ex.id) ?? [];
           const last = entries[entries.length - 1];
+          const sel = selected?.has(ex.id);
           return (
             <View key={ex.id} style={styles.videoItem}>
               <TouchableOpacity
                 style={styles.flex1}
+                onLongPress={() => (selected ? toggleSel(ex.id) : setSelected(new Set([ex.id])))}
                 onPress={() => {
+                  if (selected) return toggleSel(ex.id);
                   setExDraft({ id: ex.id, name: ex.name, videoId: ex.videoId, restSec: ex.restSec, pairWith: ex.pairWith });
                   setPickVideo(false);
                   setVideoQuery('');
                 }}
               >
                 <Text style={styles.itemTitle}>
+                  {selected ? (sel ? '☑ ' : '☐ ') : ''}
                   {doneToday.has(ex.id) ? '✅ ' : ''}
                   {ex.name}
                 </Text>
@@ -1138,23 +1219,25 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
                   {last ? `פעם אחרונה (${shortDate(last.date)}): ${setsSummary(last.sets)}` : 'עוד לא נרשם'}
                 </Text>
               </TouchableOpacity>
-              {ex.videoId ? (
+              {!selected && ex.videoId ? (
                 <TouchableOpacity style={styles.iconBtn} onPress={() => openVideo(ex.videoId)} accessibilityLabel="צפה בסרטון">
                   <Text style={styles.iconBtnText}>🎬</Text>
                 </TouchableOpacity>
               ) : null}
-              {entries.length ? (
+              {!selected && entries.length ? (
                 <TouchableOpacity style={styles.iconBtn} onPress={() => setGraphId(ex.id)} accessibilityLabel="גרף התקדמות">
                   <Text style={styles.iconBtnText}>📈</Text>
                 </TouchableOpacity>
               ) : null}
-              <TouchableOpacity style={styles.smallDarkBtn} onPress={() => openLog(ex.id, date)}>
-                <Text style={styles.whiteBtnText}>{doneToday.has(ex.id) ? '✏️' : '➕'}</Text>
-              </TouchableOpacity>
+              {!selected ? (
+                <TouchableOpacity style={styles.smallDarkBtn} onPress={() => openLog(ex.id, date)}>
+                  <Text style={styles.whiteBtnText}>{doneToday.has(ex.id) ? '✏️' : '➕'}</Text>
+                </TouchableOpacity>
+              ) : null}
             </View>
           );
         })}
-        {exercises.length ? <Text style={styles.hintText}>לחיצה על שם התרגיל: שינוי שם, חיבור סרטון או מחיקה.</Text> : null}
+        {exercises.length ? <Text style={styles.hintText}>{selected ? 'הקש על תרגילים כדי לסמן אותם.' : 'לחיצה על שם התרגיל: שינוי שם, חיבור סרטון או מחיקה. לחיצה ארוכה: בחירה של כמה תרגילים ומחיקה ביחד.'}</Text> : null}
       </ScrollView>
       {logPopup()}
       {exercisePopup()}
