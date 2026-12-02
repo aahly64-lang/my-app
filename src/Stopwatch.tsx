@@ -242,22 +242,24 @@ function SavePopup({
             </Text>
           </TouchableOpacity>
         ))}
-        <TouchableOpacity
-          style={[app.chip, app.chipSpaced, journalId === null && app.chipActive]}
-          onPress={() => setJournalId(null)}
-        >
-          <Text style={[app.chipText, journalId === null && app.chipTextActive]}>+ יומן חדש</Text>
-        </TouchableOpacity>
       </View>
+      {journals.length > 0 && journalId !== null ? (
+        <TouchableOpacity style={[app.grayBtn, styles.center, styles.newBtn]} onPress={() => setJournalId(null)}>
+          <Text style={app.grayBtnText}>➕ צור יומן חדש</Text>
+        </TouchableOpacity>
+      ) : null}
       {journalId === null ? (
-        <TextInput
-          placeholderTextColor={c.muted}
-          style={app.popupInput}
-          placeholder="שם היומן"
-          value={newName}
-          onChangeText={setNewName}
-          autoFocus={journals.length === 0}
-        />
+        <>
+          {journals.length ? <Text style={app.label}>➕ יומן חדש</Text> : null}
+          <TextInput
+            placeholderTextColor={c.muted}
+            style={app.popupInput}
+            placeholder="שם היומן החדש"
+            value={newName}
+            onChangeText={setNewName}
+            autoFocus
+          />
+        </>
       ) : null}
 
       <View style={styles.switchRow}>
@@ -337,6 +339,14 @@ function JournalsScreen({
   const [openId, setOpenId] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<Journal | null>(null);
   const [renameText, setRenameText] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [createText, setCreateText] = useState('');
+  const create = () => {
+    const name = createText.trim();
+    if (!name) return;
+    onChange([...journals, { id: newId(), name, entries: [], createdAt: Date.now() }]);
+    setCreating(false);
+  };
 
   useEffect(() => {
     if (!visible) setOpenId(null);
@@ -393,9 +403,18 @@ function JournalsScreen({
 
         {!open ? (
           <ScrollView contentContainerStyle={[styles.content, { paddingBottom: frame.bottomSpace }]}>
+            <TouchableOpacity
+              style={[app.darkBtn, styles.newBtn]}
+              onPress={() => {
+                setCreateText('');
+                setCreating(true);
+              }}
+            >
+              <Text style={app.whiteBtnText}>➕ יומן חדש</Text>
+            </TouchableOpacity>
             {journals.length === 0 ? (
               <Text style={app.emptyText}>
-                עדיין אין יומנים. עצור את הסטופר ולחץ "שמור ליומן" כדי ליצור יומן ראשון בשם שתבחר.
+                עדיין אין יומנים. לחץ "➕ יומן חדש" ותן לו שם, או עצור את הסטופר ולחץ "שמור ליומן".
               </Text>
             ) : null}
             {journals.map((j) => {
@@ -462,6 +481,21 @@ function JournalsScreen({
           }
         >
           <Text style={[styles.menuText, { color: c.danger }]}>🗑️  מחק יומן</Text>
+        </TouchableOpacity>
+      </PopupShell>
+
+      <PopupShell visible={creating} title="➕ יומן חדש" onClose={() => setCreating(false)}>
+        <TextInput
+          placeholderTextColor={c.muted}
+          style={app.popupInput}
+          placeholder="שם היומן"
+          value={createText}
+          onChangeText={setCreateText}
+          onSubmitEditing={create}
+          autoFocus
+        />
+        <TouchableOpacity style={[app.darkBtn, !createText.trim() && styles.disabled]} disabled={!createText.trim()} onPress={create}>
+          <Text style={app.whiteBtnText}>צור</Text>
         </TouchableOpacity>
       </PopupShell>
 
@@ -568,6 +602,7 @@ const makeStyles = (c: Palette) => ({
   journalsBtnText: { color: c.onAccentSoft, fontWeight: '700' as const, fontSize: 13 },
   center: { alignItems: 'center' as const },
   disabled: { opacity: 0.45 },
+  newBtn: { marginBottom: 12 },
   bigTime: {
     fontSize: 40,
     fontWeight: '300' as const,
