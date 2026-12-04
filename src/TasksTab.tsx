@@ -38,6 +38,7 @@ import {
   TaskList,
   TaskTemplate,
   loadAreas,
+  MorningConfig,
   loadMorning,
   loadTaskLists,
   loadTaskTemplates,
@@ -151,7 +152,7 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
   const [tplForm, setTplForm] = useState<{ name: string; items: string } | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [morning, setMorning] = useState({ enabled: false, time: '07:30' });
+  const [morning, setMorning] = useState<MorningConfig>({ enabled: false, time: '07:30' });
   const [photo, setPhoto] = useState<string | null>(null);
 
   const today = localDateString();
@@ -1520,6 +1521,29 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
           >
             <Text style={styles.pickerBtnPlainText}>🕒 {morning.time}</Text>
           </TouchableOpacity>
+        ) : null}
+        {morning.enabled ? (
+          <>
+            <Text style={[styles.label, { marginTop: 10 }]}>📊 סיכום שבועי (בתוך סיכום הבוקר)</Text>
+            <View style={styles.chipsWrapRow}>
+              {[...['א׳', 'ב׳', 'ג׳', 'ד׳', 'ה׳', 'ו׳', 'ש׳'].map((l, i) => ({ l: `יום ${l}`, v: i })), { l: 'בלי', v: -1 }].map(({ l, v }) => {
+                const on = (morning.weeklyDay ?? 0) === v;
+                return (
+                  <TouchableOpacity
+                    key={v}
+                    style={[styles.chip, styles.chipSpaced, on && styles.chipActive]}
+                    onPress={() => {
+                      const next = { ...morning, weeklyDay: v };
+                      setMorning(next);
+                      saveMorning(next);
+                    }}
+                  >
+                    <Text style={[styles.chipText, on && styles.chipTextActive]}>{l}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          </>
         ) : null}
         <Text style={styles.hintText}>
           התראה בכל בוקר עם המשימות של היום, מה שבאיחור, הפגישות מהיומן (אם הופעל למטה), ומסמכים שתוקפם מסתיים בשבועיים הקרובים. ביום בלי כל אלה לא תגיע התראה.

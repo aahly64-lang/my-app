@@ -6,6 +6,7 @@ import { useAppStyles } from './appStyles';
 import { useTheme } from './theme';
 import { GeoAlarm, DocEntry } from '../modules/geo-alarm';
 import { htmlToPlain } from './richNote';
+import { DocTextIndex, loadDocText } from './docText';
 import { displayYMD, hhmm } from './pickers';
 import { AI_SETUP_MSG, aiAvailable, aiSearch } from './aiTools';
 import {
@@ -21,7 +22,7 @@ import {
 } from './storage';
 
 /**
- * One search for the whole app: tasks, notes, documents (file names), alarm clocks and
+ * One search for the whole app: tasks, notes, documents (file names + scanned text), alarm clocks and
  * location areas. Locked notes match by title only and never show their content.
  */
 export interface SearchTargets {
@@ -56,6 +57,7 @@ export default function SearchScreen({
   const [lockedDocs, setLockedDocs] = useState<Set<string>>(new Set());
   const [docs, setDocs] = useState<DocEntry[] | null>(null);
   const [docsBusy, setDocsBusy] = useState(false);
+  const [docText, setDocText] = useState<DocTextIndex>({});
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // ✨ smart search: only names/titles go to the AI (no note text, no locked documents)
   type AiHit = { icon: string; title: string; sub?: string; open: () => void };
@@ -104,6 +106,7 @@ export default function SearchScreen({
       setRoots((await loadDocFolders()).map((f) => f.uri));
       const meta = await loadDocMeta();
       setLockedDocs(new Set(Object.keys(meta).filter((k) => meta[k]?.locked)));
+      setDocText(await loadDocText());
     })();
   }, [visible]);
 
@@ -140,6 +143,16 @@ export default function SearchScreen({
       areas: areas.filter((a) => !a.taskOnly && has(a.label)),
     };
   }, [query, tasks, notes, alarms, areas]);
+
+  // documents whose scanned text has the words (not already found by their name)
+  const textDocs = useMemo(() => {
+    if (query.length < 2) return [];
+    const byName = new Set((docs ?? []).map((d) => d.uri));
+    return Object.entries(docText)
+      .filter(([uri, e]) => !byName.has(uri) && !lockedDocs.has(uri) && e.t && norm(e.t).includes(query))
+      .slice(0, 30)
+      .map(([uri, e]) => ({ uri, ...e }));
+  }, [query, docText, docs, lockedDocs]);
 
   const snippet = (text: string | undefined) => {
     if (!text) return '';
@@ -178,7 +191,8 @@ export default function SearchScreen({
     (found?.notes.length ?? 0) +
     (found?.alarms.length ?? 0) +
     (found?.areas.length ?? 0) +
-    (docs?.length ?? 0);
+    (docs?.length ?? 0) +
+    textDocs.length;
 
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
@@ -221,7 +235,7 @@ export default function SearchScreen({
           ) : null}
           {!found ? (
             <Text style={[styles.itemSub, { textAlign: 'center', marginTop: 30, fontSize: 14 }]}>
-              מחפש במשימות, בפתקים, בשמות המסמכים, בשעונים ובאזורים.{'\n'}לשאלה חופשית ("איפה הביטוח של הרכב?") – כתוב ולחץ ✨.
+              מחפש במשימות, בפתקים, במסמכים (בשם ובטקסט שבתוך הסריקה), בשעונים ובאזורים.{'\n'}לשאלה חופשית ("איפה הביטוח של הרכב?") – כתוב ולחץ ✨.
             </Text>
           ) : null}
           {found && total === 0 && !docsBusy && !aiHits ? (
@@ -259,6 +273,19 @@ export default function SearchScreen({
                     title={d.name}
                     sub={d.folder}
                     onPress={() => targets.onDoc(d)}
+                  />
+                ))}
+              </Group>
+              <Group title="📄 מסמכים – המילים בתוך הסריקה" count={textDocs.length}>
+                {textDocs.map((d) => (
+                  <Row
+                    key={d.uri}
+                    icon="📄"
+                    title={d.name}
+                    sub={snippet(d.t)}
+                    onPress={() =>
+                      targets.onDoc({ uri: d.uri, name: d.name, mime: d.mime, isDir: false, size: 0, modified: d.m, folder: d.folder })
+                    }
                   />
                 ))}
               </Group>

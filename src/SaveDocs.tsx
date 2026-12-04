@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react';
+import { rememberDocText } from './docText';
 import { ActivityIndicator, Alert, Image, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import * as FileSystem from 'expo-file-system';
 import { GeoAlarm, PreviewPic } from '../modules/geo-alarm';
@@ -487,6 +488,7 @@ export async function scanAndSave(
     aiText: text,
   });
   const d = saved?.[0];
+  if (d) rememberDocText(d.uri, text, d.name, d.mime).catch(() => {});
   return d ? { ...d, suggest } : null;
 }
 

@@ -25,6 +25,8 @@ export interface StickyNote {
   html?: string; // formatted body (body keeps the plain text)
   color?: string; // note color key (see NOTE_COLORS)
   locked?: boolean; // needs fingerprint / phone lock to open
+  pinned?: boolean; // 📌 shown first in the notes list (1.30.0)
+  deletedAt?: number; // in the notes recycle bin since (epoch ms, 1.30.0)
 }
 
 /** A file from a connected folder, attached to a task or a note. */
@@ -79,6 +81,7 @@ export interface AreaRuntimeState {
 
 export interface BoardState {
   notes?: StickyNote[];
+  deletedNotes?: StickyNote[]; // recycle bin, kept 30 days
   categories?: MuscleCategory[];
 }
 
@@ -337,8 +340,14 @@ export const loadTaskLists = async () => (await readJson<TaskList[]>(TASK_LISTS_
 export const saveTaskLists = (l: TaskList[]) => writeJson(TASK_LISTS_KEY, l);
 export const loadTaskTemplates = async () => (await readJson<TaskTemplate[]>(TASK_TEMPLATES_KEY)) ?? [];
 export const saveTaskTemplates = (t: TaskTemplate[]) => writeJson(TASK_TEMPLATES_KEY, t);
-export const loadMorning = async () => (await readJson<{ enabled: boolean; time: string }>(TASK_MORNING_KEY)) ?? { enabled: false, time: '07:30' };
-export const saveMorning = (m: { enabled: boolean; time: string }) => writeJson(TASK_MORNING_KEY, m);
+/** weeklyDay: the morning (0 = Sunday … 6) that also gets the weekly summary; -1 = no weekly summary (1.32.0). */
+export interface MorningConfig {
+  enabled: boolean;
+  time: string;
+  weeklyDay?: number;
+}
+export const loadMorning = async () => (await readJson<MorningConfig>(TASK_MORNING_KEY)) ?? { enabled: false, time: '07:30' };
+export const saveMorning = (m: MorningConfig) => writeJson(TASK_MORNING_KEY, m);
 
 export interface DocFolder {
   uri: string;

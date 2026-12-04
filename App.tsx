@@ -62,6 +62,7 @@ import {
 } from './src/driveBackup';
 import { resetDocFilesIndex, syncDocFiles } from './src/driveFiles';
 import { purgeTrash } from './src/trash';
+import { runDocTextIndex } from './src/docText';
 
 /** Everything that goes into a backup, read from storage (safe to call from any listener). */
 async function gatherBackup(): Promise<BackupData> {
@@ -179,6 +180,8 @@ import {
   wasSetupSeen,
   type DocLink,
 } from './src/storage';
+
+const NOTE_BIN_DAYS = 30;
 
 type MainTab = 'notes' | 'tasks' | 'workouts' | 'alarms' | 'docs';
 
@@ -446,6 +449,10 @@ function AppInner({
 
   // --- notes ---
   const [notes, setNotes] = useState<StickyNote[]>([WELCOME_NOTE]);
+  const [deletedNotes, setDeletedNotes] = useState<StickyNote[]>([]);
+  const [noteBinOpen, setNoteBinOpen] = useState(false);
+  const [noteUndo, setNoteUndo] = useState<StickyNote | null>(null);
+  const noteUndoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [createVisible, setCreateVisible] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newBody, setNewBody] = useState('');
@@ -543,6 +550,10 @@ function AppInner({
       const board = await loadBoard();
       if (board) {
         if (Array.isArray(board.notes)) setNotes(board.notes);
+        if (Array.isArray(board.deletedNotes)) {
+          const cutoff = Date.now() - NOTE_BIN_DAYS * 86400000;
+          setDeletedNotes(board.deletedNotes.filter((n) => (n.deletedAt ?? 0) > cutoff));
+        }
       }
       // One-time move of the old flat workout categories into groups/sub-groups.
       if (!(await loadGroups())) await saveGroups(migrateCategories(board?.categories));
@@ -591,12 +602,13 @@ function AppInner({
         markSetupSeen();
       }
       refreshPermissions();
+      setTimeout(() => runDocTextIndex(), 30000); // 🔍 text inside scans, read slowly in the background
     })();
   }, [refreshPermissions, reconcileAlarms]);
 
   useEffect(() => {
-    if (loaded) saveBoard({ notes });
-  }, [notes, loaded]);
+    if (loaded) saveBoard({ notes, deletedNotes });
+  }, [notes, deletedNotes, loaded]);
 
   useEffect(() => {
     if (loaded) saveTimer(timer);
@@ -625,6 +637,7 @@ function AppInner({
         refreshMorning();
         syncCalendarNow().catch(() => {});
         purgeTrash().catch(() => {});
+        setTimeout(() => runDocTextIndex(), 20000);
       }
     });
     return () => sub.remove();
@@ -677,7 +690,11 @@ function AppInner({
   // ---------- notes ----------
 
   const sortedNotes = useMemo(
-    () => [...notes.filter((n) => !n.done), ...notes.filter((n) => n.done)],
+    () => [
+      ...notes.filter((n) => !n.done && n.pinned),
+      ...notes.filter((n) => !n.done && !n.pinned),
+      ...notes.filter((n) => n.done),
+    ],
     [notes]
   );
 
@@ -797,9 +814,53 @@ function AppInner({
   const deleteNote = (note: StickyNote) => {
     confirm('מחיקת פתק', `למחוק את "${note.title}"?`, 'מחק', async () => {
       await cancelNoteReminder(note);
+      const current = notes.find((n) => n.id === note.id) ?? note;
+      const binned: StickyNote = { ...current, notificationId: null, deletedAt: Date.now() };
       setNotes((prev) => prev.filter((n) => n.id !== note.id));
+      setDeletedNotes((prev) => [binned, ...prev.filter((n) => n.id !== note.id)]);
       setSelectedNote(null);
+      if (noteUndoTimer.current) clearTimeout(noteUndoTimer.current);
+      setNoteUndo(binned);
+      noteUndoTimer.current = setTimeout(() => setNoteUndo(null), 5000);
     });
+  };
+
+  // Back from the recycle bin (the reminder is set again if it is still ahead).
+  const restoreNote = async (note: StickyNote) => {
+    const { deletedAt, ...rest } = note;
+    let ok = false;
+    if (rest.scheduleEnabled && !rest.done) {
+      ok = await scheduleNoteReminder(rest.id, rest.title, rest.body, reminderFromNote(rest as StickyNote), null, true);
+    }
+    const back: StickyNote = { ...rest, notificationId: null, scheduleEnabled: ok };
+    setDeletedNotes((prev) => prev.filter((n) => n.id !== note.id));
+    setNotes((prev) => [back, ...prev.filter((n) => n.id !== note.id)]);
+  };
+
+  const undoNoteDelete = () => {
+    if (!noteUndo) return;
+    if (noteUndoTimer.current) clearTimeout(noteUndoTimer.current);
+    restoreNote(noteUndo);
+    setNoteUndo(null);
+  };
+
+  const deleteNoteForever = (note: StickyNote) => {
+    confirm('מחיקה לתמיד', `למחוק את "${note.title}" לתמיד? אי אפשר יהיה לשחזר.`, 'מחק לתמיד', () =>
+      setDeletedNotes((prev) => prev.filter((n) => n.id !== note.id))
+    );
+  };
+
+  const emptyNoteBin = () => {
+    confirm('ריקון הסל', `למחוק לתמיד ${deletedNotes.length === 1 ? 'פתק אחד' : `${deletedNotes.length} פתקים`}?`, 'רוקן סל', () => {
+      setDeletedNotes([]);
+      setNoteBinOpen(false);
+    });
+  };
+
+  const togglePin = (note: StickyNote) => {
+    const pinned = !note.pinned;
+    setNotes((prev) => prev.map((n) => (n.id === note.id ? { ...n, pinned } : n)));
+    setSelectedNote({ ...note, pinned });
   };
 
   const shareNote = async (note: StickyNote) => {
@@ -1528,6 +1589,7 @@ function AppInner({
                 >
                   <View style={styles.noteTop}>
                     <Text style={[styles.noteTitle, note.done && styles.strike]} numberOfLines={1}>
+                      {note.pinned && !note.done ? '📌 ' : ''}
                       {note.title}
                     </Text>
                     <TouchableOpacity
@@ -1563,11 +1625,25 @@ function AppInner({
                 </TouchableOpacity>
               ))}
             </View>
+
+            {deletedNotes.length ? (
+              <TouchableOpacity onPress={() => setNoteBinOpen(true)} style={{ paddingVertical: 14, alignItems: 'center' }}>
+                <Text style={styles.mutedText}>🗑 פתקים שנמחקו ({deletedNotes.length})</Text>
+              </TouchableOpacity>
+            ) : null}
           </View>
         )}
 
         {/* ---------- Tab 3: timer + location areas ---------- */}
       </ScrollView>
+      {noteUndo ? (
+        <View style={styles.snackbar}>
+          <Text style={styles.snackbarText}>🗑️ הפתק נמחק</Text>
+          <TouchableOpacity onPress={undoNoteDelete} hitSlop={10}>
+            <Text style={styles.snackbarUndo}>בטל</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
       </Pane>
       ) : null}
 
@@ -1850,6 +1926,11 @@ function AppInner({
               >
                 <Text style={styles.doneBtnText}>📄 סרוק מסמך וצרף לפתק</Text>
               </TouchableOpacity>
+              {!selectedNote.done ? (
+                <TouchableOpacity style={styles.doneBtn} onPress={() => togglePin(selectedNote)}>
+                  <Text style={styles.doneBtnText}>{selectedNote.pinned ? '📌 בטל הצמדה' : '📌 הצמד לראש הרשימה'}</Text>
+                </TouchableOpacity>
+              ) : null}
               <TouchableOpacity
                 style={styles.doneBtn}
                 onPress={async () => {
@@ -1888,6 +1969,55 @@ function AppInner({
       </WhenOpen>
 
       {noteSaver.element}
+
+      {/* ---------- popup: notes recycle bin (1.30.0) ---------- */}
+      <WhenOpen open={noteBinOpen}>
+      <PopupShell
+        visible={noteBinOpen}
+        title="🗑 פתקים שנמחקו"
+        onClose={() => setNoteBinOpen(false)}
+        yellow={false}
+        footer={
+          deletedNotes.length ? (
+            <TouchableOpacity style={styles.redBtn} onPress={emptyNoteBin}>
+              <Text style={styles.dangerBtnText}>רוקן סל</Text>
+            </TouchableOpacity>
+          ) : null
+        }
+      >
+        <Text style={[styles.mutedText, { textAlign: 'right', marginBottom: 10 }]}>
+          פתק נשאר כאן {NOTE_BIN_DAYS} יום ואז נמחק לבד.
+        </Text>
+        {deletedNotes.length === 0 ? <Text style={styles.emptyText}>הסל ריק.</Text> : null}
+        {deletedNotes.map((n) => {
+          const left = Math.max(0, NOTE_BIN_DAYS - Math.floor((Date.now() - (n.deletedAt ?? 0)) / 86400000));
+          return (
+            <View key={n.id} style={[styles.card, { marginBottom: 10 }]}>
+              <Text style={styles.noteTitle} numberOfLines={1}>
+                {n.locked ? '🔒 ' : ''}
+                {n.title}
+              </Text>
+              {!n.locked && n.body ? (
+                <Text style={[styles.noteBody, styles.mutedText]} numberOfLines={2}>
+                  {n.body}
+                </Text>
+              ) : null}
+              <Text style={[styles.noteDate, { marginTop: 4 }]}>
+                {left <= 1 ? 'נמחק לתמיד מחר' : `נמחק לתמיד בעוד ${left} ימים`}
+              </Text>
+              <View style={[styles.actionRow, { marginTop: 8 }]}>
+                <TouchableOpacity style={styles.blueBtnFlex} onPress={() => restoreNote(n)}>
+                  <Text style={styles.softBtnText}>↩ שחזר</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={styles.redBtn} onPress={() => deleteNoteForever(n)}>
+                  <Text style={styles.dangerBtnText}>מחק לתמיד</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          );
+        })}
+      </PopupShell>
+      </WhenOpen>
 
       {/* ---------- popup: area details ---------- */}
       <WhenOpen open={!!areaForm}>
