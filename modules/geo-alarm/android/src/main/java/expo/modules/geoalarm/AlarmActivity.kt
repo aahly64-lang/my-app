@@ -157,6 +157,15 @@ class AlarmActivity : Activity() {
     root.addView(box, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     box.addView(stop, params)
 
+    // recurring task (1.29.3): done for this time only, the task moves to its next date
+    if (RingScheduler.isRepeatTask(ring)) {
+      val done = bigButton("✓ בוצע הפעם", "#16A34A") {
+        try { RingScheduler.markTaskDone(this, ring) } catch (e: Exception) {}
+        stopAndClose()
+      }
+      box.addView(done, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(80)).apply { topMargin = dp(20) })
+    }
+
     if (AlarmNotifier.canSnooze(ring)) {
       val snooze = Button(this).apply {
         text = "נודניק " + ring.optInt("snoozeMin") + " דק'"

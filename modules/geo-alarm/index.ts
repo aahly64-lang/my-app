@@ -33,6 +33,9 @@ export interface RingSpec {
   onDays?: string[]; // holidays the user un-marked (rings anyway)
   challenge?: 'none' | 'math' | 'shake'; // needed to stop the ring
   speak?: boolean; // read aloud the time and today's tasks after stopping
+  taskId?: string; // recurring task reminder (1.29.3): shows "✓ בוצע הפעם"
+  taskDue?: string; // YYYY-MM-DD of this occurrence
+  taskNextAt?: number; // the next occurrence's reminder time (0 = unknown)
 }
 
 /** Rest timer sounds (1.29.0). */
@@ -153,6 +156,7 @@ type GeoAlarmNative = {
   keepScreenOn(on: boolean): void;
   quietNotifications(taskName: string): void;
   cancelRing(id: string): void;
+  takeDoneTasks(): string;
   getScheduledRingIds(): string[];
   computeNextRing(json: string, from: number): number;
   holidayName(at: number): string;
@@ -264,6 +268,9 @@ export const GeoAlarm = {
   keepScreenOn: (on: boolean) => safe(() => native!.keepScreenOn(on), undefined),
   scheduleRing: (spec: RingSpec) => safe(() => native!.scheduleRing(JSON.stringify(spec)), undefined),
   cancelRing: (id: string) => safe(() => native!.cancelRing(id), undefined),
+  /** Recurring tasks marked "✓ בוצע הפעם" from a reminder outside the app (the list is cleared). */
+  takeDoneTasks: (): { taskId: string; due: string }[] =>
+    safe(() => JSON.parse(native!.takeDoneTasks() || '[]'), [] as { taskId: string; due: string }[]),
   getScheduledRingIds: () => safe(() => native!.getScheduledRingIds(), [] as string[]),
   /** Next ring time after `from` for a repeating spec (days, every other week, holidays); 0 when unavailable. */
   computeNextRing: (spec: Pick<RingSpec, 'hour' | 'minute' | 'daysMask' | 'weekAnchor' | 'skipHolidays' | 'offDays' | 'onDays'>, from: number) =>

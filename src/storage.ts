@@ -315,6 +315,7 @@ export interface Task {
   list?: string; // TaskList id
   contact?: { name: string; phone: string };
   photos?: string[]; // file uris in the app's own folder
+  onceDone?: { day: string; prevDue?: string }; // recurring: "✓ הפעם" pressed on this day (1.29.3)
 }
 
 export interface TaskList {

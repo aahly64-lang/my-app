@@ -20,6 +20,7 @@ object AlarmNotifier {
   const val EXTRA_RING = "geo_alarm_ring_json"
   const val ACTION_STOP = "expo.modules.geoalarm.STOP"
   const val ACTION_SNOOZE = "expo.modules.geoalarm.SNOOZE"
+  const val ACTION_TASK_DONE = "expo.modules.geoalarm.TASK_DONE"
   const val DEFAULT_DURATION_MS = 3L * 60L * 1000L
 
   fun defaultSoundUri(): Uri {
@@ -131,6 +132,21 @@ object AlarmNotifier {
   }
   private const val SILENT_BASE_ID = 47000
 
+  private fun silentId(ring: JSONObject) = SILENT_BASE_ID + (ring.optString("id").substringBefore(":snooze").hashCode() and 0xFFF)
+
+  fun cancelSilent(context: Context, ring: JSONObject) {
+    NotificationManagerCompat.from(context).cancel(silentId(ring))
+  }
+
+  /** "✓ בוצע הפעם" on a recurring task's reminder (1.29.3). */
+  private fun taskDonePi(context: Context, json: String): PendingIntent {
+    val i = Intent(context, AlarmStopReceiver::class.java).apply {
+      action = ACTION_TASK_DONE
+      putExtra(EXTRA_RING, json)
+    }
+    return PendingIntent.getBroadcast(context, 5000 + (json.hashCode() and 0xFFF), i, pendingFlags())
+  }
+
   /** Ordinary (non-ringing) reminder notification. */
   private fun showSilent(context: Context, ring: JSONObject) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -145,16 +161,17 @@ object AlarmNotifier {
     }
     val launch = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: Intent()
     val pi = PendingIntent.getActivity(context, 9, launch, pendingFlags())
-    val notification = NotificationCompat.Builder(context, SILENT_CHANNEL)
+    val b = NotificationCompat.Builder(context, SILENT_CHANNEL)
       .setSmallIcon(context.applicationInfo.icon)
       .setContentTitle(ring.optString("title", "תזכורת"))
       .setContentText(ring.optString("body", ""))
       .setStyle(NotificationCompat.BigTextStyle().bigText(ring.optString("body", "")))
       .setContentIntent(pi)
       .setAutoCancel(true)
-      .build()
+    if (RingScheduler.isRepeatTask(ring)) b.addAction(0, "✓ בוצע הפעם", taskDonePi(context, ring.toString()))
+    val notification = b.build()
     try {
-      NotificationManagerCompat.from(context).notify(SILENT_BASE_ID + (ring.optString("id").hashCode() and 0xFFF), notification)
+      NotificationManagerCompat.from(context).notify(silentId(ring), notification)
     } catch (e: SecurityException) {
     }
   }
@@ -275,6 +292,7 @@ object AlarmNotifier {
     // An alarm with a wake-up challenge is stopped only on its screen (tapping the notification opens it).
     val challenge = ring.optString("kind") == "alarm" && ring.optString("challenge", "none") != "none"
     if (challenge) builder.addAction(0, "פתח כדי לעצור", fullScreenPi) else builder.addAction(0, "עצור", stopPi)
+    if (RingScheduler.isRepeatTask(ring)) builder.addAction(0, "✓ בוצע הפעם", taskDonePi(context, json))
 
     if (canSnooze(ring)) {
       val snoozeIntent = Intent(context, AlarmStopReceiver::class.java).apply {

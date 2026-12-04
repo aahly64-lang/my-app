@@ -1,5 +1,7 @@
-import { daysSummary, parseYMD } from './pickers';
-import { Task, localDateString } from './storage';
+import { GeoAlarm } from '../modules/geo-alarm';
+import { daysSummary, parseHHMM, parseYMD } from './pickers';
+import { cancelRing, scheduleReminder, taskRingId } from './rings';
+import { Task, loadTasks, localDateString, readJson, saveTasks, writeJson } from './storage';
 
 /**
  * Recurring tasks. A task repeats by one of:
@@ -56,4 +58,81 @@ export function repeatSummary(t: RepeatFields): string {
   if (t.repeatEvery === 14) return 'כל שבועיים';
   if (t.repeatEvery) return `כל ${t.repeatEvery} ימים`;
   return '';
+}
+
+/**
+ * "✓ הפעם" (1.29.3): a recurring task is done for this occurrence only – it moves to its next date
+ * and remembers that it was done today (the row shows "✓ בוצע הפעם · הבא: …" until tomorrow).
+ */
+export function doneThisTime(t: Task, today: string): Task {
+  const due = nextRepeatDue(t, t.due && t.due > today ? t.due : today);
+  return {
+    ...t,
+    due,
+    subtasks: (t.subtasks ?? []).map((s) => ({ ...s, done: false })),
+    onceDone: { day: today, prevDue: t.due },
+  };
+}
+
+/** Undo of "✓ הפעם" on the same day: back to the date it had. */
+export function undoDoneThisTime(t: Task): Task {
+  return { ...t, due: t.onceDone?.prevDue ?? t.due, onceDone: undefined };
+}
+
+export const doneThisTimeToday = (t: Task, today: string) => hasRepeat(t) && t.onceDone?.day === today;
+
+/** Reminder time of a task on a date (YYYY-MM-DD), 0 when it has none. */
+function reminderAt(t: Task, ymd: string): number {
+  if (!t.reminderTime) return 0;
+  const [h, m] = parseHHMM(t.reminderTime);
+  const d = parseYMD(ymd);
+  if (!d) return 0;
+  d.setHours(h, m, 0, 0);
+  return d.getTime();
+}
+
+export async function scheduleTaskReminder(t: Task) {
+  cancelRing(taskRingId(t.id));
+  if (t.done || !t.reminder || !t.due || !t.reminderTime) return;
+  const at = reminderAt(t, t.due);
+  if (!at) return;
+  await scheduleReminder({
+    id: taskRingId(t.id),
+    title: `משימה: ${t.title}`,
+    body: t.notes || 'הגיע הזמן לבצע את המשימה',
+    silent: t.reminderMode === 'silent',
+    once: { at },
+    // recurring: "✓ בוצע הפעם" on the reminder, and the next one is ready even if the app isn't opened
+    task: hasRepeat(t) ? { id: t.id, due: t.due, nextAt: reminderAt(t, nextRepeatDue(t, t.due)) } : undefined,
+  });
+}
+
+/**
+ * Applies "✓ בוצע הפעם" pressed on reminders while the app was closed. Only when the task is still on
+ * that occurrence (not already checked in the app). Returns true when tasks changed.
+ */
+export async function applyRemindersDone(): Promise<boolean> {
+  const marks = GeoAlarm.takeDoneTasks();
+  if (!marks.length) return false;
+  const tasks = await loadTasks();
+  let changed = false;
+  const next = tasks.map((t) => {
+    const m = marks.find((x) => x.taskId === t.id);
+    if (!m || t.done || !hasRepeat(t) || t.due !== m.due) return t;
+    changed = true;
+    return doneThisTime(t, localDateString());
+  });
+  if (!changed) return false;
+  await saveTasks(next);
+  for (const t of next) if (t.onceDone?.day === localDateString() && marks.some((m) => m.taskId === t.id)) await scheduleTaskReminder(t);
+  return true;
+}
+
+/** Once after updating to 1.29.3: re-schedule recurring tasks' reminders so they get "✓ בוצע הפעם". */
+export async function upgradeRepeatReminders() {
+  const KEY = '@avi_task_rings_once_v1';
+  if (await readJson<boolean>(KEY)) return;
+  const tasks = await loadTasks();
+  for (const t of tasks) if (!t.done && hasRepeat(t) && t.reminder) await scheduleTaskReminder(t);
+  await writeJson(KEY, true);
 }

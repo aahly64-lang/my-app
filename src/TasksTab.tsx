@@ -7,7 +7,17 @@ import MapPicker, { MapSelection } from './MapPicker';
 import { GeoAlarm } from '../modules/geo-alarm';
 import { normalizeSpokenTime, parseQuickTask } from './taskParse';
 import { AI_SETUP_MSG, AiTask, aiAvailable, aiSubtasks, aiTasks, aiToday } from './aiTools';
-import { hasRepeat, nextRepeatDue, noRepeat, repeatSummary } from './repeat';
+import {
+  applyRemindersDone,
+  doneThisTime,
+  doneThisTimeToday,
+  hasRepeat,
+  nextRepeatDue,
+  noRepeat,
+  repeatSummary,
+  scheduleTaskReminder,
+  undoDoneThisTime,
+} from './repeat';
 import { scheduleMorning } from './morning';
 import { CalendarSettings, MeetingsCard } from './CalendarUI';
 import DraggableFlatList, { RenderItemParams } from 'react-native-draggable-flatlist';
@@ -17,7 +27,7 @@ import { useAppStyles } from './appStyles';
 import { useTheme } from './theme';
 import { PopupShell, ReminderEditor, ReminderValue, confirm, emptyReminder } from './ui';
 import { DAY_LETTERS, displayYMD, hhmm, parseHHMM, parseYMD, pickDate, pickTimeWheels } from './pickers';
-import { cancelRing, scheduleReminder, taskRingId } from './rings';
+import { cancelRing, taskRingId } from './rings';
 import { syncGeofences } from './geoTask';
 import { DocChips } from './docLinks';
 import { scanAndSave, useSaveDocs } from './SaveDocs';
@@ -52,6 +62,13 @@ const waLink = (phone: string) => {
 
 const PHOTO_DIR = `${FileSystem.documentDirectory}task-photos/`;
 
+const DAY_NAMES = ['ראשון', 'שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת'];
+/** "חמישי 10/12" – the next date of a recurring task. */
+function nextLabel(ymd: string): string {
+  const d = parseYMD(ymd);
+  return d ? `${DAY_NAMES[d.getDay()]} ${d.getDate()}/${d.getMonth() + 1}` : '';
+}
+
 function addDays(ymd: string, n: number): string {
   const d = parseYMD(ymd) ?? new Date();
   d.setDate(d.getDate() + n);
@@ -70,6 +87,7 @@ const SECTION_TITLES: Record<SectionKey, string> = {
 const SECTION_ORDER: SectionKey[] = ['overdue', 'today', 'tomorrow', 'week', 'later', 'nodate'];
 
 function sectionOf(t: Task, today: string): SectionKey {
+  if (doneThisTimeToday(t, today)) return 'today'; // "✓ בוצע הפעם" stays in today's list until tomorrow
   if (!t.due) return 'nodate';
   if (t.due < today) return 'overdue';
   if (t.due === today) return 'today';
@@ -80,7 +98,7 @@ function sectionOf(t: Task, today: string): SectionKey {
 
 export function countDueToday(tasks: Task[]): number {
   const today = localDateString();
-  return tasks.filter((t) => !t.done && t.due && t.due <= today).length;
+  return tasks.filter((t) => !t.done && t.due && t.due <= today && t.onceDone?.day !== today).length;
 }
 
 type Row = { kind: 'header'; key: string; title: string; count: number } | { kind: 'task'; key: string; task: Task };
@@ -93,22 +111,6 @@ interface Props {
   onOpenedTask?: () => void;
   /** the tab is on screen (it stays mounted in the background after the first visit) */
   active?: boolean;
-}
-
-async function scheduleTaskReminder(t: Task) {
-  cancelRing(taskRingId(t.id));
-  if (t.done || !t.reminder || !t.due || !t.reminderTime) return;
-  const [h, m] = parseHHMM(t.reminderTime);
-  const d = parseYMD(t.due);
-  if (!d) return;
-  d.setHours(h, m, 0, 0);
-  await scheduleReminder({
-    id: taskRingId(t.id),
-    title: `משימה: ${t.title}`,
-    body: t.notes || 'הגיע הזמן לבצע את המשימה',
-    silent: t.reminderMode === 'silent',
-    once: { at: d.getTime() },
-  });
 }
 
 function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onOpenedTask, active = true }: Props) {
@@ -157,6 +159,7 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
   useEffect(() => {
     (async () => {
       const cutoff = Date.now() - HISTORY_DAYS * 24 * 3600 * 1000;
+      await applyRemindersDone();
       const loaded = await loadTasks();
       const all = loaded.filter((t) => !t.done || (t.doneAt ?? 0) > cutoff);
       setTasks(all);
@@ -172,7 +175,7 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
   const wasActive = useRef(active);
   useEffect(() => {
     if (active && !wasActive.current)
-      loadTasks().then((fresh) =>
+      applyRemindersDone().then(loadTasks).then((fresh) =>
         // only when something changed, so the morning summary isn't re-scheduled for nothing
         setTasks((cur) => (JSON.stringify(fresh) === JSON.stringify(cur) ? cur : fresh))
       );
@@ -438,20 +441,28 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
       return;
     }
     if (hasRepeat(t)) {
-      const nextDue = nextRepeatDue(t, t.due && t.due > today ? t.due : today);
-      const updated: Task = {
-        ...t,
-        due: nextDue,
-        subtasks: (t.subtasks ?? []).map((s) => ({ ...s, done: false })),
-      };
+      // "✓ הפעם": done for this occurrence only; pressing again the same day takes it back
+      const again = doneThisTimeToday(t, today);
+      const updated = again ? undoDoneThisTime(t) : doneThisTime(t, today);
       persist(tasks.map((x) => (x.id === t.id ? updated : x)));
       await scheduleTaskReminder(updated);
-      showUndo(`✓ בוצע · חוזרת ב-${displayYMD(nextDue)}`, prev);
+      if (again) showUndo('↩ בוטל', prev);
+      else showUndo(`✓ בוצע הפעם · הבא: ${nextLabel(updated.due!)}`, prev);
       return;
     }
     cancelRing(taskRingId(t.id));
     persist(tasks.map((x) => (x.id === t.id ? { ...x, done: true, doneAt: Date.now() } : x)));
     showUndo('✓ סומנה כבוצעה', prev);
+  };
+
+  /** "⏹ הפסק את החזרה": the recurring task ends for good (done, no more repeats). */
+  const stopRepeat = (t: Task) => {
+    const prev = tasks;
+    cancelRing(taskRingId(t.id));
+    persist(
+      tasks.map((x) => (x.id === t.id ? { ...x, ...noRepeat, onceDone: undefined, done: true, doneAt: Date.now() } : x))
+    );
+    showUndo('⏹ החזרה הופסקה · המשימה הסתיימה', prev);
   };
 
   const remove = (t: Task) => {
@@ -627,7 +638,12 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
     for (const key of SECTION_ORDER) {
       const list = open
         .filter((t) => sectionOf(t, today) === key)
-        .sort((a, b) => Number(!!b.star) - Number(!!a.star) || a.order - b.order);
+        .sort(
+          (a, b) =>
+            Number(doneThisTimeToday(a, today)) - Number(doneThisTimeToday(b, today)) ||
+            Number(!!b.star) - Number(!!a.star) ||
+            a.order - b.order
+        );
       if (!list.length) continue;
       out.push({ kind: 'header', key: `h-${key}`, title: SECTION_TITLES[key], count: list.length });
       for (const t of list) out.push({ kind: 'task', key: t.id, task: t });
@@ -669,6 +685,8 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
     const subs = t.subtasks ?? [];
     const subsDone = subs.filter((s) => s.done).length;
     const area = t.areaId ? areas.find((a) => a.id === t.areaId) : undefined;
+    const rep = hasRepeat(t) && !t.done;
+    const onceToday = rep && doneThisTimeToday(t, today);
     return (
       <ReanimatedSwipeable
         friction={1.2}
@@ -711,7 +729,7 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
         }}
       >
         <TouchableOpacity
-          style={[styles.taskRow, isActive && styles.listRowActive]}
+          style={[styles.taskRow, isActive && styles.listRowActive, onceToday && { opacity: 0.55 }]}
           onPress={() => openEdit(t)}
           onLongPress={() => setMenuTask(t)}
           delayLongPress={350}
@@ -719,15 +737,21 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
           <TouchableOpacity
             onPress={() => complete(t)}
             hitSlop={10}
-            style={[styles.checkbox, styles.taskCheckbox, t.done && styles.checkboxOn]}
+            style={[styles.checkbox, styles.taskCheckbox, (t.done || onceToday) && styles.checkboxOn]}
           >
-            {t.done ? <Feather name="check" size={16} color="#FFFFFF" /> : null}
+            {t.done || onceToday ? <Feather name="check" size={16} color="#FFFFFF" /> : null}
           </TouchableOpacity>
           <View style={styles.flex1}>
             <Text style={[styles.taskTitle, t.done && styles.strike]} numberOfLines={2}>
               {t.title}
             </Text>
-            <Text style={styles.itemSub} numberOfLines={1}>
+            {onceToday ? (
+              <Text style={styles.itemSub} numberOfLines={1}>
+                ✓ בוצע הפעם · הבא: {nextLabel(t.due!)}
+              </Text>
+            ) : (
+            <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+            <Text style={[styles.itemSub, { flexShrink: 1 }]} numberOfLines={1}>
               {[
                 t.due && !t.done ? `📅 ${displayYMD(t.due)}` : '',
                 t.reminder && !t.done ? `${t.reminderMode === 'silent' ? '🔕' : '🔔'} ${t.reminderTime}` : '',
@@ -742,6 +766,23 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
                 .filter(Boolean)
                 .join('  ')}
             </Text>
+            {rep ? (
+              <TouchableOpacity
+                onPress={() => complete(t)}
+                hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
+                style={{
+                  marginStart: 6,
+                  paddingHorizontal: 8,
+                  paddingVertical: 1,
+                  borderRadius: 10,
+                  backgroundColor: c.accentSoft,
+                }}
+              >
+                <Text style={{ fontSize: 12, fontWeight: 'bold', color: c.onAccentSoft }}>✓ הפעם</Text>
+              </TouchableOpacity>
+            ) : null}
+            </View>
+            )}
           </View>
           {t.contact && !t.done ? (
             <TouchableOpacity onPress={() => Linking.openURL(`tel:${t.contact!.phone}`)} hitSlop={8} style={{ paddingHorizontal: 4 }}>
@@ -983,7 +1024,20 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
             {(
               [
                 ['✏️  עריכה', () => fromMenu(openEdit)],
-                [menuTask.done ? '↩  החזר לפתוחות' : '✓  סמן כבוצעה', () => fromMenu(complete)],
+                hasRepeat(menuTask) && !menuTask.done
+                  ? [doneThisTimeToday(menuTask, today) ? '↩  בטל "בוצע הפעם"' : '✓  בוצע הפעם', () => fromMenu(complete)]
+                  : [menuTask.done ? '↩  החזר לפתוחות' : '✓  סמן כבוצעה', () => fromMenu(complete)],
+                ...(hasRepeat(menuTask) && !menuTask.done
+                  ? ([
+                      [
+                        '⏹  הפסק את החזרה (סיים לגמרי)',
+                        () =>
+                          fromMenu((t) =>
+                            confirm('הפסק את החזרה', `"${t.title}" לא תחזור יותר ותעבור ל"בוצעו".`, 'הפסק', () => stopRepeat(t))
+                          ),
+                      ],
+                    ] as [string, () => void][])
+                  : []),
                 [menuTask.star ? '☆  הסר סימון חשוב' : '⭐  סמן כחשובה', () => fromMenu(toggleStar)],
                 ['⏭  דחה', () => fromMenu(setSnooze)],
                 ['📤  שיתוף (וואטסאפ ועוד)', () => fromMenu(shareOne)],

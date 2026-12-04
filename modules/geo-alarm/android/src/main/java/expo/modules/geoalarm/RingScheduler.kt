@@ -14,6 +14,8 @@ import java.util.Calendar
  * 0 = not repeating), hour, minute, endAt (epoch ms, 0 = no end; repeating rings stop after it),
  * silent (true = ordinary notification instead of a full-screen ring), weekAnchor (every other week),
  * skipHolidays, challenge ("none" | "math" | "shake" to stop), speak (read the time and today's tasks after stopping).
+ * Recurring task reminders (1.29.3) also carry taskId, taskDue (yyyy-MM-dd of this occurrence) and taskNextAt
+ * (the next occurrence's reminder time, 0 = unknown) for the "✓ בוצע הפעם" button.
  */
 object RingScheduler {
   private const val PREFS = "geo_alarm_rings_v1"
@@ -172,6 +174,53 @@ object RingScheduler {
       all.remove(id)
       store(ctx, all)
     }
+  }
+
+  private const val DONE_PREFS = "geo_alarm_task_done_v1"
+
+  /** True when the ring is a recurring task's reminder (shows "✓ בוצע הפעם"). */
+  fun isRepeatTask(ring: JSONObject): Boolean =
+    ring.optString("taskId").isNotEmpty() && ring.optString("taskDue").isNotEmpty()
+
+  /**
+   * "✓ בוצע הפעם" from the notification / ring screen: remembered here until the app applies it
+   * (takeDoneTasks), and the next occurrence's reminder is scheduled now, so it rings next time even
+   * if the app isn't opened in between.
+   */
+  fun markTaskDone(ctx: Context, ring: JSONObject) {
+    val taskId = ring.optString("taskId")
+    val due = ring.optString("taskDue")
+    if (taskId.isEmpty() || due.isEmpty()) return
+    val prefs = ctx.getSharedPreferences(DONE_PREFS, Context.MODE_PRIVATE)
+    val arr = try { org.json.JSONArray(prefs.getString(KEY, "[]")) } catch (e: Exception) { org.json.JSONArray() }
+    for (i in 0 until arr.length()) {
+      val o = arr.optJSONObject(i) ?: continue
+      if (o.optString("taskId") == taskId && o.optString("due") == due) return // pressed twice
+    }
+    arr.put(JSONObject().put("taskId", taskId).put("due", due).put("at", System.currentTimeMillis()))
+    prefs.edit().putString(KEY, arr.toString()).commit()
+    val baseId = ring.optString("id").substringBefore(":snooze")
+    cancel(ctx, "$baseId:snooze")
+    val nextAt = ring.optLong("taskNextAt", 0L)
+    if (nextAt > System.currentTimeMillis()) {
+      val c = Calendar.getInstance().apply { timeInMillis = nextAt }
+      val next = JSONObject(ring.toString()).apply {
+        put("id", baseId)
+        put("at", nextAt)
+        put("daysMask", 0)
+        put("taskDue", ymd(c))
+        put("taskNextAt", 0L)
+      }
+      schedule(ctx, next)
+    }
+  }
+
+  /** Tasks marked "✓ בוצע הפעם" outside the app, as a JSON array; clears the list. */
+  fun takeDoneTasks(ctx: Context): String {
+    val prefs = ctx.getSharedPreferences(DONE_PREFS, Context.MODE_PRIVATE)
+    val raw = prefs.getString(KEY, "[]") ?: "[]"
+    prefs.edit().remove(KEY).commit()
+    return raw
   }
 
   /** Snooze the ring that is currently sounding. */

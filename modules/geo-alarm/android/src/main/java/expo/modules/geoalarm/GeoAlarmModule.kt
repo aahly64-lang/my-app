@@ -128,6 +128,10 @@ class GeoAlarmModule : Module() {
       Unit
     }
 
+    Function("takeDoneTasks") {
+      RingScheduler.takeDoneTasks(context)
+    }
+
     Function("getScheduledRingIds") {
       RingScheduler.ids(context)
     }

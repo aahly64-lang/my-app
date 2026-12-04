@@ -29,6 +29,7 @@ import { refreshMorning } from './src/morning';
 import { syncCalendarNow } from './src/calendarSync';
 import SetupScreen, { allAlarmPermissionsOk } from './src/SetupScreen';
 import WorkoutsTab, { SharedLink, extractUrl } from './src/WorkoutsTab';
+import { applyRemindersDone, upgradeRepeatReminders } from './src/repeat';
 import TasksTab, { countDueToday } from './src/TasksTab';
 import { AlarmWhen, NextAlarmLine } from './src/AlarmBits';
 import OffDaysCalendar from './src/OffDaysCalendar';
@@ -617,6 +618,8 @@ function AppInner({
       if (s === 'active') {
         setAreas(await loadAreas());
         setAlarms(await reconcileAlarms(await loadAlarmClocks()));
+        // "✓ בוצע הפעם" pressed on a task reminder while away (1.29.3)
+        if (await applyRemindersDone()) setDataVersion((v) => v + 1);
         setTasksBadge(countDueToday(await loadTasks()));
         refreshPermissions();
         refreshMorning();
@@ -630,6 +633,14 @@ function AppInner({
   // Google Calendar: bring the phone calendar in line once at start (later: whenever tasks change, and on return).
   useEffect(() => {
     syncCalendarNow().catch(() => {});
+  }, []);
+
+  // Recurring tasks: "✓ בוצע הפעם" pressed on a reminder while the app was closed; give older reminders the button.
+  useEffect(() => {
+    (async () => {
+      if (await applyRemindersDone()) setDataVersion((v) => v + 1);
+      await upgradeRepeatReminders();
+    })().catch(() => {});
   }, []);
 
   // ---------- shared links from YouTube / Facebook ----------
