@@ -104,6 +104,7 @@ function taskEvent(t: Task, calId: string): CalendarEventInput | null {
     if (t.repeatDays?.length) rrule = `FREQ=WEEKLY;BYDAY=${[...t.repeatDays].sort().map((x) => BYDAY[x] ?? 'SU').join(',')}`;
     else if (t.repeatMonthDay) rrule = `FREQ=MONTHLY;BYMONTHDAY=${t.repeatMonthDay}`;
     else if (t.repeatEvery) rrule = `FREQ=DAILY;INTERVAL=${t.repeatEvery}`;
+    else if (t.repeatYearDate) rrule = 'FREQ=YEARLY';
   }
   const notes = [t.notes?.trim(), ...(t.subtasks ?? []).map((s) => `${s.done ? '✓' : '•'} ${s.title}`), SOURCE]
     .filter(Boolean)

@@ -8,13 +8,14 @@ import { Task, loadTasks, localDateString, readJson, saveTasks, writeJson } from
  *  - repeatDays:     week days (0 = Sunday)          "כל יום שלישי"
  *  - repeatMonthDay: day of the month (1–31)         "כל חודש ב-10"
  *  - repeatEvery:    every N days                    "כל 3 ימים", "כל שבועיים"
+ *  - repeatYearDate: every year on MM-DD             "כל שנה"
  * When it is checked off it moves to the next date instead of being done.
  */
-export type RepeatFields = Pick<Task, 'repeatDays' | 'repeatMonthDay' | 'repeatEvery'>;
+export type RepeatFields = Pick<Task, 'repeatDays' | 'repeatMonthDay' | 'repeatEvery' | 'repeatYearDate'>;
 
-export const hasRepeat = (t: RepeatFields) => !!(t.repeatDays?.length || t.repeatMonthDay || t.repeatEvery);
+export const hasRepeat = (t: RepeatFields) => !!(t.repeatDays?.length || t.repeatMonthDay || t.repeatEvery || t.repeatYearDate);
 
-export const noRepeat: RepeatFields = { repeatDays: undefined, repeatMonthDay: undefined, repeatEvery: undefined };
+export const noRepeat: RepeatFields = { repeatDays: undefined, repeatMonthDay: undefined, repeatEvery: undefined, repeatYearDate: undefined };
 
 export function addDaysYMD(ymd: string, n: number): string {
   const d = parseYMD(ymd) ?? new Date();
@@ -45,13 +46,27 @@ export function nextRepeatDue(t: RepeatFields, from: string, inclusive = false):
     if (localDateString(c) <= start) c = monthDate(s.getFullYear(), s.getMonth() + 1, t.repeatMonthDay);
     return localDateString(c);
   }
+  if (t.repeatYearDate) {
+    const [mm, dd] = t.repeatYearDate.split('-').map(Number);
+    const y = (parseYMD(start) ?? new Date()).getFullYear();
+    let c = monthDate(y, mm - 1, dd);
+    if (localDateString(c) <= start) c = monthDate(y + 1, mm - 1, dd);
+    return localDateString(c);
+  }
   if (t.repeatEvery) return inclusive ? from : addDaysYMD(from, t.repeatEvery);
   return addDaysYMD(from, 1);
 }
 
+/** MM-DD of a date (YYYY-MM-DD) – the anchor of a yearly task. */
+export const yearDateOf = (ymd: string) => ymd.slice(5, 10);
+
 export function repeatSummary(t: RepeatFields): string {
   if (t.repeatDays?.length) return daysSummary(t.repeatDays);
   if (t.repeatMonthDay) return `כל ${t.repeatMonthDay} בחודש`;
+  if (t.repeatYearDate) {
+    const [mm, dd] = t.repeatYearDate.split('-').map(Number);
+    return `כל שנה ב-${dd}/${mm}`;
+  }
   if (t.repeatEvery === 1) return 'כל יום';
   if (t.repeatEvery === 2) return 'כל יומיים';
   if (t.repeatEvery === 7) return 'כל שבוע';

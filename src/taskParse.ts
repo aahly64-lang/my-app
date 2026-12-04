@@ -17,7 +17,7 @@ export interface Parsed {
   title: string;
   due?: string;
   time?: string; // HH:MM
-  repeat?: { days?: number[]; monthDay?: number; every?: number };
+  repeat?: { days?: number[]; monthDay?: number; every?: number; yearDate?: string };
 }
 
 const DAY_WORDS = 'ראשון|שני|שלישי|רביעי|חמישי|שישי|שבת';
@@ -52,6 +52,8 @@ export function parseQuickTask(text: string, now = new Date()): Parsed {
     if (day >= 1 && day <= 31) repeat = { monthDay: day };
   } else if (take(/\s(?:ב)?כל\s+חודש(?=\s)/)) {
     repeat = { monthDay: now.getDate() };
+  } else if (take(/\s(?:(?:ב)?כל\s+שנה|פעם\s+בשנה)(?=\s)/)) {
+    repeat = { yearDate: '' }; // the date is set below (the date found, or today)
   } else if (take(/\s(?:ב)?כל\s+יום(?=\s)/)) {
     repeat = { every: 1 };
   } else if (take(/\s(?:ב)?כל\s+יומיים(?=\s)/)) {
@@ -130,6 +132,11 @@ export function parseQuickTask(text: string, now = new Date()): Parsed {
         break;
       }
     }
+  }
+
+  if (repeat && repeat.yearDate !== undefined) {
+    due = due ?? ymd(base);
+    repeat.yearDate = due.slice(5, 10);
   }
 
   const title = t.replace(/\s+/g, ' ').trim();

@@ -32,7 +32,7 @@ export interface AiTask {
   title: string;
   due?: string;
   time?: string;
-  repeat?: { days?: number[]; monthDay?: number; every?: number };
+  repeat?: { days?: number[]; monthDay?: number; every?: number; yearDate?: string };
   list?: string; // list name (only one of the given names)
 }
 
@@ -42,7 +42,7 @@ export async function aiTasks(text: string, listNames: string[]): Promise<AiTask
     nowLine() +
     ' החזר JSON בלבד: מערך משימות. כל משימה: {"title": כותרת קצרה וברורה בלי התאריך והשעה, ' +
     '"due": "YYYY-MM-DD" או null, "time": "HH:MM" (שעת תזכורת) או null, ' +
-    '"repeat": null או {"days": [0-6, 0=ראשון]} או {"monthDay": 1-31} או {"every": מספר ימים}, ' +
+    '"repeat": null או {"days": [0-6, 0=ראשון]} או {"monthDay": 1-31} או {"every": מספר ימים} או {"yearly": true} (כל שנה, בתאריך של due), ' +
     `"list": ${listNames.length ? `אחד מהשמות ${JSON.stringify(listNames)} אם מתאים בבירור, אחרת null` : 'null'}}. ` +
     'כמה דברים שונים במשפט = כמה משימות. "מחר", "ביום שלישי", "בעוד שבוע" – חשב תאריך אמיתי. ' +
     '"בבוקר" בלי שעה = 09:00, "בערב" = 19:00, "בצהריים" = 12:00. אם יש שעה בלי יום – היום אם השעה עוד לא עברה, אחרת מחר.';
@@ -59,6 +59,7 @@ export async function aiTasks(text: string, listNames: string[]): Promise<AiTask
         if (days.length) repeat = { days };
         else if (Number(r.monthDay) >= 1 && Number(r.monthDay) <= 31) repeat = { monthDay: Math.round(Number(r.monthDay)) };
         else if (Number(r.every) >= 1 && Number(r.every) <= 365) repeat = { every: Math.round(Number(r.every)) };
+        else if (r.yearly === true) repeat = { yearDate: isYmd(x.due) ? String(x.due).slice(5, 10) : '' };
       }
       return {
         title: String(x.title).trim().slice(0, 200),

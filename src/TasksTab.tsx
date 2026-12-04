@@ -17,6 +17,7 @@ import {
   repeatSummary,
   scheduleTaskReminder,
   undoDoneThisTime,
+  yearDateOf,
 } from './repeat';
 import { scheduleMorning } from './morning';
 import { CalendarSettings, MeetingsCard } from './CalendarUI';
@@ -87,7 +88,6 @@ const SECTION_TITLES: Record<SectionKey, string> = {
 const SECTION_ORDER: SectionKey[] = ['overdue', 'today', 'tomorrow', 'week', 'later', 'nodate'];
 
 function sectionOf(t: Task, today: string): SectionKey {
-  if (doneThisTimeToday(t, today)) return 'today'; // "✓ בוצע הפעם" stays in today's list until tomorrow
   if (!t.due) return 'nodate';
   if (t.due < today) return 'overdue';
   if (t.due === today) return 'today';
@@ -233,6 +233,7 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
       repeatDays: p.repeat?.days,
       repeatMonthDay: p.repeat?.monthDay,
       repeatEvery: p.repeat?.every,
+      repeatYearDate: p.repeat?.yearDate !== undefined ? p.repeat.yearDate || yearDateOf(p.due ?? today) : undefined,
     };
     const due = hasRepeat(rep) ? nextRepeatDue(rep, p.due ?? today, true) : p.due ?? (p.time ? today : undefined);
     return {
@@ -295,7 +296,7 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
     return [
       due && !p.repeat ? `📅 ${due === today ? 'היום' : due === addDays(today, 1) ? 'מחר' : displayYMD(due)}` : '',
       p.time ? `🔔 ${p.time}` : '',
-      p.repeat ? `🔁 ${repeatSummary({ repeatDays: p.repeat.days, repeatMonthDay: p.repeat.monthDay, repeatEvery: p.repeat.every })}` : '',
+      p.repeat ? `🔁 ${repeatSummary({ repeatDays: p.repeat.days, repeatMonthDay: p.repeat.monthDay, repeatEvery: p.repeat.every, repeatYearDate: p.repeat.yearDate || (p.repeat.yearDate === '' ? yearDateOf(today) : undefined) })}` : '',
       p.list ? `📋 ${p.list}` : '',
     ]
       .filter(Boolean)
@@ -310,6 +311,7 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
       repeatDays: p.repeat?.days,
       repeatMonthDay: p.repeat?.monthDay,
       repeatEvery: p.repeat?.every,
+      repeatYearDate: p.repeat?.yearDate !== undefined ? p.repeat.yearDate || yearDateOf(p.due ?? today) : undefined,
     };
     // A recurring task starts on its first occurrence (today included).
     const due = quickDue ?? (hasRepeat(rep) ? nextRepeatDue(rep, p.due ?? today, true) : p.due);
@@ -587,6 +589,7 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
       due: reminder.enabled ? reminder.date : edit.due,
     };
     if (hasRepeat(updated) && !updated.due) updated.due = nextRepeatDue(updated, today, true);
+    if (updated.repeatYearDate && updated.due) updated.repeatYearDate = yearDateOf(updated.due); // yearly follows the task's date
     const before = tasks.find((t) => t.id === updated.id);
     persist(tasks.map((t) => (t.id === updated.id ? updated : t)));
     await scheduleTaskReminder(updated);
@@ -638,12 +641,7 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
     for (const key of SECTION_ORDER) {
       const list = open
         .filter((t) => sectionOf(t, today) === key)
-        .sort(
-          (a, b) =>
-            Number(doneThisTimeToday(a, today)) - Number(doneThisTimeToday(b, today)) ||
-            Number(!!b.star) - Number(!!a.star) ||
-            a.order - b.order
-        );
+        .sort((a, b) => Number(!!b.star) - Number(!!a.star) || a.order - b.order);
       if (!list.length) continue;
       out.push({ kind: 'header', key: `h-${key}`, title: SECTION_TITLES[key], count: list.length });
       for (const t of list) out.push({ kind: 'task', key: t.id, task: t });
@@ -729,7 +727,7 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
         }}
       >
         <TouchableOpacity
-          style={[styles.taskRow, isActive && styles.listRowActive, onceToday && { opacity: 0.55 }]}
+          style={[styles.taskRow, isActive && styles.listRowActive]}
           onPress={() => openEdit(t)}
           onLongPress={() => setMenuTask(t)}
           delayLongPress={350}
@@ -745,11 +743,6 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
             <Text style={[styles.taskTitle, t.done && styles.strike]} numberOfLines={2}>
               {t.title}
             </Text>
-            {onceToday ? (
-              <Text style={styles.itemSub} numberOfLines={1}>
-                ✓ בוצע הפעם · הבא: {nextLabel(t.due!)}
-              </Text>
-            ) : (
             <View style={{ flexDirection: 'row', alignItems: 'center' }}>
             <Text style={[styles.itemSub, { flexShrink: 1 }]} numberOfLines={1}>
               {[
@@ -766,7 +759,9 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
                 .filter(Boolean)
                 .join('  ')}
             </Text>
-            {rep ? (
+            {onceToday ? (
+              <Text style={[styles.itemSub, { marginStart: 6 }]}>✓ בוצע היום</Text>
+            ) : rep ? (
               <TouchableOpacity
                 onPress={() => complete(t)}
                 hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
@@ -782,7 +777,6 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
               </TouchableOpacity>
             ) : null}
             </View>
-            )}
           </View>
           {t.contact && !t.done ? (
             <TouchableOpacity onPress={() => Linking.openURL(`tel:${t.contact!.phone}`)} hitSlop={8} style={{ paddingHorizontal: 4 }}>
@@ -946,7 +940,7 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
                     ✨ זוהה: {parsed.due ? `📅 ${parsed.due === today ? 'היום' : displayYMD(parsed.due)}` : ''}
                     {parsed.time ? `  🔔 ${parsed.time}` : ''}
                     {parsed.repeat
-                      ? `  🔁 ${repeatSummary({ repeatDays: parsed.repeat.days, repeatMonthDay: parsed.repeat.monthDay, repeatEvery: parsed.repeat.every })}`
+                      ? `  🔁 ${repeatSummary({ repeatDays: parsed.repeat.days, repeatMonthDay: parsed.repeat.monthDay, repeatEvery: parsed.repeat.every, repeatYearDate: parsed.repeat.yearDate })}`
                       : ''}{' '}
                     · "{parsed.title}"
                   </Text>
@@ -1144,6 +1138,7 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
                 setEdit({ ...edit, ...noRepeat, repeatMonthDay: (parseYMD(edit.due ?? today) ?? new Date()).getDate() })
               )}
               {chip('כל X ימים', !!edit.repeatEvery, () => setEdit({ ...edit, ...noRepeat, repeatEvery: 2 }))}
+              {chip('כל שנה', !!edit.repeatYearDate, () => setEdit({ ...edit, ...noRepeat, repeatYearDate: yearDateOf(edit.due ?? today) }))}
             </View>
             {edit.repeatDays?.length ? (
               <View style={styles.daysRow}>
@@ -1181,6 +1176,9 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
                 onMinus={() => setEdit({ ...edit, repeatEvery: Math.max(1, edit.repeatEvery! - 1) })}
                 onPlus={() => setEdit({ ...edit, repeatEvery: Math.min(365, edit.repeatEvery! + 1) })}
               />
+            ) : null}
+            {edit.repeatYearDate ? (
+              <Text style={styles.hintText}>🔁 {repeatSummary({ repeatYearDate: edit.repeatYearDate })} – לפי התאריך של המשימה (📅 למעלה).</Text>
             ) : null}
             {hasRepeat(edit) ? (
               <Text style={styles.hintText}>

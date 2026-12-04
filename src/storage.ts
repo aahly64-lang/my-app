@@ -309,6 +309,7 @@ export interface Task {
   repeatDays?: number[]; // recurring task: next due date after completion
   repeatMonthDay?: number; // recurring: this day of every month (1–31)
   repeatEvery?: number; // recurring: every N days
+  repeatYearDate?: string; // recurring: every year on this MM-DD (1.29.4)
   areaId?: string; // remind when entering this location area
   subtasks?: SubTask[];
   docs?: DocLink[]; // attached documents
