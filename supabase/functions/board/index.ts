@@ -72,7 +72,7 @@ interface SyncBody {
   results?: Array<{ id: number; result: string }>;
   reset?: boolean; // "🔄 החלף מפתח": forget everything of this key
 }
-const KINDS = ['task', 'list', 'note', 'alarm'];
+const KINDS = ['task', 'list', 'note', 'alarm', 'exercise', 'workout', 'plan']; // fitness from 1.33.0
 
 async function appSync(req: Request): Promise<Response> {
   const key = req.headers.get('x-board-key');
@@ -101,8 +101,11 @@ async function appSync(req: Request): Promise<Response> {
   if (body.items) {
     const keep = new Set<string>();
     for (const c of pending ?? []) {
-      const id = (c.args as Record<string, unknown>)?.id ?? (c.args as Record<string, unknown>)?.task_id ?? (c.args as Record<string, unknown>)?.alarm_id;
+      const ca = (c.args ?? {}) as Record<string, any>;
+      const id = ca.id ?? ca.task_id ?? ca.alarm_id;
       if (id) keep.add(String(id));
+      if (ca.exercise_id) keep.add(String(ca.exercise_id));
+      for (const e of ca.new_exercises ?? []) if (e?.id) keep.add(String(e.id));
     }
     for (const kind of KINDS) {
       const list = body.items[kind];
@@ -290,8 +293,131 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: { alarm_id: { type: 'string' } }, required: ['alarm_id'] },
     annotations: { readOnlyHint: false, destructiveHint: true, title: 'מחק שעון מעורר' },
   },
+  {
+    name: 'list_exercises',
+    description:
+      'Fitness tab: the user\'s exercises (name, muscle group, rest between sets in seconds), with how many times each was logged and the last date. Use the exact names when logging.',
+    inputSchema: { type: 'object', properties: { group: { type: 'string', description: 'only this muscle group (חזה, גב, רגליים…)' } } },
+    annotations: { readOnlyHint: true, title: 'תרגילים' },
+  },
+  {
+    name: 'get_workout_log',
+    description:
+      'Fitness tab: the workout journal by date: for each day the exercises with their sets (reps, weight kg, warm-up, how it felt: 1 easy, 2 ok, 3 hard) and notes. Default: the last 30 days.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        range: { type: 'string', description: 'today | this_week | last_7_days | last_30_days | this_month | last_90_days | all', default: 'last_30_days' },
+        from: { type: 'string', description: 'optional YYYY-MM-DD, instead of range' },
+        to: { type: 'string', description: 'optional YYYY-MM-DD (inclusive), with from' },
+        exercise: { type: 'string', description: 'only this exercise (name)' },
+      },
+    },
+    annotations: { readOnlyHint: true, title: 'יומן אימונים' },
+  },
+  {
+    name: 'get_exercise_progress',
+    description:
+      'Fitness tab: progress of one exercise over time: per workout the heaviest set, total volume (kg × reps), estimated 1RM, and personal records. Warm-up sets are not counted.',
+    inputSchema: { type: 'object', properties: { exercise: { type: 'string', description: 'exercise name' } }, required: ['exercise'] },
+    annotations: { readOnlyHint: true, title: 'התקדמות בתרגיל' },
+  },
+  {
+    name: 'get_workout_plan',
+    description: 'Fitness tab: the saved workout plan (days with exercises, sets and reps) and its calendar schedule (which weekday each plan day is, from/until dates), plus what is planned today.',
+    inputSchema: { type: 'object', properties: {} },
+    annotations: { readOnlyHint: true, title: 'תוכנית אימון' },
+  },
+  {
+    name: 'create_exercise',
+    description: 'Fitness tab: add an exercise to the user\'s list ("התרגילים שלי").',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Hebrew name, as the user calls it' },
+        group: { type: 'string', description: 'muscle group: חזה / גב / רגליים / כתפיים / ידיים / בטן / אירובי' },
+        en: { type: 'string', description: 'English name (for YouTube search)' },
+        rest_sec: { type: 'integer', minimum: 10, maximum: 600, description: 'rest between sets, seconds' },
+      },
+      required: ['name'],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, title: 'הוסף תרגיל' },
+  },
+  {
+    name: 'log_workout',
+    description:
+      'Fitness tab: write sets of one exercise in the workout journal (adds to that day\'s entry if there is one). A new exercise name is added to the list. date YYYY-MM-DD, default today.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        exercise: { type: 'string', description: 'exercise name (prefer an existing name from list_exercises)' },
+        group: { type: 'string', description: 'muscle group, for a new exercise' },
+        date: { type: 'string', description: 'YYYY-MM-DD' },
+        sets: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 30,
+          items: {
+            type: 'object',
+            properties: {
+              reps: { type: 'integer', minimum: 0, maximum: 1000 },
+              weight: { type: 'number', minimum: 0, maximum: 1000, description: 'kg' },
+              warmup: { type: 'boolean' },
+            },
+            required: ['reps'],
+          },
+        },
+        note: { type: 'string' },
+      },
+      required: ['exercise', 'sets'],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, title: 'רשום אימון' },
+  },
+  {
+    name: 'save_workout_plan',
+    description:
+      'Fitness tab: save a workout plan you built for the user (replaces the current plan; the user can undo). Exercises not in the user\'s list are added. Optionally put it on the fitness calendar: weekdays gives, for each plan day in order, its weekday (0=Sunday..6=Saturday, -1 = not scheduled), from the date "from" (default today) until "until" (optional). Prefer the user\'s existing exercise names. 3–7 exercises per day.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        days: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 7,
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string', description: 'e.g. "יום א׳ – חזה וכתפיים"' },
+              exercises: {
+                type: 'array',
+                minItems: 1,
+                maxItems: 12,
+                items: {
+                  type: 'object',
+                  properties: {
+                    name: { type: 'string', description: 'Hebrew exercise name' },
+                    en: { type: 'string', description: 'English name' },
+                    group: { type: 'string' },
+                    sets: { type: 'integer', minimum: 1, maximum: 10 },
+                    reps: { type: 'string', description: 'e.g. "8-12" or "30 שניות"' },
+                  },
+                  required: ['name', 'sets', 'reps'],
+                },
+              },
+            },
+            required: ['name', 'exercises'],
+          },
+        },
+        weekdays: { type: 'array', items: { type: 'integer', minimum: -1, maximum: 6 }, description: 'one per plan day: 0=Sunday..6=Saturday, -1 = not on the calendar' },
+        from: { type: 'string', description: 'YYYY-MM-DD' },
+        until: { type: 'string', description: 'YYYY-MM-DD' },
+      },
+      required: ['days'],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, title: 'שמור תוכנית אימון' },
+  },
 ];
-const WRITE_TOOLS = new Set(['create_task', 'complete_task', 'create_note', 'create_alarm', 'update_alarm', 'delete_alarm']);
+const WRITE_TOOLS = new Set(['create_task', 'complete_task', 'create_note', 'create_alarm', 'update_alarm', 'delete_alarm', 'create_exercise', 'log_workout', 'save_workout_plan']);
 
 async function items(owner: string, kind: string): Promise<any[]> {
   const { data } = await db.from('ai_items').select('data').eq('owner', owner).eq('kind', kind);
@@ -325,8 +451,61 @@ function rangeOf(a: Args, today: string): [string, string] | 'overdue' | 'no_dat
   }
 }
 
+
+// ------------------------------------------------------------------ fitness helpers (1.33.0)
+
+const norm = (x: unknown) => String(x ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+function findExercise(list: any[], name: string) {
+  const n = norm(name);
+  return list.find((e) => norm(e.name) === n) ?? list.find((e) => norm(e.en) === n && n) ?? null;
+}
+function logRange(a: Args, today: string): [string, string] {
+  if (a.from && YMD.test(a.from)) return [a.from, a.to && YMD.test(a.to) ? a.to : today];
+  switch (a.range) {
+    case 'today':
+      return [today, today];
+    case 'this_week':
+      return [addDays(today, -weekday(today)), today];
+    case 'last_7_days':
+      return [addDays(today, -6), today];
+    case 'this_month':
+      return [today.slice(0, 8) + '01', today];
+    case 'last_90_days':
+      return [addDays(today, -89), today];
+    case 'all':
+      return ['0000-00-00', '9999-12-31'];
+    default:
+      return [addDays(today, -29), today];
+  }
+}
+const workSets = (sets: any[]) => (sets ?? []).filter((x) => !x.warmup && Number(x.reps) > 0);
+function planToday(plan: any, ymd: string) {
+  const sc = plan?.schedule;
+  if (!sc || !Array.isArray(sc.weekdays) || !plan?.days) return null;
+  if (sc.from && ymd < sc.from) return null;
+  if (sc.until && ymd > sc.until) return null;
+  const i = sc.weekdays.findIndex((w: any) => w === weekday(ymd));
+  return i >= 0 ? plan.days[i]?.name ?? null : null;
+}
+
 const text = (o: unknown) => ({ content: [{ type: 'text', text: typeof o === 'string' ? o : JSON.stringify(o) }] });
 const fail = (msg: string) => ({ content: [{ type: 'text', text: msg }], isError: true });
+
+
+async function fitnessOverview(owner: string, today: string) {
+  const log = await items(owner, 'workout');
+  const plan = (await items(owner, 'plan'))[0];
+  if (!log.length && !plan && !(await items(owner, 'exercise')).length) return null;
+  const dates = [...new Set(log.map((w) => String(w.date)))].sort();
+  const weekStart = addDays(today, -weekday(today));
+  return {
+    workouts_this_week: dates.filter((d) => d >= weekStart && d <= today).length,
+    workouts_last_30_days: dates.filter((d) => d >= addDays(today, -29) && d <= today).length,
+    last_workout: dates[dates.length - 1] ?? null,
+    plan_days: plan?.days?.map((d: any) => d.name) ?? null,
+    planned_today: planToday(plan, today),
+  };
+}
 
 async function callTool(dev: Device, name: string, a: Args, source: string) {
   const tz = dev.tz || 'Asia/Jerusalem';
@@ -355,6 +534,7 @@ async function callTool(dev: Device, name: string, a: Args, source: string) {
         pinned_notes: notes.filter((n) => n.pinned).map((n) => n.title || String(n.text ?? '').slice(0, 40)),
         alarms: alarms.length,
         next_alarm: next ? { label: next.label, time: next.time, next_ring: next.nextRing } : null,
+        fitness: await fitnessOverview(dev.owner, today),
         can_change: dev.allow_write,
         last_sync_from_phone: dev.last_sync,
       });
@@ -386,6 +566,73 @@ async function callTool(dev: Device, name: string, a: Args, source: string) {
     }
     case 'list_alarms':
       return text({ now, alarms: await items(dev.owner, 'alarm') });
+    case 'list_exercises': {
+      let ex = await items(dev.owner, 'exercise');
+      if (a.group) ex = ex.filter((e) => String(e.group ?? '').includes(String(a.group)));
+      const log = await items(dev.owner, 'workout');
+      const stat = new Map<string, { n: number; last: string }>();
+      for (const w of log) {
+        const s0 = stat.get(w.exerciseId) ?? { n: 0, last: '' };
+        s0.n++;
+        if (String(w.date) > s0.last) s0.last = String(w.date);
+        stat.set(w.exerciseId, s0);
+      }
+      ex.sort((x, y) => String(x.group ?? '').localeCompare(String(y.group ?? '')) || String(x.name).localeCompare(String(y.name)));
+      return text({
+        count: ex.length,
+        exercises: ex.map((e) => ({ ...e, times_logged: stat.get(e.id)?.n ?? 0, last_date: stat.get(e.id)?.last || undefined })),
+      });
+    }
+    case 'get_workout_log': {
+      const [from, to] = logRange(a, today);
+      let log = (await items(dev.owner, 'workout')).filter((w) => w.date >= from && w.date <= to);
+      if (a.exercise) {
+        const q = norm(a.exercise);
+        log = log.filter((w) => norm(w.exercise).includes(q));
+      }
+      const byDate = new Map<string, any[]>();
+      for (const w of log) byDate.set(w.date, [...(byDate.get(w.date) ?? []), { exercise: w.exercise, group: w.group, sets: w.sets, note: w.note }]);
+      const days = [...byDate.entries()].sort((x, y) => y[0].localeCompare(x[0])).map(([date, exercises]) => ({ date, weekday: DAY_NAMES[weekday(date)], exercises }));
+      return text({ now, from, to, workout_days: days.length, days });
+    }
+    case 'get_exercise_progress': {
+      const ex = findExercise(await items(dev.owner, 'exercise'), String(a.exercise ?? ''));
+      const log = (await items(dev.owner, 'workout'))
+        .filter((w) => (ex ? w.exerciseId === ex.id : norm(w.exercise) === norm(a.exercise)))
+        .sort((x, y) => String(x.date).localeCompare(String(y.date)));
+      if (!log.length) return text(`No journal entries for "${a.exercise}". Call list_exercises for the exact names.`);
+      let bestW = 0, bestRM = 0, bestVol = 0;
+      const sessions = log.map((w) => {
+        const sets = workSets(w.sets);
+        const top = sets.reduce((m: any, x: any) => (!m || (x.weight ?? 0) > (m.weight ?? 0) || ((x.weight ?? 0) === (m.weight ?? 0) && x.reps > m.reps) ? x : m), null);
+        const vol = sets.reduce((v: number, x: any) => v + (x.weight ?? 0) * x.reps, 0);
+        const rm = sets.reduce((v: number, x: any) => Math.max(v, (x.weight ?? 0) * (1 + x.reps / 30)), 0);
+        const rec: string[] = [];
+        if ((top?.weight ?? 0) > bestW) { bestW = top.weight; rec.push('weight'); }
+        if (rm > bestRM + 0.01) { bestRM = rm; rec.push('1rm'); }
+        if (vol > bestVol) { bestVol = vol; rec.push('volume'); }
+        return { date: w.date, sets: sets.length, top_set: top ? { reps: top.reps, weight: top.weight } : null, volume_kg: Math.round(vol), est_1rm: Math.round(rm * 10) / 10, new_records: rec.length && log.length > 1 ? rec : undefined };
+      });
+      return text({ exercise: ex?.name ?? a.exercise, group: ex?.group, workouts: sessions.length, best: { weight: bestW, est_1rm: Math.round(bestRM * 10) / 10, volume_kg: Math.round(bestVol) }, sessions: sessions.slice(-60) });
+    }
+    case 'get_workout_plan': {
+      const plan = (await items(dev.owner, 'plan'))[0];
+      if (!plan?.days?.length) return text('There is no saved workout plan. You can build one with save_workout_plan.');
+      const sc = plan.schedule;
+      const weekEnd = addDays(today, 6);
+      const upcoming: any[] = [];
+      for (let d = today; d <= weekEnd; d = addDays(d, 1)) {
+        const n = planToday(plan, d);
+        if (n) upcoming.push({ date: d, weekday: DAY_NAMES[weekday(d)], plan_day: n });
+      }
+      return text({
+        now,
+        days: plan.days,
+        schedule: sc ? { ...sc, weekday_names: (sc.weekdays ?? []).map((w: any) => (w === null || w === undefined ? null : DAY_NAMES[w])) } : null,
+        planned_today: planToday(plan, today),
+        next_7_days: upcoming,
+      });
+    }
   }
 
   // ---- changes: queued for the phone, shown at once in the cloud copy
@@ -454,6 +701,73 @@ async function callTool(dev: Device, name: string, a: Args, source: string) {
       delete preview.data.alarm_id;
       done = `Alarm "${al.label || al.time}" updated`;
     }
+  } else if (name === 'create_exercise') {
+    const nm = String(a.name ?? '').trim().slice(0, 80);
+    if (!nm) return fail('name is required');
+    const exs = await items(dev.owner, 'exercise');
+    if (findExercise(exs, nm)) return fail(`"${nm}" is already in the list.`);
+    const id = newId();
+    args = { id, name: nm, group: a.group ? String(a.group).slice(0, 40) : undefined, en: a.en ? String(a.en).slice(0, 80) : undefined, restSec: a.rest_sec ? Math.max(10, Math.min(600, Number(a.rest_sec))) : undefined };
+    preview = { kind: 'exercise', id, data: { ...args, pending: true } };
+    done = `Exercise "${nm}" sent to the phone`;
+  } else if (name === 'log_workout') {
+    const nm = String(a.exercise ?? '').trim().slice(0, 80);
+    if (!nm) return fail('exercise is required');
+    const date = a.date || today;
+    if (!YMD.test(date)) return fail('date must be YYYY-MM-DD');
+    if (date > today) return fail('date cannot be in the future');
+    const sets = (Array.isArray(a.sets) ? a.sets : [])
+      .slice(0, 30)
+      .map((x: any) => ({ reps: Math.max(0, Math.round(Number(x?.reps) || 0)), weight: x?.weight != null && Number(x.weight) > 0 ? Math.round(Number(x.weight) * 100) / 100 : undefined, warmup: x?.warmup ? true : undefined }))
+      .filter((x: any) => x.reps > 0);
+    if (!sets.length) return fail('sets need reps');
+    const exs = await items(dev.owner, 'exercise');
+    let ex = findExercise(exs, nm);
+    const newEx = ex ? null : { id: newId(), name: nm, group: a.group ? String(a.group).slice(0, 40) : undefined };
+    if (newEx) ex = newEx;
+    const existing = (await items(dev.owner, 'workout')).find((w) => w.exerciseId === ex.id && w.date === date);
+    const id = existing?.id ?? newId();
+    args = { id, date, exercise_id: ex.id, sets, note: a.note ? String(a.note).slice(0, 500) : undefined, new_exercises: newEx ? [newEx] : undefined };
+    preview = { kind: 'workout', id, data: { id, date, exerciseId: ex.id, exercise: ex.name, group: ex.group, sets: [...(existing?.sets ?? []), ...sets], note: args.note ?? existing?.note, pending: true } };
+    if (newEx) await db.from('ai_items').upsert({ owner: dev.owner, kind: 'exercise', id: newEx.id, data: { ...newEx, pending: true }, updated_at: new Date().toISOString() });
+    done = `${sets.length} sets of "${ex.name}" on ${date} sent to the phone${newEx ? ' (new exercise added)' : ''}`;
+  } else if (name === 'save_workout_plan') {
+    const rawDays = Array.isArray(a.days) ? a.days.slice(0, 7) : [];
+    const days = rawDays
+      .map((d: any) => ({
+        name: String(d?.name ?? '').trim().slice(0, 80),
+        exercises: (Array.isArray(d?.exercises) ? d.exercises : [])
+          .slice(0, 12)
+          .map((e: any) => ({
+            name: String(e?.name ?? '').trim().slice(0, 80),
+            en: e?.en ? String(e.en).slice(0, 80) : undefined,
+            group: e?.group ? String(e.group).slice(0, 40) : undefined,
+            sets: Math.max(1, Math.min(10, Math.round(Number(e?.sets) || 3))),
+            reps: String(e?.reps ?? '8-12').slice(0, 30),
+          }))
+          .filter((e: any) => e.name),
+      }))
+      .filter((d: any) => d.name && d.exercises.length);
+    if (!days.length) return fail('days with exercises are required');
+    let schedule: any = undefined;
+    if (Array.isArray(a.weekdays) && a.weekdays.some((w: any) => Number.isInteger(w))) {
+      if (a.from && !YMD.test(a.from)) return fail('from must be YYYY-MM-DD');
+      if (a.until && !YMD.test(a.until)) return fail('until must be YYYY-MM-DD');
+      schedule = {
+        weekdays: days.map((_: any, i: number) => (Number.isInteger(a.weekdays[i]) && a.weekdays[i] >= 0 && a.weekdays[i] <= 6 ? a.weekdays[i] : null)),
+        from: a.from || today,
+        until: a.until || undefined,
+      };
+    }
+    const exs = await items(dev.owner, 'exercise');
+    const newEx: any[] = [];
+    for (const d of days)
+      for (const e of d.exercises)
+        if (!findExercise(exs, e.name) && !findExercise(newEx, e.name)) newEx.push({ id: newId(), name: e.name, en: e.en, group: e.group });
+    args = { id: 'plan', days, schedule, new_exercises: newEx.length ? newEx : undefined };
+    preview = { kind: 'plan', id: 'plan', data: { id: 'plan', days, schedule, pending: true } };
+    for (const e of newEx) await db.from('ai_items').upsert({ owner: dev.owner, kind: 'exercise', id: e.id, data: { ...e, pending: true }, updated_at: new Date().toISOString() });
+    done = `Workout plan (${days.length} days${schedule ? ', on the calendar' : ''}) sent to the phone${newEx.length ? `; ${newEx.length} new exercises added` : ''}`;
   } else {
     return fail('unknown tool');
   }
@@ -507,9 +821,9 @@ async function mcp(req: Request, key: string): Promise<Response> {
         return ok({
           protocolVersion: v,
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: 'yoman-shulchan-avoda', title: 'יומן ושולחן עבודה', version: '1.31.0' },
+          serverInfo: { name: 'yoman-shulchan-avoda', title: 'יומן ושולחן עבודה', version: '1.33.0' },
           instructions:
-            "Personal Hebrew Android app 'יומן ושולחן עבודה' (tasks, notes, alarm clocks). Call get_overview first for today's date in the user's time zone. Answer in Hebrew. Changes are queued to the phone and can be undone there.",
+            "Personal Hebrew Android app 'יומן ושולחן עבודה' (tasks, notes, alarm clocks, fitness: exercises, workout journal, workout plan). Call get_overview first for today's date in the user's time zone. Answer in Hebrew. Changes are queued to the phone and can be undone there.",
         });
       }
       case 'ping':

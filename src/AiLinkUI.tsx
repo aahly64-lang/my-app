@@ -21,7 +21,7 @@ export const AI_LINK_HOWTO =
   '2. חזרה ל-Apps & Connectors ← Create (צור).\n' +
   '3. שם: יומן ושולחן עבודה. MCP Server URL: להדביק את הכתובת. Authentication: No authentication. לסמן שאתה סומך ← Create.\n' +
   '4. בצ\'אט: + ← Developer mode ← לבחור "יומן ושולחן עבודה".\n\n' +
-  'אחר כך אפשר לשאול למשל: "מה המשימות שלי השבוע?", "תוסיף משימה לקנות חלב מחר ב-9", "תעביר את השעון של 6:30 ל-7".';
+  'אחר כך אפשר לשאול למשל: "מה המשימות שלי השבוע?", "תוסיף משימה לקנות חלב מחר ב-9", "תעביר את השעון של 6:30 ל-7", "איך התקדמתי בלחיצת חזה?", "תבנה לי תוכנית אימון ל-3 ימים בשבוע".';
 
 function ago(at?: number): string {
   if (!at) return 'עוד לא';
@@ -58,7 +58,7 @@ export function AiLinkSettings({ styles, visible }: { styles: Styles; visible: b
   const copy = async (key = cfg.key) => {
     if (!key) return;
     await Clipboard.setStringAsync(mcpUrl(key));
-    Alert.alert(TITLE, '📋 הכתובת הועתקה.\nאל תשתף אותה עם אף אחד – מי שיש לו אותה יכול לראות את המשימות, הפתקים והשעונים שלך.', [
+    Alert.alert(TITLE, '📋 הכתובת הועתקה.\nאל תשתף אותה עם אף אחד – מי שיש לו אותה יכול לראות את המשימות, הפתקים, השעונים והאימונים שלך.', [
       { text: 'סגור', style: 'cancel' },
       { text: '📖 איך מחברים', onPress: howto },
     ]);
@@ -87,9 +87,9 @@ export function AiLinkSettings({ styles, visible }: { styles: Styles; visible: b
   const askOn = () =>
     Alert.alert(
       TITLE,
-      'המשימות, הפתקים והשעונים יישמרו גם בענן (Supabase, בחינם), כדי ש-Claude ו-ChatGPT יוכלו לקרוא אותם.\n\n' +
+      'המשימות, הפתקים, השעונים והאימונים יישמרו גם בענן (Supabase, בחינם), כדי ש-Claude ו-ChatGPT יוכלו לקרוא אותם.\n\n' +
         'לא נשלחים: פתקים נעולים, פתקים שנמחקו, מסמכים, מיקומים ומפתח ה-AI.\n\n' +
-        'לאפשר להם גם לשנות (להוסיף משימות ופתקים, לסמן בוצע, לשנות שעונים)? כל שינוי יופיע כאן עם כפתור ביטול.',
+        'לאפשר להם גם לשנות (להוסיף משימות ופתקים, לסמן בוצע, לשנות שעונים, לרשום אימונים ולבנות תוכנית אימון)? כל שינוי יופיע כאן עם כפתור ביטול.',
       [
         { text: 'ביטול', style: 'cancel' },
         { text: 'רק לקרוא', onPress: () => turnOn(false) },
@@ -150,7 +150,7 @@ export function AiLinkSettings({ styles, visible }: { styles: Styles; visible: b
     <>
       <Text style={styles.section}>{TITLE}</Text>
       <Text style={styles.intro}>
-        מאפשר ל-Claude ול-ChatGPT לקרוא את המשימות, הפתקים והשעונים שלך, לסכם (למשל "מה יש לי השבוע"), ואם תרצה גם להוסיף ולשנות.
+        מאפשר ל-Claude ול-ChatGPT לקרוא את המשימות, הפתקים, השעונים והאימונים שלך, לסכם (למשל "מה יש לי השבוע"), ואם תרצה גם להוסיף ולשנות.
         המידע נשמר בפרויקט חינמי שלך ב-Supabase. פתקים נעולים לא נשלחים.
       </Text>
       {on ? (
@@ -162,7 +162,7 @@ export function AiLinkSettings({ styles, visible }: { styles: Styles; visible: b
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
             <View style={{ flex: 1 }}>
               <Text style={styles.stepTitle}>✏️ מותר גם לשנות</Text>
-              <Text style={[styles.intro, { marginBottom: 0 }]}>להוסיף משימות ופתקים, לסמן בוצע, להוסיף/לשנות/לכבות שעונים</Text>
+              <Text style={[styles.intro, { marginBottom: 0 }]}>להוסיף משימות ופתקים, לסמן בוצע, להוסיף/לשנות/לכבות שעונים, לרשום אימונים ולבנות תוכנית אימון</Text>
             </View>
             <Switch trackColor={{ false: c.switchOff, true: c.accent }} thumbColor="#FFFFFF" value={!!cfg.allowWrite} onValueChange={setWrite} />
           </View>

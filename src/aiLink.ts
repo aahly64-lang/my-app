@@ -7,6 +7,14 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   ALARMS_KEY,
   AlarmClock,
+  EXERCISES_KEY,
+  Exercise,
+  WORKOUT_LOG_KEY,
+  WorkoutEntry,
+  loadExercises,
+  loadWorkoutLog,
+  saveExercises,
+  saveWorkoutLog,
   STORAGE_KEY,
   StickyNote,
   TASKS_KEY,
@@ -24,6 +32,8 @@ import {
 } from './storage';
 import { alarmNextAt, alarmRingId, cancelRing, scheduleAlarmClock, taskRingId } from './rings';
 import { doneThisTime, hasRepeat, nextRepeatDue, repeatSummary, scheduleTaskReminder } from './repeat';
+import { loadPlanSchedule, loadWorkoutPlan, savePlanSchedule, saveWorkoutPlan } from './workoutPlan';
+import { refreshMorning } from './morning';
 
 export const AI_LINK_BASE = 'https://nuceplkxlbtezwslhumj.supabase.co/functions/v1/board';
 const CFG_KEY = '@avi_ailink_v1';
@@ -45,10 +55,11 @@ export interface AiChanged {
   tasks?: boolean;
   notes?: boolean;
   alarms?: boolean;
+  fitness?: boolean; // exercises, workout journal, workout plan (1.33.0)
 }
 /** One applied change, kept for "↩ בטל". before = the item before (null = it was new). */
 interface UndoEntry {
-  kind: 'task' | 'note' | 'alarm';
+  kind: 'task' | 'note' | 'alarm' | 'exercise' | 'workout' | 'plan';
   id: string;
   before: unknown | null;
 }
@@ -169,7 +180,26 @@ async function snapshot() {
       nextRing: at ? localStamp(at) : undefined,
     };
   });
-  return { task: tasks, list: lists.map((l) => ({ id: l.id, name: l.name })), note: notes, alarm: alarms };
+  // fitness (1.33.0): exercises, the workout journal (newest 3000 entries) and the workout plan
+  const exList = await loadExercises();
+  const exById = new Map(exList.map((e) => [e.id, e]));
+  const exercise = exList.map((e) => ({ id: e.id, name: e.name, en: e.en || undefined, group: e.group || undefined, restSec: e.restSec || undefined }));
+  const workout = (await loadWorkoutLog())
+    .slice()
+    .sort((x, y) => y.date.localeCompare(x.date))
+    .slice(0, 3000)
+    .map((w) => ({
+      id: w.id,
+      date: w.date,
+      exerciseId: w.exerciseId,
+      exercise: exById.get(w.exerciseId)?.name ?? '?',
+      group: exById.get(w.exerciseId)?.group || undefined,
+      sets: w.sets.map((x) => ({ reps: x.reps, weight: x.weight, warmup: x.warmup || undefined, feel: x.feel })),
+      note: w.note || undefined,
+    }));
+  const days = await loadWorkoutPlan();
+  const plan = days?.length ? [{ id: 'plan', days, schedule: (await loadPlanSchedule()) ?? undefined }] : [];
+  return { task: tasks, list: lists.map((l) => ({ id: l.id, name: l.name })), note: notes, alarm: alarms, exercise, workout, plan };
 }
 
 // ------------------------------------------------------------------ applying the AI's changes
@@ -190,8 +220,28 @@ async function apply(cmds: Command[]): Promise<{ results: { id: number; result: 
   const board = (await loadBoard()) ?? {};
   let notes: StickyNote[] = board.notes ?? [];
   let alarms = await loadAlarmClocks();
+  let exercises = await loadExercises();
+  let wlog = await loadWorkoutLog();
+  let planOut: { days: any; schedule: any } | null = null;
   const today = localDateString();
   const changed: AiChanged = {};
+  /** adds the exercises a command brings along (by name: an existing one is reused); returns new id → real id */
+  const addExercises = (list: any[] | undefined, n: AiNotice) => {
+    const idOf = new Map<string, string>();
+    for (const e of list ?? []) {
+      const same = exercises.find((x) => x.name.trim() === String(e.name).trim());
+      if (same) {
+        idOf.set(e.id, same.id);
+        continue;
+      }
+      const ex: Exercise = { id: e.id, name: String(e.name), en: e.en || undefined, group: e.group || undefined, createdAt: Date.now() };
+      exercises = [...exercises, ex];
+      idOf.set(e.id, ex.id);
+      n.undo.push({ kind: 'exercise', id: ex.id, before: null });
+      changed.fitness = true;
+    }
+    return idOf;
+  };
   const results: { id: number; result: string }[] = [];
   const bySource = new Map<string, AiNotice>();
   const toSchedule: { tasks: Task[]; alarms: AlarmClock[]; cancel: string[] } = { tasks: [], alarms: [], cancel: [] };
@@ -293,6 +343,35 @@ async function apply(cmds: Command[]): Promise<{ results: { id: number; result: 
         n.undo.push({ kind: 'alarm', id: old.id, before: old });
         changed.alarms = true;
         line = `🗑 נמחק שעון: ${hhmm(old.hour, old.minute)}${old.label ? ' ' + old.label : ''}`;
+      } else if (c.action === 'create_exercise') {
+        if (exercises.some((x) => x.id === a.id || x.name.trim() === String(a.name).trim())) throw new Error('כבר קיים');
+        const ex: Exercise = { id: a.id, name: String(a.name), en: a.en || undefined, group: a.group || undefined, restSec: a.restSec || undefined, createdAt: Date.now() };
+        exercises = [...exercises, ex];
+        n.undo.push({ kind: 'exercise', id: ex.id, before: null });
+        changed.fitness = true;
+        line = `🏋️ תרגיל חדש: ${ex.name}${ex.group ? ` (${ex.group})` : ''}`;
+      } else if (c.action === 'log_workout') {
+        const idOf = addExercises(a.new_exercises, n);
+        const exId = idOf.get(a.exercise_id) ?? a.exercise_id;
+        const ex = exercises.find((x) => x.id === exId);
+        if (!ex) throw new Error('התרגיל לא נמצא');
+        const sets = (Array.isArray(a.sets) ? a.sets : []).map((x: any) => ({ reps: Number(x.reps) || 0, weight: x.weight || undefined, warmup: x.warmup || undefined }));
+        const old = wlog.find((w) => w.id === a.id) ?? wlog.find((w) => w.exerciseId === ex.id && w.date === a.date);
+        const entry: WorkoutEntry = old
+          ? { ...old, sets: [...old.sets, ...sets], note: a.note ? (old.note ? old.note + '\n' + a.note : a.note) : old.note, at: Date.now() }
+          : { id: a.id, date: a.date, exerciseId: ex.id, sets, note: a.note || undefined, at: Date.now() };
+        wlog = old ? wlog.map((w) => (w.id === old.id ? entry : w)) : [...wlog, entry];
+        n.undo.push({ kind: 'workout', id: entry.id, before: old ?? null });
+        changed.fitness = true;
+        const st = sets.map((x: any) => `${x.reps}${x.weight ? '×' + x.weight : ''}`).join(', ');
+        line = `🏋️ ${ex.name} (${String(a.date).split('-').reverse().slice(0, 2).join('/')}): ${st}`;
+      } else if (c.action === 'save_workout_plan') {
+        if (!Array.isArray(a.days) || !a.days.length) throw new Error('תוכנית ריקה');
+        addExercises(a.new_exercises, n);
+        if (!n.undo.some((u) => u.kind === 'plan')) n.undo.push({ kind: 'plan', id: 'plan', before: planOut ?? { days: await loadWorkoutPlan(), schedule: await loadPlanSchedule() } });
+        planOut = { days: a.days, schedule: a.schedule ?? null };
+        changed.fitness = true;
+        line = `📋 תוכנית אימון חדשה: ${a.days.length} ימים${a.schedule ? ' (בלוח השנה)' : ''}`;
       } else throw new Error('פעולה לא מוכרת');
       n.lines.push(line);
       results.push({ id: c.id, result: 'ok' });
@@ -304,11 +383,26 @@ async function apply(cmds: Command[]): Promise<{ results: { id: number; result: 
   if (changed.tasks) await saveTasks(tasks);
   if (changed.notes) await saveBoard({ ...board, notes });
   if (changed.alarms) await saveAlarmClocks(alarms);
+  if (changed.fitness) {
+    await saveExercises(exercises);
+    await saveWorkoutLog(wlog);
+    if (planOut) await putPlan(planOut);
+  }
   for (const id of toSchedule.cancel) cancelRing(id);
   for (const t of toSchedule.tasks) await scheduleTaskReminder(t).catch(() => {});
   for (const al of toSchedule.alarms) await scheduleAlarmClock(al).catch(() => 0);
   const notices = [...bySource.values()].filter((x) => x.lines.length);
   return { results, changed, notices };
+}
+
+/** Saves a plan and its calendar schedule (a new plan clears the old schedule). */
+async function putPlan(p: { days: any; schedule: any } | null) {
+  if (!p?.days?.length) await saveWorkoutPlan(null);
+  else {
+    await saveWorkoutPlan(p.days);
+    if (p.schedule) await savePlanSchedule(p.schedule);
+  }
+  await refreshMorning().catch(() => {});
 }
 
 async function loadNotices(): Promise<AiNotice[]> {
@@ -336,10 +430,23 @@ export async function undoNotices(batches: number[]): Promise<AiChanged> {
   const board = (await loadBoard()) ?? {};
   let notes = board.notes ?? [];
   let alarms = await loadAlarmClocks();
+  let exercises = await loadExercises();
+  let wlog = await loadWorkoutLog();
+  let plan: { days: any; schedule: any } | null | undefined;
   const changed: AiChanged = {};
   const entries = picked.flatMap((n) => n.undo).reverse();
   for (const u of entries) {
-    if (u.kind === 'task') {
+    if (u.kind === 'exercise') {
+      // only if nothing in the journal uses it by now
+      if (!u.before && !wlog.some((w) => w.exerciseId === u.id)) exercises = exercises.filter((x) => x.id !== u.id);
+      changed.fitness = true;
+    } else if (u.kind === 'workout') {
+      wlog = u.before ? wlog.map((w) => (w.id === u.id ? (u.before as WorkoutEntry) : w)) : wlog.filter((w) => w.id !== u.id);
+      changed.fitness = true;
+    } else if (u.kind === 'plan') {
+      plan = (u.before as any) ?? null;
+      changed.fitness = true;
+    } else if (u.kind === 'task') {
       tasks = u.before ? (tasks.some((t) => t.id === u.id) ? tasks.map((t) => (t.id === u.id ? (u.before as Task) : t)) : [u.before as Task, ...tasks]) : tasks.filter((t) => t.id !== u.id);
       changed.tasks = true;
       cancelRing(taskRingId(u.id));
@@ -361,6 +468,11 @@ export async function undoNotices(batches: number[]): Promise<AiChanged> {
   if (changed.tasks) await saveTasks(tasks);
   if (changed.notes) await saveBoard({ ...board, notes });
   if (changed.alarms) await saveAlarmClocks(alarms);
+  if (changed.fitness) {
+    await saveWorkoutLog(wlog);
+    await saveExercises(exercises);
+    if (plan !== undefined) await putPlan(plan);
+  }
   await saveNotices(all.filter((n) => !batches.includes(n.batch)));
   return changed;
 }
@@ -394,15 +506,18 @@ export function syncAiLink(opts: { background?: boolean } = {}): Promise<AiChang
           if (r.changed.tasks) total.tasks = true;
           if (r.changed.notes) total.notes = true;
           if (r.changed.alarms) total.alarms = true;
+          if (r.changed.fitness) total.fitness = true;
           if (r.notices.length) await saveNotices([...(await loadNotices()), ...r.notices]);
         } else {
           out = cmds.map((c) => ({ id: c.id, result: 'refused: changes are turned off in the app' }));
         }
         cfg = await updateAiLink({ results: out });
       }
-      if (opts.background && (total.tasks || total.notes || total.alarms)) {
+      if (opts.background && (total.tasks || total.notes || total.alarms || total.fitness)) {
         const prev = cfg.bgChanged ?? {};
-        await updateAiLink({ bgChanged: { tasks: prev.tasks || total.tasks, notes: prev.notes || total.notes, alarms: prev.alarms || total.alarms } });
+        await updateAiLink({
+          bgChanged: { tasks: prev.tasks || total.tasks, notes: prev.notes || total.notes, alarms: prev.alarms || total.alarms, fitness: prev.fitness || total.fitness },
+        });
       }
     } catch (e: any) {
       await updateAiLink({ lastError: e?.name === 'AbortError' ? 'אין חיבור לשרת' : String(e?.message ?? e) });
@@ -422,9 +537,9 @@ export async function takeBackgroundChanges(): Promise<AiChanged> {
   return cfg.bgChanged;
 }
 
-// The copy in the cloud follows the phone: a few seconds after tasks, notes, lists or alarms are saved.
+// The copy in the cloud follows the phone: a few seconds after tasks, notes, lists, alarms or fitness data are saved.
 let timer: ReturnType<typeof setTimeout> | null = null;
-const FOLLOW = new Set([TASKS_KEY, STORAGE_KEY, ALARMS_KEY, TASK_LISTS_KEY]);
+const FOLLOW = new Set([TASKS_KEY, STORAGE_KEY, ALARMS_KEY, TASK_LISTS_KEY, EXERCISES_KEY, WORKOUT_LOG_KEY]);
 onStorageSave((key) => {
   if (!FOLLOW.has(key)) return;
   if (timer) clearTimeout(timer);
