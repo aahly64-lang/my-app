@@ -1,5 +1,7 @@
 // The geofence background task must be defined before the app is registered.
 import './src/geoTask';
+// ✨ Claude / ChatGPT link: push + background sync tasks
+import './src/aiLinkTask';
 import { I18nManager } from 'react-native';
 import { registerRootComponent } from 'expo';
 import App from './App';

@@ -602,3 +602,16 @@ AI Studio נותן מאמצע 2026 מפתחות שמתחילים ב-"AQ." – 1.
 - שורת משימה: רקע אטום (c.bg) מאחורי השורה + activeOpacity 0.7 – בלחיצה לא רואים יותר את כפתורי ההחלקה דרכה.
 - החלקות (אבי): ימינה (האצבע זזה ימינה) = ✕ אדום, מחיקה מיד עם "בטל"; שמאלה = ✓ ירוק, בוצע (↩ במשימה שבוצעה). "⏭ דחה" נשאר רק בלחיצה ארוכה. לחיצה רגילה = חלון המשימה, לחיצה ארוכה = התפריט (בלי שינוי).
 - לא נבדק בטלפון – tsc + export בלבד.
+
+## גרסה 1.31.0 (05/12/2026) – ✨ חיבור ל-Claude ו-ChatGPT
+- אבי ביקש ש-Claude ו-ChatGPT יוכלו לקרוא, לסכם וגם לשנות את המידע באפליקציה (בחר "דרך א' – Supabase, הכול בבת אחת", אושר "יאללה תתחיל").
+- ענן: פרויקט Supabase חינמי חדש בחשבון של אבי – `personal-board-ai` (id `nuceplkxlbtezwslhumj`, פרנקפורט, ארגון Free בלי כרטיס). טבלאות `ai_devices`, `ai_items`, `ai_commands` – RLS פעיל בלי policies (רק הפונקציה עם מפתח השירות ניגשת). הפרויקט הישן (Tokyo, מושבת) לא נגעתי בו.
+- Edge Function `board` (קוד במאגר: `supabase/functions/board/index.ts`, פריסה דרך מחבר Supabase, verify_jwt=false – אימות משלה):
+  - `/app/register` – מפתח אישי אקראי (`pb_…`, 32 בתים). בשרת נשמר רק sha256 שלו.
+  - `/app/sync` (כותרת `x-board-key`) – הטלפון שולח עותק של משימות/רשימות/פתקים/שעונים ומקבל שינויים שמחכים; מחזיר תוצאות. `reset` מוחק הכול.
+  - `/mcp/<key>` – שרת MCP (Streamable HTTP, JSON בלי session). כלים: get_overview, list_tasks (today/tomorrow/this_week/next_7_days/this_month/next_30_days/overdue/no_date/from-to), list_notes, list_alarms, create_task, complete_task, create_note, create_alarm, update_alarm, delete_alarm. שינויים מותרים רק כש"מותר גם לשנות" דולק בטלפון.
+  - דחיפה (FCM v1) מוכנה בקוד – נדלקת כשמגדירים את הסוד `FIREBASE_SERVICE_ACCOUNT` בפונקציה ו-google-services.json באפליקציה (שלב הבא, צריך את אבי ליצירת פרויקט Firebase בלי חיוב).
+- אפליקציה: `src/aiLink.ts` (עותק לענן, החלת שינויים על האחסון + תזמון צלצולים/תזכורות, "↩ בטל"), `src/aiLinkTask.ts` (משימות רקע: expo-background-fetch כל ~15 דק' + push), `src/AiLinkUI.tsx` (הגדרות ⚙️ ← "✨ חיבור ל-Claude ו-ChatGPT": הפעל, מותר גם לשנות, 📋 העתק כתובת, 📖 איך מחברים, 🔄 עדכן, 🔑 החלף מפתח, ⏸ כבה ומחק). App.tsx: סנכרון בפתיחה, בחזרה לאפליקציה, כל דקה כשפתוחה; חלון "✨ שינויים מ-Claude" עם "↩ בטל".
+- לא נשלחים: פתקים נעולים, סל מחזור, מסמכים (רק שמות מצורפים למשימה), מיקומים, מפתח Gemini. העותק בענן מתעדכן 4 שניות אחרי כל שמירה.
+- תלות חדשה: expo-background-fetch ~13.0.6. tsconfig מחריג את תיקיית supabase.
+- נבדק: tsc, expo export, ובשרת – register/sync/initialize/list_tasks/create_alarm/מפתח שגוי (דרך pg_net). לא נבדק בטלפון, ולא נבדק עדיין מול Claude.ai/ChatGPT בפועל.

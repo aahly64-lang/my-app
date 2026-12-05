@@ -36,6 +36,7 @@ import {
 import { isHex } from './colorUtil';
 import { ColorPicker } from './ColorPicker';
 import { AiSettings } from './AiUI';
+import { AiLinkSettings } from './AiLinkUI';
 import { SoundKind, SoundSettings, loadSounds, saveSounds } from './storage';
 
 const TAB_NAMES: Record<string, string> = {
@@ -523,6 +524,8 @@ export default function SetupScreen({
           ))}
 
           <AiSettings styles={styles} visible={visible} />
+
+          <AiLinkSettings styles={styles} visible={visible} />
 
           <Text style={styles.section}>גיבוי ושחזור</Text>
           <Text style={styles.intro}>

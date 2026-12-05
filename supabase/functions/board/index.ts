@@ -1,0 +1,544 @@
+// "יומן ושולחן עבודה" ↔ Claude / ChatGPT (1.31.0)
+// One Edge Function:
+//   /board/app/register            → new personal key (the phone keeps it)
+//   /board/app/sync  (x-board-key) → phone sends its tasks/notes/alarms, gets the AI's pending changes
+//   /board/mcp/<key>               → MCP server (Streamable HTTP, stateless JSON) for Claude and ChatGPT
+// Tables: ai_devices, ai_items, ai_commands (RLS on, no policies: only this function's service key reaches them).
+import { createClient } from 'npm:@supabase/supabase-js@2';
+
+const db = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, {
+  auth: { persistSession: false },
+});
+
+const json = (body: unknown, status = 200, extra: Record<string, string> = {}) =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json; charset=utf-8', ...extra } });
+
+async function sha256(s: string): Promise<string> {
+  const b = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)));
+  return [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+}
+const b64url = (b: Uint8Array) => btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const newId = () => Date.now().toString(36) + '-' + b64url(crypto.getRandomValues(new Uint8Array(6)));
+const validKey = (k: string | null | undefined) => !!k && /^pb_[A-Za-z0-9_-]{40,}$/.test(k);
+
+interface Device {
+  owner: string;
+  allow_write: boolean;
+  push_token: string | null;
+  tz: string;
+  last_sync: string | null;
+}
+async function deviceFor(key: string): Promise<Device | null> {
+  if (!validKey(key)) return null;
+  const { data } = await db.from('ai_devices').select('*').eq('owner', await sha256(key)).maybeSingle();
+  return (data as Device) ?? null;
+}
+
+// ------------------------------------------------------------------ dates (the phone's time zone)
+
+function ymdIn(tz: string, d = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+}
+function addDays(ymd: string, n: number): string {
+  const d = new Date(ymd + 'T12:00:00Z');
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+const weekday = (ymd: string) => new Date(ymd + 'T12:00:00Z').getUTCDay();
+/** Saturday of this week (Israeli week Sunday–Saturday); asked on Saturday → the coming week. */
+const weekEndOf = (ymd: string) => addDays(ymd, weekday(ymd) === 6 ? 7 : 6 - weekday(ymd));
+const DAY_NAMES = ['ראשון', 'שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת'];
+function nowText(tz: string) {
+  const d = new Date();
+  const t = new Intl.DateTimeFormat('he-IL', { timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: false }).format(d);
+  const ymd = ymdIn(tz, d);
+  return { today: ymd, weekday: DAY_NAMES[weekday(ymd)], time: t, timezone: tz };
+}
+
+// ------------------------------------------------------------------ app endpoints
+
+async function appRegister(): Promise<Response> {
+  const key = 'pb_' + b64url(crypto.getRandomValues(new Uint8Array(32)));
+  const { error } = await db.from('ai_devices').insert({ owner: await sha256(key) });
+  if (error) return json({ error: 'register failed' }, 500);
+  return json({ key });
+}
+
+interface SyncBody {
+  allowWrite?: boolean;
+  pushToken?: string | null;
+  tz?: string;
+  items?: Record<string, Array<{ id: string } & Record<string, unknown>>>;
+  results?: Array<{ id: number; result: string }>;
+  reset?: boolean; // "🔄 החלף מפתח": forget everything of this key
+}
+const KINDS = ['task', 'list', 'note', 'alarm'];
+
+async function appSync(req: Request): Promise<Response> {
+  const key = req.headers.get('x-board-key');
+  const dev = await deviceFor(key ?? '');
+  if (!dev) return json({ error: 'unknown key' }, 401);
+  const body = (await req.json().catch(() => ({}))) as SyncBody;
+  if (body.reset) {
+    await db.from('ai_devices').delete().eq('owner', dev.owner);
+    return json({ ok: true });
+  }
+  // results of the changes the phone applied
+  for (const r of body.results ?? []) {
+    await db
+      .from('ai_commands')
+      .update({ applied_at: new Date().toISOString(), result: String(r.result).slice(0, 300) })
+      .eq('owner', dev.owner)
+      .eq('id', r.id);
+  }
+  const { data: pending } = await db
+    .from('ai_commands')
+    .select('id, action, args, source, created_at')
+    .eq('owner', dev.owner)
+    .is('applied_at', null)
+    .order('id');
+  // The phone's copy wins, except for items the AI changed that the phone hasn't applied yet.
+  if (body.items) {
+    const keep = new Set<string>();
+    for (const c of pending ?? []) {
+      const id = (c.args as Record<string, unknown>)?.id ?? (c.args as Record<string, unknown>)?.task_id ?? (c.args as Record<string, unknown>)?.alarm_id;
+      if (id) keep.add(String(id));
+    }
+    for (const kind of KINDS) {
+      const list = body.items[kind];
+      if (!Array.isArray(list)) continue;
+      const { data: old } = await db.from('ai_items').select('id').eq('owner', dev.owner).eq('kind', kind);
+      const now = new Set(list.map((x) => String(x.id)));
+      const gone = (old ?? []).map((o) => o.id as string).filter((id) => !now.has(id) && !keep.has(id));
+      if (gone.length) await db.from('ai_items').delete().eq('owner', dev.owner).eq('kind', kind).in('id', gone);
+      const rows = list.filter((x) => !keep.has(String(x.id))).map((x) => ({ owner: dev.owner, kind, id: String(x.id), data: x, updated_at: new Date().toISOString() }));
+      for (let i = 0; i < rows.length; i += 500) await db.from('ai_items').upsert(rows.slice(i, i + 500));
+    }
+  }
+  const upd: Record<string, unknown> = { last_sync: new Date().toISOString() };
+  if (typeof body.allowWrite === 'boolean') upd.allow_write = body.allowWrite;
+  if (body.pushToken !== undefined) upd.push_token = body.pushToken;
+  if (body.tz) upd.tz = body.tz;
+  await db.from('ai_devices').update(upd).eq('owner', dev.owner);
+  // forget old applied commands
+  await db.from('ai_commands').delete().eq('owner', dev.owner).lt('created_at', new Date(Date.now() - 30 * 86400000).toISOString());
+  return json({ commands: pending ?? [] });
+}
+
+// ------------------------------------------------------------------ push (Firebase Cloud Messaging, optional)
+
+let fcmToken: { token: string; exp: number } | null = null;
+async function fcmAccess(sa: { client_email: string; private_key: string; project_id: string }): Promise<string> {
+  if (fcmToken && fcmToken.exp > Date.now() + 60000) return fcmToken.token;
+  const enc = (o: unknown) => b64url(new TextEncoder().encode(JSON.stringify(o)));
+  const now = Math.floor(Date.now() / 1000);
+  const unsigned =
+    enc({ alg: 'RS256', typ: 'JWT' }) +
+    '.' +
+    enc({ iss: sa.client_email, scope: 'https://www.googleapis.com/auth/firebase.messaging', aud: 'https://oauth2.googleapis.com/token', iat: now, exp: now + 3600 });
+  const pem = sa.private_key.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '');
+  const der = Uint8Array.from(atob(pem), (c) => c.charCodeAt(0));
+  const k = await crypto.subtle.importKey('pkcs8', der, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
+  const sig = new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', k, new TextEncoder().encode(unsigned)));
+  const r = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: unsigned + '.' + b64url(sig) }),
+  });
+  const t = await r.json();
+  fcmToken = { token: t.access_token, exp: Date.now() + (t.expires_in ?? 3600) * 1000 };
+  return fcmToken.token;
+}
+/** Wakes the phone so it applies the change within seconds. True when a push was sent. */
+async function pushPhone(dev: Device): Promise<boolean> {
+  const raw = Deno.env.get('FIREBASE_SERVICE_ACCOUNT');
+  if (!raw || !dev.push_token) return false;
+  try {
+    const sa = JSON.parse(raw);
+    const r = await fetch(`https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + (await fcmAccess(sa)), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: { token: dev.push_token, data: { type: 'ai-sync' }, android: { priority: 'high' } } }),
+    });
+    return r.ok;
+  } catch {
+    return false;
+  }
+}
+
+// ------------------------------------------------------------------ MCP tools
+
+type Args = Record<string, any>;
+const HHMM = /^([01]?\d|2[0-3]):([0-5]\d)$/;
+const YMD = /^\d{4}-\d{2}-\d{2}$/;
+
+const RANGE_DESC =
+  'today | tomorrow | this_week (today until Saturday; on Saturday: the coming week) | next_7_days | this_month (today until the end of the month) | next_30_days | overdue | no_date | all';
+
+const TOOLS = [
+  {
+    name: 'get_overview',
+    description:
+      "Start here. Today's date and time in the user's time zone, counts of open tasks (today / overdue / this week), task lists, pinned notes, the next alarm, and whether the assistant may make changes. The app is in Hebrew; answer the user in Hebrew.",
+    inputSchema: { type: 'object', properties: {} },
+    annotations: { readOnlyHint: true, title: 'סקירה' },
+  },
+  {
+    name: 'list_tasks',
+    description:
+      'Tasks from the app (title, due date YYYY-MM-DD, reminder time, list, notes, sub-tasks, repeat, star, contact). Use for questions like "what do I have this week/month". Recurring tasks appear once, on their next date, with the repeat described in "repeat".',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        range: { type: 'string', description: RANGE_DESC, default: 'all' },
+        from: { type: 'string', description: 'optional YYYY-MM-DD, instead of range' },
+        to: { type: 'string', description: 'optional YYYY-MM-DD (inclusive), with from' },
+        include_done: { type: 'boolean', default: false },
+        list: { type: 'string', description: 'only this task list (name)' },
+        query: { type: 'string', description: 'text to search in titles and notes' },
+      },
+    },
+    annotations: { readOnlyHint: true, title: 'משימות' },
+  },
+  {
+    name: 'list_notes',
+    description: "The user's notes (title, text, pinned, last update). Locked notes are never shared.",
+    inputSchema: {
+      type: 'object',
+      properties: { query: { type: 'string', description: 'text to search' }, limit: { type: 'number', default: 50 } },
+    },
+    annotations: { readOnlyHint: true, title: 'פתקים' },
+  },
+  {
+    name: 'list_alarms',
+    description: 'Alarm clocks: id, label, time HH:MM, days (0=Sunday..6=Saturday; empty = one time), date for a one-time alarm, enabled, next ring.',
+    inputSchema: { type: 'object', properties: {} },
+    annotations: { readOnlyHint: true, title: 'שעונים מעוררים' },
+  },
+  {
+    name: 'create_task',
+    description:
+      'Add a task to the app. Dates are YYYY-MM-DD in the user\'s time zone; time HH:MM sets a reminder (the phone rings). The phone applies it within seconds when push is set up, otherwise when the app syncs (on open, and about every 15 minutes).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string' },
+        due: { type: 'string', description: 'YYYY-MM-DD' },
+        time: { type: 'string', description: 'HH:MM reminder (needs due; today if no due)' },
+        notes: { type: 'string' },
+        list: { type: 'string', description: 'name of an existing task list' },
+        star: { type: 'boolean' },
+        repeat_days: { type: 'array', items: { type: 'integer', minimum: 0, maximum: 6 }, description: 'weekly repeat on these days (0=Sunday)' },
+        repeat_every_days: { type: 'integer', minimum: 1, description: 'repeat every N days' },
+        repeat_month_day: { type: 'integer', minimum: 1, maximum: 31, description: 'repeat monthly on this day' },
+      },
+      required: ['title'],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, title: 'הוסף משימה' },
+  },
+  {
+    name: 'complete_task',
+    description: 'Mark a task as done (a recurring task moves to its next date). Get task_id from list_tasks.',
+    inputSchema: { type: 'object', properties: { task_id: { type: 'string' } }, required: ['task_id'] },
+    annotations: { readOnlyHint: false, destructiveHint: false, title: 'סמן משימה כבוצעה' },
+  },
+  {
+    name: 'create_note',
+    description: 'Add a note to the app.',
+    inputSchema: {
+      type: 'object',
+      properties: { title: { type: 'string' }, text: { type: 'string' }, pinned: { type: 'boolean' } },
+      required: ['text'],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, title: 'הוסף פתק' },
+  },
+  {
+    name: 'create_alarm',
+    description: 'Add an alarm clock. days: weekly days (0=Sunday..6=Saturday); without days it rings once, on date (YYYY-MM-DD) or at the next time HH:MM comes.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        time: { type: 'string', description: 'HH:MM' },
+        label: { type: 'string' },
+        days: { type: 'array', items: { type: 'integer', minimum: 0, maximum: 6 } },
+        date: { type: 'string', description: 'YYYY-MM-DD, one-time alarm' },
+      },
+      required: ['time'],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, title: 'הוסף שעון מעורר' },
+  },
+  {
+    name: 'update_alarm',
+    description: 'Change an alarm clock: time, label, days, date, or turn it on/off (enabled). Get alarm_id from list_alarms.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        alarm_id: { type: 'string' },
+        time: { type: 'string', description: 'HH:MM' },
+        label: { type: 'string' },
+        days: { type: 'array', items: { type: 'integer', minimum: 0, maximum: 6 } },
+        date: { type: 'string', description: 'YYYY-MM-DD (one-time alarms)' },
+        enabled: { type: 'boolean' },
+      },
+      required: ['alarm_id'],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, title: 'שנה שעון מעורר' },
+  },
+  {
+    name: 'delete_alarm',
+    description: 'Delete an alarm clock (the user can undo it in the app).',
+    inputSchema: { type: 'object', properties: { alarm_id: { type: 'string' } }, required: ['alarm_id'] },
+    annotations: { readOnlyHint: false, destructiveHint: true, title: 'מחק שעון מעורר' },
+  },
+];
+const WRITE_TOOLS = new Set(['create_task', 'complete_task', 'create_note', 'create_alarm', 'update_alarm', 'delete_alarm']);
+
+async function items(owner: string, kind: string): Promise<any[]> {
+  const { data } = await db.from('ai_items').select('data').eq('owner', owner).eq('kind', kind);
+  return (data ?? []).map((r) => r.data);
+}
+
+function rangeOf(a: Args, today: string): [string, string] | 'overdue' | 'no_date' | null {
+  if (a.from && YMD.test(a.from)) return [a.from, a.to && YMD.test(a.to) ? a.to : a.from];
+  switch (a.range) {
+    case 'today':
+      return [today, today];
+    case 'tomorrow':
+      return [addDays(today, 1), addDays(today, 1)];
+    case 'this_week':
+      return [today, weekEndOf(today)];
+    case 'next_7_days':
+      return [today, addDays(today, 6)];
+    case 'this_month': {
+      const d = new Date(today + 'T12:00:00Z');
+      const end = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0));
+      return [today, end.toISOString().slice(0, 10)];
+    }
+    case 'next_30_days':
+      return [today, addDays(today, 29)];
+    case 'overdue':
+      return 'overdue';
+    case 'no_date':
+      return 'no_date';
+    default:
+      return null;
+  }
+}
+
+const text = (o: unknown) => ({ content: [{ type: 'text', text: typeof o === 'string' ? o : JSON.stringify(o) }] });
+const fail = (msg: string) => ({ content: [{ type: 'text', text: msg }], isError: true });
+
+async function callTool(dev: Device, name: string, a: Args, source: string) {
+  const tz = dev.tz || 'Asia/Jerusalem';
+  const now = nowText(tz);
+  const today = now.today;
+  if (WRITE_TOOLS.has(name) && !dev.allow_write)
+    return fail('Changes are turned off in the app. The user can allow them in the app: ⚙️ settings → "✨ חיבור ל-Claude ו-ChatGPT" → "מותר גם לשנות".');
+
+  switch (name) {
+    case 'get_overview': {
+      const tasks = (await items(dev.owner, 'task')).filter((t) => !t.done);
+      const notes = await items(dev.owner, 'note');
+      const alarms = await items(dev.owner, 'alarm');
+      const weekEnd = weekEndOf(today);
+      const next = alarms
+        .filter((x) => x.enabled && x.nextRing)
+        .sort((x, y) => String(x.nextRing).localeCompare(String(y.nextRing)))[0];
+      return text({
+        now,
+        open_tasks: tasks.length,
+        today: tasks.filter((t) => t.due === today).length,
+        overdue: tasks.filter((t) => t.due && t.due < today).length,
+        this_week: tasks.filter((t) => t.due && t.due >= today && t.due <= weekEnd).length,
+        lists: (await items(dev.owner, 'list')).map((l) => l.name),
+        notes: notes.length,
+        pinned_notes: notes.filter((n) => n.pinned).map((n) => n.title || String(n.text ?? '').slice(0, 40)),
+        alarms: alarms.length,
+        next_alarm: next ? { label: next.label, time: next.time, next_ring: next.nextRing } : null,
+        can_change: dev.allow_write,
+        last_sync_from_phone: dev.last_sync,
+      });
+    }
+    case 'list_tasks': {
+      let tasks = await items(dev.owner, 'task');
+      if (!a.include_done) tasks = tasks.filter((t) => !t.done);
+      const r = rangeOf(a, today);
+      if (r === 'overdue') tasks = tasks.filter((t) => !t.done && t.due && t.due < today);
+      else if (r === 'no_date') tasks = tasks.filter((t) => !t.due);
+      else if (r) tasks = tasks.filter((t) => t.due && t.due >= r[0] && t.due <= r[1]);
+      if (a.list) tasks = tasks.filter((t) => String(t.list ?? '').includes(String(a.list)));
+      if (a.query) {
+        const q = String(a.query).toLowerCase();
+        tasks = tasks.filter((t) => (String(t.title) + ' ' + String(t.notes ?? '')).toLowerCase().includes(q));
+      }
+      tasks.sort((x, y) => String(x.due ?? '9999').localeCompare(String(y.due ?? '9999')) || String(x.time ?? '').localeCompare(String(y.time ?? '')));
+      return text({ now, range: Array.isArray(r) ? { from: r[0], to: r[1] } : r ?? 'all', count: tasks.length, tasks });
+    }
+    case 'list_notes': {
+      let notes = await items(dev.owner, 'note');
+      if (a.query) {
+        const q = String(a.query).toLowerCase();
+        notes = notes.filter((n) => (String(n.title ?? '') + ' ' + String(n.text ?? '')).toLowerCase().includes(q));
+      }
+      notes.sort((x, y) => Number(!!y.pinned) - Number(!!x.pinned) || String(y.updatedAt ?? '').localeCompare(String(x.updatedAt ?? '')));
+      const limit = Math.max(1, Math.min(200, Number(a.limit) || 50));
+      return text({ count: notes.length, notes: notes.slice(0, limit) });
+    }
+    case 'list_alarms':
+      return text({ now, alarms: await items(dev.owner, 'alarm') });
+  }
+
+  // ---- changes: queued for the phone, shown at once in the cloud copy
+  let args: Args;
+  let preview: { kind: string; id: string; data: any } | null = null;
+  let removeId: string | null = null;
+  let done = '';
+  if (name === 'create_task') {
+    const title = String(a.title ?? '').trim();
+    if (!title) return fail('title is required');
+    if (a.due && !YMD.test(a.due)) return fail('due must be YYYY-MM-DD');
+    if (a.time && !HHMM.test(a.time)) return fail('time must be HH:MM');
+    const id = newId();
+    args = {
+      id,
+      title: title.slice(0, 300),
+      due: a.due || (a.time ? today : undefined),
+      time: a.time ? a.time.padStart(5, '0') : undefined,
+      notes: a.notes ? String(a.notes).slice(0, 4000) : undefined,
+      list: a.list ? String(a.list) : undefined,
+      star: !!a.star,
+      repeatDays: Array.isArray(a.repeat_days) ? a.repeat_days.filter((d: any) => d >= 0 && d <= 6) : undefined,
+      repeatEvery: a.repeat_every_days ? Number(a.repeat_every_days) : undefined,
+      repeatMonthDay: a.repeat_month_day ? Number(a.repeat_month_day) : undefined,
+    };
+    preview = { kind: 'task', id, data: { id, title: args.title, due: args.due, time: args.time, notes: args.notes, list: args.list, star: args.star, done: false, pending: true } };
+    done = `Task "${args.title}" sent to the phone`;
+  } else if (name === 'complete_task') {
+    const t = (await items(dev.owner, 'task')).find((x) => x.id === a.task_id);
+    if (!t) return fail('No task with this task_id. Call list_tasks first.');
+    args = { task_id: t.id };
+    if (!t.repeat) preview = { kind: 'task', id: t.id, data: { ...t, done: true, pending: true } };
+    done = `Task "${t.title}" marked done`;
+  } else if (name === 'create_note') {
+    const body = String(a.text ?? '').trim();
+    if (!body) return fail('text is required');
+    const id = newId();
+    args = { id, title: String(a.title ?? '').slice(0, 200), text: body.slice(0, 20000), pinned: !!a.pinned };
+    preview = { kind: 'note', id, data: { id, title: args.title, text: args.text, pinned: args.pinned, updatedAt: new Date().toISOString(), pending: true } };
+    done = `Note "${args.title || body.slice(0, 30)}" sent to the phone`;
+  } else if (name === 'create_alarm') {
+    if (!HHMM.test(String(a.time ?? ''))) return fail('time must be HH:MM');
+    if (a.date && !YMD.test(a.date)) return fail('date must be YYYY-MM-DD');
+    const id = newId();
+    const days = Array.isArray(a.days) ? [...new Set<number>(a.days.filter((d: any) => d >= 0 && d <= 6))].sort() : [];
+    args = { id, time: a.time.padStart(5, '0'), label: String(a.label ?? '').slice(0, 100), days, date: days.length ? undefined : a.date };
+    preview = { kind: 'alarm', id, data: { id, label: args.label, time: args.time, days, date: args.date, enabled: true, pending: true } };
+    done = `Alarm ${args.time}${args.label ? ` "${args.label}"` : ''} sent to the phone`;
+  } else if (name === 'update_alarm' || name === 'delete_alarm') {
+    const al = (await items(dev.owner, 'alarm')).find((x) => x.id === a.alarm_id);
+    if (!al) return fail('No alarm with this alarm_id. Call list_alarms first.');
+    if (name === 'delete_alarm') {
+      args = { alarm_id: al.id };
+      removeId = al.id;
+      done = `Alarm ${al.time} "${al.label ?? ''}" deleted`;
+    } else {
+      if (a.time !== undefined && !HHMM.test(String(a.time))) return fail('time must be HH:MM');
+      if (a.date !== undefined && a.date !== null && a.date !== '' && !YMD.test(a.date)) return fail('date must be YYYY-MM-DD');
+      args = { alarm_id: al.id };
+      if (a.time !== undefined) args.time = String(a.time).padStart(5, '0');
+      if (a.label !== undefined) args.label = String(a.label).slice(0, 100);
+      if (Array.isArray(a.days)) args.days = [...new Set<number>(a.days.filter((d: any) => d >= 0 && d <= 6))].sort();
+      if (a.date !== undefined) args.date = a.date || null;
+      if (typeof a.enabled === 'boolean') args.enabled = a.enabled;
+      preview = { kind: 'alarm', id: al.id, data: { ...al, ...args, id: al.id, pending: true } };
+      delete preview.data.alarm_id;
+      done = `Alarm "${al.label || al.time}" updated`;
+    }
+  } else {
+    return fail('unknown tool');
+  }
+
+  const { count } = await db.from('ai_commands').select('id', { count: 'exact', head: true }).eq('owner', dev.owner).is('applied_at', null);
+  if ((count ?? 0) >= 50) return fail('Too many changes are waiting for the phone. Ask the user to open the app first.');
+  const { error } = await db.from('ai_commands').insert({ owner: dev.owner, action: name, args, source });
+  if (error) return fail('Could not save the change, try again.');
+  if (preview) await db.from('ai_items').upsert({ owner: dev.owner, kind: preview.kind, id: preview.id, data: preview.data, updated_at: new Date().toISOString() });
+  if (removeId) await db.from('ai_items').delete().eq('owner', dev.owner).eq('kind', 'alarm').eq('id', removeId);
+  const pushed = await pushPhone(dev);
+  return text(
+    done +
+      (pushed
+        ? '. The phone was notified and will apply it within seconds.'
+        : '. The phone will apply it the next time the app syncs (when the app opens, or within about 15 minutes in the background).') +
+      ' The user can undo it in the app.'
+  );
+}
+
+// ------------------------------------------------------------------ MCP over HTTP (stateless JSON responses)
+
+const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
+
+async function mcp(req: Request, key: string): Promise<Response> {
+  if (req.method === 'GET') return new Response('Method Not Allowed', { status: 405, headers: { Allow: 'POST' } });
+  if (req.method === 'DELETE') return new Response(null, { status: 204 });
+  if (req.method !== 'POST') return new Response('Method Not Allowed', { status: 405 });
+  const dev = await deviceFor(key);
+  if (!dev) return json({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Unknown or replaced key. Copy the address again from the app.' } }, 404);
+  const ua = (req.headers.get('user-agent') ?? '').toLowerCase();
+  const source = ua.includes('openai') || ua.includes('chatgpt') ? 'ChatGPT' : 'Claude';
+  let msg: any;
+  try {
+    msg = await req.json();
+  } catch {
+    return json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, 400);
+  }
+  const handle = async (m: any) => {
+    if (m.id === undefined || m.id === null) return null; // notification
+    const ok = (result: unknown) => ({ jsonrpc: '2.0', id: m.id, result });
+    switch (m.method) {
+      case 'initialize': {
+        const v = VERSIONS.includes(m.params?.protocolVersion) ? m.params.protocolVersion : '2025-06-18';
+        return ok({
+          protocolVersion: v,
+          capabilities: { tools: { listChanged: false } },
+          serverInfo: { name: 'yoman-shulchan-avoda', title: 'יומן ושולחן עבודה', version: '1.31.0' },
+          instructions:
+            "Personal Hebrew Android app 'יומן ושולחן עבודה' (tasks, notes, alarm clocks). Call get_overview first for today's date in the user's time zone. Answer in Hebrew. Changes are queued to the phone and can be undone there.",
+        });
+      }
+      case 'ping':
+        return ok({});
+      case 'tools/list':
+        return ok({ tools: TOOLS });
+      case 'tools/call':
+        try {
+          return ok(await callTool(dev, String(m.params?.name), m.params?.arguments ?? {}, source));
+        } catch (e) {
+          return ok(fail('Error: ' + String((e as Error)?.message ?? e)));
+        }
+      default:
+        return { jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'Method not found' } };
+    }
+  };
+  if (Array.isArray(msg)) {
+    const out = (await Promise.all(msg.map(handle))).filter(Boolean);
+    return out.length ? json(out) : new Response(null, { status: 202 });
+  }
+  const r = await handle(msg);
+  return r ? json(r) : new Response(null, { status: 202 });
+}
+
+// ------------------------------------------------------------------ router
+
+Deno.serve(async (req) => {
+  const path = new URL(req.url).pathname.replace(/^.*?\/board/, '');
+  try {
+    if (path === '/app/register' && req.method === 'POST') return await appRegister();
+    if (path === '/app/sync' && req.method === 'POST') return await appSync(req);
+    const m = path.match(/^\/mcp\/([^/]+)\/?$/);
+    if (m) return await mcp(req, m[1]);
+    return json({ error: 'not found' }, 404);
+  } catch (e) {
+    return json({ error: String((e as Error)?.message ?? e) }, 500);
+  }
+});

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert,
   AppState,
+  DeviceEventEmitter,
   Keyboard,
   Linking,
   SafeAreaView,
@@ -63,6 +64,8 @@ import {
 import { resetDocFilesIndex, syncDocFiles } from './src/driveFiles';
 import { purgeTrash } from './src/trash';
 import { runDocTextIndex } from './src/docText';
+import { AiChanged, AiNotice, syncAiLink, takeBackgroundChanges, takeNewNotices, undoNotices } from './src/aiLink';
+import { AI_POKE, setupAiLinkBackground } from './src/aiLinkTask';
 
 /** Everything that goes into a backup, read from storage (safe to call from any listener). */
 async function gatherBackup(): Promise<BackupData> {
@@ -642,6 +645,63 @@ function AppInner({
     });
     return () => sub.remove();
   }, [refreshPermissions, reconcileAlarms]);
+
+  // ✨ Claude / ChatGPT link (1.31.0): take the AI's waiting changes on start, on return, every minute while open,
+  // and when a push arrives; the screens re-read what changed; every change is shown with "↩ בטל".
+  const aiReload = useCallback(
+    async (ch: AiChanged) => {
+      if (ch.notes) {
+        const b = await loadBoard();
+        if (b && Array.isArray(b.notes)) setNotes(b.notes);
+      }
+      if (ch.alarms) setAlarms(await reconcileAlarms(await loadAlarmClocks()));
+      if (ch.tasks) {
+        setDataVersion((v) => v + 1);
+        setTasksBadge(countDueToday(await loadTasks()));
+      }
+    },
+    [reconcileAlarms]
+  );
+  const aiRun = useCallback(async () => {
+    const bg = await takeBackgroundChanges();
+    const ch = await syncAiLink();
+    await aiReload({ tasks: bg.tasks || ch.tasks, notes: bg.notes || ch.notes, alarms: bg.alarms || ch.alarms });
+    const fresh: AiNotice[] = await takeNewNotices();
+    if (!fresh.length) return;
+    const who = [...new Set(fresh.map((n) => n.source))].join(' ו-');
+    Alert.alert(`✨ שינויים מ-${who}`, fresh.flatMap((n) => n.lines).join('\n'), [
+      {
+        text: '↩ בטל',
+        style: 'destructive',
+        onPress: async () => {
+          await aiReload(await undoNotices(fresh.map((n) => n.batch)));
+          syncAiLink().catch(() => {});
+        },
+      },
+      { text: 'אישור' },
+    ]);
+  }, [aiReload]);
+  useEffect(() => {
+    if (!loaded) return;
+    setupAiLinkBackground().catch(() => {});
+    aiRun().catch(() => {});
+    let tick: ReturnType<typeof setInterval> | null = setInterval(() => aiRun().catch(() => {}), 60000);
+    const poke = DeviceEventEmitter.addListener(AI_POKE, () => aiRun().catch(() => {}));
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'active') {
+        aiRun().catch(() => {});
+        if (!tick) tick = setInterval(() => aiRun().catch(() => {}), 60000);
+      } else if (tick) {
+        clearInterval(tick);
+        tick = null;
+      }
+    });
+    return () => {
+      if (tick) clearInterval(tick);
+      poke.remove();
+      sub.remove();
+    };
+  }, [loaded, aiRun]);
 
   // Google Calendar: bring the phone calendar in line once at start (later: whenever tasks change, and on return).
   useEffect(() => {
