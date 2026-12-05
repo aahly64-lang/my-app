@@ -77,6 +77,7 @@ export const makeAppStyles = (c: Palette) =>
       stickNoteBtnText: { color: c.onAccent, fontWeight: '700', fontSize: 14 },
       emptyText: { color: c.muted, fontSize: 14, marginVertical: 10, lineHeight: 20 },
       notesGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 12 },
+      noteCell: { width: '48.4%' },
       yellowNote: {
         width: '48.4%',
         backgroundColor: c.note,

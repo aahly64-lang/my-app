@@ -38,6 +38,7 @@ import SearchScreen from './src/SearchScreen';
 import { openDoc } from './src/docLinks';
 import { Pane, WhenOpen, markTabPress } from './src/perf';
 import DocsTab from './src/DocsTab';
+import DragGrid from './src/DragGrid';
 import { syncGeofences, MIN_RADIUS_M, quietSetup } from './src/geoTask';
 import {
   AutoBackupConfig,
@@ -748,6 +749,19 @@ function AppInner({
   }, []);
 
   // ---------- notes ----------
+
+  /** drag & drop: put a note in the place of another one of the same group (moving down → after it) */
+  const moveNote = useCallback((fromId: string, toId: string) => {
+    setNotes((prev) => {
+      const from = prev.findIndex((n) => n.id === fromId);
+      const to = prev.findIndex((n) => n.id === toId);
+      if (from < 0 || to < 0 || from === to) return prev;
+      const next = prev.slice();
+      const [item] = next.splice(from, 1);
+      next.splice(to, 0, item); // after removal, index `to` is right after the target when moving down
+      return next;
+    });
+  }, []);
 
   const sortedNotes = useMemo(
     () => [
@@ -1619,9 +1633,15 @@ function AppInner({
 
       {visited.has('notes') ? (
       <Pane name="notes" active={activeTab === 'notes'}>
-      <ScrollView style={styles.desk} contentContainerStyle={styles.deskContent} keyboardShouldPersistTaps="handled">
-        {/* ---------- notes ---------- */}
-        {(
+      <DragGrid
+        items={sortedNotes}
+        group={(n) => (n.done ? 'done' : n.pinned ? 'pinned' : 'open')}
+        onMove={moveNote}
+        style={styles.desk}
+        contentStyle={styles.deskContent}
+        gridStyle={styles.notesGrid}
+        cellStyle={styles.noteCell}
+        header={
           <View>
             <View style={styles.topActionBar}>
               <Text style={styles.sectionTitle}>שולחן עבודה</Text>
@@ -1634,68 +1654,64 @@ function AppInner({
             {sortedNotes.length === 0 ? (
               <Text style={styles.emptyText}>אין פתקים. לחץ על "פתק חדש" כדי להוסיף.</Text>
             ) : null}
-
-            <View style={styles.notesGrid}>
-              {sortedNotes.map((note) => (
-                <TouchableOpacity
-                  key={note.id}
-                  style={[
-                    styles.yellowNote,
-                    noteBg(note.color, c) ? { backgroundColor: noteBg(note.color, c) } : null,
-                    note.done && styles.noteDone,
-                  ]}
-                  onPress={() => openNote(note)}
-                  activeOpacity={0.8}
-                >
-                  <View style={styles.noteTop}>
-                    <Text style={[styles.noteTitle, note.done && styles.strike]} numberOfLines={1}>
-                      {note.pinned && !note.done ? '📌 ' : ''}
-                      {note.title}
-                    </Text>
-                    <TouchableOpacity
-                      onPress={() => toggleDone(note)}
-                      hitSlop={10}
-                      style={[styles.checkbox, note.done && styles.checkboxOn]}
-                    >
-                      {note.done ? <Feather name="check" size={16} color="#FFFFFF" /> : null}
-                    </TouchableOpacity>
-                  </View>
-                  {note.locked ? (
-                    <Text style={[styles.noteBody, styles.mutedText]}>🔒 פתק נעול</Text>
-                  ) : note.html ? (
-                    <RichText html={note.html} style={[styles.noteBody, note.done ? styles.mutedText : {}]} numberOfLines={6} />
-                  ) : (
-                    <Text style={[styles.noteBody, note.done && styles.mutedText]} numberOfLines={4}>
-                      {note.body}
-                    </Text>
-                  )}
-                  {reminderTag(note) ? <Text style={styles.scheduleTag}>{reminderTag(note)}</Text> : null}
-                  <DocChips
-                    docs={note.locked ? undefined : note.docs}
-                    onRemove={(d) =>
-                      setNotes((prev) =>
-                        prev.map((n) => (n.id === note.id ? { ...n, docs: (n.docs ?? []).filter((x) => x.uri !== d.uri) } : n))
-                      )
-                    }
-                  />
-                  <Text style={styles.noteDate}>
-                    {note.done ? 'בוצע · ' : ''}
-                    {formatHebrewDate(note.updatedAt)}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-
-            {deletedNotes.length ? (
-              <TouchableOpacity onPress={() => setNoteBinOpen(true)} style={{ paddingVertical: 14, alignItems: 'center' }}>
-                <Text style={styles.mutedText}>🗑 פתקים שנמחקו ({deletedNotes.length})</Text>
-              </TouchableOpacity>
-            ) : null}
           </View>
+        }
+        renderItem={(note) => (
+          <TouchableOpacity
+            style={[
+              styles.yellowNote,
+              { width: '100%', flexGrow: 1 },
+              noteBg(note.color, c) ? { backgroundColor: noteBg(note.color, c) } : null,
+              note.done && styles.noteDone,
+            ]}
+            onPress={() => openNote(note)}
+            activeOpacity={0.8}
+          >
+            <View style={styles.noteTop}>
+              <Text style={[styles.noteTitle, note.done && styles.strike]} numberOfLines={1}>
+                {note.pinned && !note.done ? '📌 ' : ''}
+                {note.title}
+              </Text>
+              <TouchableOpacity
+                onPress={() => toggleDone(note)}
+                hitSlop={10}
+                style={[styles.checkbox, note.done && styles.checkboxOn]}
+              >
+                {note.done ? <Feather name="check" size={16} color="#FFFFFF" /> : null}
+              </TouchableOpacity>
+            </View>
+            {note.locked ? (
+              <Text style={[styles.noteBody, styles.mutedText]}>🔒 פתק נעול</Text>
+            ) : note.html ? (
+              <RichText html={note.html} style={[styles.noteBody, note.done ? styles.mutedText : {}]} numberOfLines={6} />
+            ) : (
+              <Text style={[styles.noteBody, note.done && styles.mutedText]} numberOfLines={4}>
+                {note.body}
+              </Text>
+            )}
+            {reminderTag(note) ? <Text style={styles.scheduleTag}>{reminderTag(note)}</Text> : null}
+            <DocChips
+              docs={note.locked ? undefined : note.docs}
+              onRemove={(d) =>
+                setNotes((prev) =>
+                  prev.map((n) => (n.id === note.id ? { ...n, docs: (n.docs ?? []).filter((x) => x.uri !== d.uri) } : n))
+                )
+              }
+            />
+            <Text style={styles.noteDate}>
+              {note.done ? 'בוצע · ' : ''}
+              {formatHebrewDate(note.updatedAt)}
+            </Text>
+          </TouchableOpacity>
         )}
-
-        {/* ---------- Tab 3: timer + location areas ---------- */}
-      </ScrollView>
+        footer={
+          deletedNotes.length ? (
+            <TouchableOpacity onPress={() => setNoteBinOpen(true)} style={{ paddingVertical: 14, alignItems: 'center' }}>
+              <Text style={styles.mutedText}>🗑 פתקים שנמחקו ({deletedNotes.length})</Text>
+            </TouchableOpacity>
+          ) : null
+        }
+      />
       {noteUndo ? (
         <View style={styles.snackbar}>
           <Text style={styles.snackbarText}>🗑️ הפתק נמחק</Text>
