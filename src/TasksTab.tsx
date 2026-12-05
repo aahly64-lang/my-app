@@ -3,6 +3,7 @@ import { ActivityIndicator, Alert, Image, Linking, Modal, ScrollView, Share, Swi
 import * as ImagePicker from 'expo-image-picker';
 import * as FileSystem from 'expo-file-system';
 import * as Location from 'expo-location';
+import * as Clipboard from 'expo-clipboard';
 import MapPicker, { MapSelection } from './MapPicker';
 import { GeoAlarm } from '../modules/geo-alarm';
 import { normalizeSpokenTime, parseQuickTask } from './taskParse';
@@ -154,6 +155,7 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [morning, setMorning] = useState<MorningConfig>({ enabled: false, time: '07:30' });
   const [photo, setPhoto] = useState<string | null>(null);
+  const [phoneForm, setPhoneForm] = useState<{ phone: string; name: string } | null>(null);
 
   const today = localDateString();
 
@@ -405,6 +407,26 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
     const ct = await GeoAlarm.pickContact();
     if (ct && ct.phone) setEdit({ ...edit, contact: ct });
   };
+  /** Pasted / typed number: opens the small form, pre-filled from the clipboard when it holds a phone number. */
+  const openPhoneForm = async () => {
+    let phone = '';
+    try {
+      const clip = (await Clipboard.getStringAsync()) ?? '';
+      const m = clip.match(/\+?\d[\d\s\-().]{6,}\d/);
+      if (m) phone = m[0].replace(/[^\d+]/g, '');
+    } catch {}
+    setPhoneForm({ phone, name: '' });
+  };
+  const savePhoneForm = () => {
+    if (!edit || !phoneForm) return;
+    const phone = phoneForm.phone.replace(/[^\d+*#]/g, '');
+    if (phone.replace(/\D/g, '').length < 3) {
+      Alert.alert('מספר טלפון', 'צריך לכתוב או להדביק מספר טלפון.');
+      return;
+    }
+    setEdit({ ...edit, contact: { name: phoneForm.name.trim() || phone, phone } });
+    setPhoneForm(null);
+  };
   const addPhoto = async (camera: boolean) => {
     if (!edit) return;
     try {
@@ -558,6 +580,7 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
   // ---------- edit ----------
   const openEdit = (t: Task) => {
     setEdit({ ...t, subtasks: [...(t.subtasks ?? [])] });
+    setPhoneForm(null);
     setReminder({
       ...emptyReminder(),
       enabled: !!t.reminder,
@@ -1238,9 +1261,44 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
                 </TouchableOpacity>
               </View>
             ) : (
-              <TouchableOpacity style={[styles.pickerBtnPlain, { marginBottom: 8 }]} onPress={attachContact}>
-                <Text style={styles.pickerBtnPlainText}>👤 בחר איש קשר מהטלפון</Text>
-              </TouchableOpacity>
+              <>
+                <TouchableOpacity style={[styles.pickerBtnPlain, { marginBottom: 8 }]} onPress={attachContact}>
+                  <Text style={styles.pickerBtnPlainText}>👤 בחר איש קשר מהטלפון</Text>
+                </TouchableOpacity>
+                {phoneForm ? (
+                  <>
+                    <TextInput
+                      style={styles.input}
+                      value={phoneForm.phone}
+                      onChangeText={(t) => setPhoneForm({ ...phoneForm, phone: t })}
+                      placeholder="מספר טלפון"
+                      placeholderTextColor={c.muted}
+                      keyboardType="phone-pad"
+                      autoFocus={!phoneForm.phone}
+                    />
+                    <TextInput
+                      style={styles.input}
+                      value={phoneForm.name}
+                      onChangeText={(t) => setPhoneForm({ ...phoneForm, name: t })}
+                      placeholder="שם (לא חובה)"
+                      placeholderTextColor={c.muted}
+                      onSubmitEditing={savePhoneForm}
+                    />
+                    <View style={[styles.row, { marginBottom: 8 }]}>
+                      <TouchableOpacity style={[styles.pickerBtnPlain, styles.flex1]} onPress={savePhoneForm}>
+                        <Text style={styles.pickerBtnPlainText}>✓ שמור</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity onPress={() => setPhoneForm(null)} hitSlop={8} style={{ paddingHorizontal: 8 }}>
+                        <Text style={styles.removeX}>✕</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </>
+                ) : (
+                  <TouchableOpacity style={[styles.pickerBtnPlain, { marginBottom: 8 }]} onPress={openPhoneForm}>
+                    <Text style={styles.pickerBtnPlainText}>📋 הדבק או הקלד מספר</Text>
+                  </TouchableOpacity>
+                )}
+              </>
             )}
 
             <Text style={styles.label}>📷 תמונות</Text>
