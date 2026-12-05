@@ -604,8 +604,16 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
     if (!edit) return;
     const title = edit.title.trim();
     if (!title) return;
+    // a number typed in the phone box counts even if its own "✓ שמור" wasn't pressed
+    const typedPhone = phoneForm ? phoneForm.phone.replace(/[^\d+*#]/g, '') : '';
+    const contact =
+      typedPhone.replace(/\D/g, '').length >= 3
+        ? { name: phoneForm!.name.trim() || typedPhone, phone: typedPhone }
+        : edit.contact;
+    setPhoneForm(null);
     const updated: Task = {
       ...edit,
+      contact,
       title,
       reminder: reminder.enabled,
       reminderTime: reminder.enabled ? reminder.time : undefined,
@@ -714,44 +722,29 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
         friction={1.2}
         leftThreshold={40}
         rightThreshold={40}
+        // physical directions (gesture-handler reports by movement, also in RTL):
+        // finger to the right → red ✕ deletes at once (undo bar); finger to the left → green ✓ done
         renderLeftActions={() => (
+          <View style={[styles.swipeAction, styles.swipeDelete]}>
+            <Text style={styles.swipeText}>✕</Text>
+          </View>
+        )}
+        renderRightActions={() => (
           <View style={[styles.swipeAction, styles.swipeDone]}>
             <Text style={styles.swipeText}>{t.done ? '↩' : '✓'}</Text>
           </View>
         )}
-        renderRightActions={(_p, _d, sw) => (
-          <View style={{ flexDirection: 'row' }}>
-            {!t.done ? (
-              <TouchableOpacity
-                style={[styles.swipeAction, { backgroundColor: c.infoBg, marginEnd: 6 }]}
-                onPress={() => {
-                  sw.close();
-                  setSnooze(t);
-                }}
-              >
-                <Text style={[styles.swipeText, { color: c.infoText }]}>⏭ דחה</Text>
-              </TouchableOpacity>
-            ) : null}
-            <TouchableOpacity
-              style={[styles.swipeAction, styles.swipeDelete]}
-              onPress={() => {
-                sw.close();
-                remove(t);
-              }}
-            >
-              <Text style={styles.swipeText}>🗑️</Text>
-            </TouchableOpacity>
-          </View>
-        )}
         onSwipeableOpen={(direction, sw) => {
-          if (direction === 'left') {
-            sw.close();
-            complete(t);
-          }
+          sw.close();
+          if (direction === 'left') remove(t);
+          else complete(t);
         }}
       >
+        {/* opaque backing: while pressed the row fades, and the swipe buttons behind it must not show through */}
+        <View style={{ backgroundColor: c.bg, borderRadius: 16 }}>
         <TouchableOpacity
           style={[styles.taskRow, isActive && styles.listRowActive]}
+          activeOpacity={0.7}
           onPress={() => openEdit(t)}
           onLongPress={() => setMenuTask(t)}
           delayLongPress={350}
@@ -816,6 +809,7 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
             </TouchableOpacity>
           ) : null}
         </TouchableOpacity>
+        </View>
       </ReanimatedSwipeable>
     );
   };

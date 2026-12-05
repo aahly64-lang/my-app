@@ -47,6 +47,8 @@ export function PopupShell({
   const [kbH, setKbH] = useState(0);
   useEffect(() => {
     if (!visible) return;
+    // the keyboard may have closed while this popup was hidden – don't keep a stale height (popup opened cut off)
+    setKbH(Keyboard.isVisible() ? Keyboard.metrics()?.height ?? 0 : 0);
     const a = Keyboard.addListener('keyboardDidShow', (e) => setKbH(e.endCoordinates?.height ?? 0));
     const b = Keyboard.addListener('keyboardDidHide', () => setKbH(0));
     return () => {
