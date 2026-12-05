@@ -3,6 +3,7 @@ import { GeoAlarm } from '../modules/geo-alarm';
 import { DocMeta, MorningConfig, Task, WorkoutEntry, loadDocMeta, loadMorning, loadTasks, loadWorkoutLog } from './storage';
 import { eventTime, eventYmd, loadMeetings } from './calendarSync';
 import type { CalendarEvent } from '../modules/geo-alarm';
+import { loadPlanSchedule, loadWorkoutPlan, plannedFor } from './workoutPlan';
 
 // v2: no number on the app icon (a channel's badge setting can't be changed later)
 const MORNING_CHANNEL = 'morning_v2';
@@ -48,6 +49,9 @@ export async function scheduleMorning(tasks: Task[], cfg: MorningConfig) {
   ).catch(() => []);
   const weeklyDay = cfg.weeklyDay ?? 0;
   const workouts: WorkoutEntry[] = weeklyDay >= 0 ? await loadWorkoutLog().catch(() => []) : [];
+  // 🏋️ planned workout from the fitness calendar (1.33.0)
+  const plan = await loadWorkoutPlan();
+  const sched = plan ? await loadPlanSchedule() : null;
   for (let i = 0; i < 7; i++) {
     const at = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i, h, m, 0, 0);
     if (at.getTime() <= now.getTime()) continue;
@@ -60,10 +64,11 @@ export async function scheduleMorning(tasks: Task[], cfg: MorningConfig) {
       .sort((a, b) => a.left - b.left);
     const dayMeetings = meetings.filter((e) => eventYmd(e) === day);
     const weekly = at.getDay() === weeklyDay ? weeklyLines(day, tasks, workouts, docs) : [];
-    if (!open.length && !expiring.length && !dayMeetings.length && !weekly.length) continue;
+    const gym = plannedFor(day, plan, sched).map((d) => `🏋️ היום: ${d.name}`);
+    if (!open.length && !expiring.length && !dayMeetings.length && !weekly.length && !gym.length) continue;
     const late = open.filter((t) => t.due! < day).length;
     const sorted = [...open].sort((a, b) => Number(!!b.star) - Number(!!a.star) || (a.due! < b.due! ? -1 : 1));
-    const lines = [...weekly];
+    const lines = [...weekly, ...gym];
     lines.push(...dayMeetings.slice(0, 4).map((e) => `📅 ${e.allDay ? '' : eventTime(e).slice(0, 5) + ' '}${e.title}`));
     if (dayMeetings.length > 4) lines.push(`📅 ועוד ${dayMeetings.length - 4} פגישות`);
     lines.push(...sorted.slice(0, 6).map((t) => `${t.due! < day ? '🔴' : t.star ? '⭐' : '•'} ${t.title}`));
@@ -76,7 +81,9 @@ export async function scheduleMorning(tasks: Task[], cfg: MorningConfig) {
       : dayMeetings.length
       ? `☀️ ${dayMeetings.length === 1 ? 'פגישה אחת היום' : `${dayMeetings.length} פגישות היום`}`
       : !expiring.length
-      ? '📊 סיכום שבועי'
+      ? weekly.length
+        ? '📊 סיכום שבועי'
+        : '🏋️ אימון היום'
       : `☀️ ${expiring.length === 1 ? 'מסמך שתוקפו מסתיים' : `${expiring.length} מסמכים שתוקפם מסתיים`}`;
     await Notifications.scheduleNotificationAsync({
       identifier: ids[i],

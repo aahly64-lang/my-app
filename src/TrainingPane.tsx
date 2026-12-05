@@ -3,7 +3,6 @@ import { Alert, Linking, ScrollView, StyleSheet, Text, TextInput, TouchableOpaci
 import { useAppStyles } from './appStyles';
 import { useTheme } from './theme';
 import { PopupShell, confirm } from './ui';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AiAnswerPopup } from './AiUI';
 import { AiPlanDay, aiProgress, aiWorkoutPlan } from './aiTools';
 import RestCard, { useRestState } from './RestCard';
@@ -26,7 +25,9 @@ import {
   startRest,
   warmupSets,
 } from './restTimer';
-import { DAY_LETTERS, parseYMD } from './pickers';
+import { DAY_LETTERS, displayYMD, parseYMD, pickDate } from './pickers';
+import { PlanSchedule, loadPlanSchedule, loadWorkoutPlan, plannedFor, savePlanSchedule, saveWorkoutPlan, suggestWeekdays } from './workoutPlan';
+import { refreshMorning } from './morning';
 import {
   Exercise,
   WorkoutEntry,
@@ -184,14 +185,25 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
     setSession(x);
     saveSession(x);
   };
+  // 📅 the plan in the calendar (1.33.0): a weekday per plan day, from / until
+  const [sched, setSched] = useState<PlanSchedule | null>(null);
+  const [schedDraft, setSchedDraft] = useState<PlanSchedule | null>(null);
   useEffect(() => {
-    AsyncStorage.getItem(AI_PLAN_KEY)
-      .then((x) => setPlan(x ? JSON.parse(x) : null))
-      .catch(() => {});
+    loadWorkoutPlan().then(setPlan);
+    loadPlanSchedule().then(setSched);
   }, [dataVersion]);
+  // A new plan, or deleting it, always takes the old one out of the calendar.
   const savePlan = (p: AiPlanDay[] | null) => {
     setPlan(p);
-    (p ? AsyncStorage.setItem(AI_PLAN_KEY, JSON.stringify(p)) : AsyncStorage.removeItem(AI_PLAN_KEY)).catch(() => {});
+    const had = !!sched;
+    setSched(null);
+    saveWorkoutPlan(p).then(() => {
+      if (had) refreshMorning();
+    });
+  };
+  const persistSched = (x: PlanSchedule | null) => {
+    setSched(x);
+    savePlanSchedule(x).then(() => refreshMorning());
   };
 
   useEffect(() => {
@@ -324,12 +336,12 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
     const names = new Set((plan ?? []).flatMap((d) => d.exercises.map((e) => e.name)));
     const unused = exercises.filter((x) => names.has(x.name) && !(byExercise.get(x.id)?.length));
     if (!unused.length) {
-      confirm('📋 התוכנית שלי', 'למחוק את התוכנית?', 'מחק', () => savePlan(null));
+      confirm('📋 התוכנית שלי', sched ? 'למחוק את התוכנית? היא תוסר גם מלוח השנה.' : 'למחוק את התוכנית?', 'מחק', () => savePlan(null));
       return;
     }
     Alert.alert(
       '📋 התוכנית שלי',
-      `למחוק גם את ${unused.length} התרגילים מהתוכנית שעוד לא רשמת עליהם כלום ביומן?\n(תרגיל שיש לו רישום ביומן נשאר)`,
+      `${sched ? 'התוכנית תוסר גם מלוח השנה.\n\n' : ''}למחוק גם את ${unused.length} התרגילים מהתוכנית שעוד לא רשמת עליהם כלום ביומן?\n(תרגיל שיש לו רישום ביומן נשאר)`,
       [
         { text: 'ביטול', style: 'cancel' },
         { text: 'רק את התוכנית', onPress: () => savePlan(null) },
@@ -682,10 +694,11 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
               if (!d) return <View key={di} style={s.cell} />;
               const ymd = `${monthPrefix}${String(d).padStart(2, '0')}`;
               const trained = trainedDays.has(ymd);
+              const planned = !trained && plannedFor(ymd, plan, sched).length > 0;
               const sel = ymd === date;
               return (
                 <TouchableOpacity key={di} style={s.cell} onPress={() => setDate(ymd)}>
-                  <View style={[s.dayDot, trained && s.dayTrained, sel && s.daySelected]}>
+                  <View style={[s.dayDot, planned && s.dayPlanned, sel && s.daySelected, trained && s.dayTrained]}>
                     <Text style={[s.dayText, trained && s.dayTextTrained, ymd === today && s.dayToday]}>{d}</Text>
                   </View>
                 </TouchableOpacity>
@@ -696,6 +709,9 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
         <Text style={[styles.itemSub, { marginTop: 8, textAlign: 'center' }]}>
           השבוע: {weekCount} ימי אימון · ב{MONTHS[month.m]}: {monthCount}
         </Text>
+        {sched && plan ? (
+          <Text style={[styles.itemSub, { marginTop: 2, textAlign: 'center' }]}>צבוע = התאמנת · עיגול = אימון מתוכנן</Text>
+        ) : null}
       </View>
     );
   };
@@ -1105,6 +1121,101 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
     );
   };
 
+  // 📅 put the plan in the calendar: weekday per plan day, from / until
+  const schedPopup = () => {
+    const d = schedDraft;
+    const today = localDateString();
+    const addMonths = (n: number) => {
+      const x = parseYMD(d?.from) ?? new Date();
+      return localDateString(new Date(x.getFullYear(), x.getMonth() + n, x.getDate()));
+    };
+    return (
+      <PopupShell
+        visible={!!d && !!plan}
+        title="📅 הכנס ללוח השנה"
+        onClose={() => setSchedDraft(null)}
+        yellow={false}
+        footer={
+          <TouchableOpacity
+            style={styles.darkBtn}
+            onPress={() => {
+              if (!d) return;
+              if (!d.weekdays.some((w) => w != null)) {
+                Alert.alert('📅 לוח השנה', 'בחר יום בשבוע לפחות לאימון אחד.');
+                return;
+              }
+              if (d.until && d.until < d.from) {
+                Alert.alert('📅 לוח השנה', 'תאריך הסיום לפני תאריך ההתחלה.');
+                return;
+              }
+              persistSched(d);
+              setSchedDraft(null);
+            }}
+          >
+            <Text style={styles.whiteBtnTextBig}>✓ שמור</Text>
+          </TouchableOpacity>
+        }
+      >
+        {d && plan ? (
+          <>
+            {plan.map((day, i) => (
+              <View key={i} style={{ marginBottom: 10 }}>
+                <Text style={styles.itemTitle}>{day.name}</Text>
+                <View style={[styles.row, { flexWrap: 'wrap', gap: 4, marginTop: 4 }]}>
+                  {DAY_LETTERS.map((l, wd) => {
+                    const on = d.weekdays[i] === wd;
+                    return (
+                      <TouchableOpacity
+                        key={wd}
+                        style={[styles.segment, { flex: 0, minHeight: 36, width: 38, paddingVertical: 6 }, on && styles.segmentOn]}
+                        onPress={() => {
+                          const w = [...d.weekdays];
+                          w[i] = on ? null : wd;
+                          setSchedDraft({ ...d, weekdays: w });
+                        }}
+                      >
+                        <Text style={[styles.segmentText, on && styles.segmentTextOn]}>{l}</Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
+            ))}
+            <Text style={[styles.label, { marginTop: 4 }]}>מתאריך</Text>
+            <TouchableOpacity style={styles.grayBtn} onPress={() => pickDate(d.from, (x) => setSchedDraft({ ...d, from: x }), false)}>
+              <Text style={styles.grayBtnText}>📆 {d.from === today ? 'היום' : displayYMD(d.from)}</Text>
+            </TouchableOpacity>
+            <Text style={[styles.label, { marginTop: 10 }]}>עד תאריך</Text>
+            <View style={[styles.row, { flexWrap: 'wrap', gap: 6 }]}>
+              {(
+                [
+                  ['בלי סוף', undefined],
+                  ['חודש', addMonths(1)],
+                  ['חודשיים', addMonths(2)],
+                  ['3 חודשים', addMonths(3)],
+                ] as [string, string | undefined][]
+              ).map(([label, v]) => {
+                const on = d.until === v;
+                return (
+                  <TouchableOpacity key={label} style={[styles.chip, on && styles.segmentOn]} onPress={() => setSchedDraft({ ...d, until: v })}>
+                    <Text style={[styles.segmentText, on && styles.segmentTextOn]}>{label}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+            <TouchableOpacity
+              style={[styles.grayBtn, { marginTop: 8 }]}
+              onPress={() => pickDate(d.until ?? addMonths(1), (x) => setSchedDraft({ ...d, until: x }), false)}
+            >
+              <Text style={styles.grayBtnText}>📆 {d.until ? displayYMD(d.until) : 'בחר תאריך'}</Text>
+            </TouchableOpacity>
+            <Text style={[styles.hintText, { marginTop: 8 }]}>חוזר כל שבוע בימים שבחרת. ימים מתוכננים מסומנים בלוח השנה בעיגול.</Text>
+          </>
+        ) : null}
+      </PopupShell>
+    );
+  };
+
   // ---------- render ----------
 
   const doneToday = new Set(dayEntries.map((e) => e.exerciseId));
@@ -1121,20 +1232,23 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
           onOpenExercise={(id) => openLog(id, localDateString())}
           onFinish={() => setSummaryOpen(true)}
         />
+        <TouchableOpacity style={[styles.darkBtn, { marginBottom: 10 }]} onPress={() => setPlanAsk(true)}>
+          <Text style={styles.whiteBtnTextBig}>{plan ? '✨ בנה תוכנית חדשה' : '✨ בנה לי תוכנית אימון'}</Text>
+        </TouchableOpacity>
         {plan ? (
           <View style={styles.card}>
             <View style={[styles.row, { alignItems: 'center', marginBottom: 4 }]}>
               <Text style={[styles.subTitle, styles.flex1, { marginBottom: 0 }]}>📋 התוכנית שלי</Text>
-              <TouchableOpacity onPress={() => setPlanAsk(true)} hitSlop={8} style={{ paddingHorizontal: 6 }}>
-                <Text style={styles.linkText}>✨ חדשה</Text>
-              </TouchableOpacity>
               <TouchableOpacity onPress={deletePlan} hitSlop={8} style={{ paddingHorizontal: 6 }}>
                 <Text style={{ fontSize: 16 }}>🗑</Text>
               </TouchableOpacity>
             </View>
             {plan.map((d, i) => (
               <View key={i} style={{ marginTop: 6 }}>
-                <Text style={styles.itemTitle}>{d.name}</Text>
+                <Text style={styles.itemTitle}>
+                  {d.name}
+                  {sched && sched.weekdays[i] != null ? <Text style={styles.itemSub}>{`  · 📅 יום ${DAY_LETTERS[sched.weekdays[i]!]}׳`}</Text> : null}
+                </Text>
                 {d.exercises.map((e, k) => {
                   const own = exercises.find((x) => x.name === e.name)?.videoId;
                   return (
@@ -1155,16 +1269,67 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
                 })}
               </View>
             ))}
+            {sched ? (
+              <>
+                <Text style={[styles.itemSub, { marginTop: 10 }]}>
+                  📅 בלוח השנה מ-{displayYMD(sched.from)}
+                  {sched.until ? ` עד ${displayYMD(sched.until)}` : ' (בלי סוף)'}
+                </Text>
+                <View style={[styles.row, { marginTop: 6 }]}>
+                  <TouchableOpacity style={[styles.grayBtn, styles.flex1]} onPress={() => setSchedDraft({ ...sched, weekdays: plan.map((_, i) => sched.weekdays[i] ?? null) })}>
+                    <Text style={[styles.grayBtnText, styles.centerText]}>✏️ שנה ימים ותאריכים</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.grayBtn, styles.flex1]}
+                    onPress={() => confirm('📅 לוח השנה', 'להסיר את התוכנית מלוח השנה? (ימים שהתאמנת בהם נשארים)', 'הסר', () => persistSched(null))}
+                  >
+                    <Text style={[styles.grayBtnText, styles.centerText]}>📅 הסר מלוח השנה</Text>
+                  </TouchableOpacity>
+                </View>
+              </>
+            ) : (
+              <TouchableOpacity
+                style={[styles.grayBtn, { marginTop: 10 }]}
+                onPress={() => setSchedDraft({ weekdays: suggestWeekdays(plan.length), from: localDateString() })}
+              >
+                <Text style={[styles.grayBtnText, styles.centerText]}>📅 הכנס ללוח השנה</Text>
+              </TouchableOpacity>
+            )}
           </View>
-        ) : (
-          <TouchableOpacity style={[styles.grayBtn, { marginBottom: 10 }]} onPress={() => setPlanAsk(true)}>
-            <Text style={styles.grayBtnText}>✨ בנה לי תוכנית אימון</Text>
-          </TouchableOpacity>
-        )}
+        ) : null}
         {calendar()}
 
         <View style={styles.card}>
           <Text style={styles.subTitle}>האימון של {dayTitle(date)}</Text>
+          {plannedFor(date, plan, sched).map((d, i) => (
+            <View key={i} style={{ marginBottom: 8 }}>
+              <Text style={styles.itemTitle}>📅 מתוכנן: {d.name}</Text>
+              {d.exercises.map((e, k) => {
+                const exo = exercises.find((x) => x.name === e.name);
+                const done = !!exo && doneToday.has(exo.id);
+                return (
+                  <View key={k} style={[styles.row, { alignItems: 'center' }]}>
+                    <Text style={[styles.itemSub, styles.flex1]}>
+                      {done ? '✅' : '•'} {e.name} – {e.sets}×{e.reps}
+                    </Text>
+                    <TouchableOpacity
+                      onPress={() => (exo?.videoId ? openVideo(exo.videoId) : searchYoutube(e.name, e.en))}
+                      hitSlop={6}
+                      style={{ paddingHorizontal: 8, paddingVertical: 4 }}
+                      accessibilityLabel="סרטון"
+                    >
+                      <Text style={{ fontSize: 16 }}>{exo?.videoId ? '🎬' : '▶️'}</Text>
+                    </TouchableOpacity>
+                    {exo ? (
+                      <TouchableOpacity onPress={() => openLog(exo.id, date)} hitSlop={6} style={{ paddingHorizontal: 8, paddingVertical: 4 }} accessibilityLabel="רשום">
+                        <Text style={{ fontSize: 16 }}>{done ? '✏️' : '➕'}</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                  </View>
+                );
+              })}
+            </View>
+          ))}
           {dayEntries.length === 0 ? (
             <Text style={styles.itemSub}>
               {exercises.length ? 'אין רישומים ביום הזה. לחץ ➕ ליד תרגיל כדי לרשום.' : 'הוסף תרגיל למטה, ואז רשום מה עשית.'}
@@ -1272,6 +1437,7 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
         {exercises.length ? <Text style={styles.hintText}>{selected ? 'הקש על תרגילים כדי לסמן אותם.' : 'לחיצה על שם התרגיל: שינוי שם, חיבור סרטון או מחיקה. לחיצה ארוכה: בחירה של כמה תרגילים ומחיקה ביחד.'}</Text> : null}
       </ScrollView>
       {logPopup()}
+      {schedPopup()}
       {exercisePopup()}
       {graphPopup()}
       {summaryPopup()}
@@ -1327,7 +1493,6 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
   );
 }
 
-const AI_PLAN_KEY = '@avi_ai_workout_plan_v1';
 const planText = (days: AiPlanDay[]) =>
   days.map((d) => `${d.name}\n` + d.exercises.map((e) => `• ${e.name} – ${e.sets}×${e.reps}`).join('\n')).join('\n\n');
 
@@ -1341,7 +1506,8 @@ function makeStyles(c: ReturnType<typeof useTheme>) {
     cell: { flex: 1, alignItems: 'center', paddingVertical: 2 },
     dayDot: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: 'transparent' },
     dayTrained: { backgroundColor: c.accent },
-    daySelected: { borderColor: c.primary },
+    dayPlanned: { borderColor: c.accent },
+    daySelected: { borderColor: c.primary, backgroundColor: c.subtle },
     dayText: { color: c.text, fontSize: 14 },
     dayTextTrained: { color: c.onAccent, fontWeight: '700' },
     dayToday: { fontWeight: '800', textDecorationLine: 'underline' },
