@@ -538,6 +538,7 @@ export interface Exercise {
   name: string;
   videoId?: string; // a WorkoutLink id from the video library ("how to do it")
   group?: string; // muscle group name (חזה, גב…) for grouping the list
+  en?: string; // English name from the ✨ plan – only for the ▶️ YouTube search (1.32.0)
   createdAt: number;
   restSec?: number; // rest between sets of this exercise (1.29.0); undefined = by the goal in the rest settings
   pairWith?: string; // superset partner (exercise id): no rest between the two, rest after both

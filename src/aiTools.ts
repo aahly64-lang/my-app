@@ -271,13 +271,13 @@ export async function aiRecipe(foods: string[]): Promise<string> {
 
 export interface AiPlanDay {
   name: string;
-  exercises: { name: string; group?: string; sets: number; reps: string }[];
+  exercises: { name: string; en?: string; group?: string; sets: number; reps: string }[];
 }
 export async function aiWorkoutPlan(request: string, known: string[]): Promise<AiPlanDay[]> {
   const system =
     'אתה מאמן כושר. בנה תוכנית אימון שבועית בעברית לפי הבקשה. ' +
     `תרגילים שכבר יש למשתמש (העדף אותם כשמתאים, באותו שם בדיוק): ${JSON.stringify(known.slice(0, 80))}. ` +
-    'החזר JSON בלבד: מערך ימים, כל יום: {"name": למשל "יום א׳ – חזה וכתפיים", "exercises": [{"name": שם התרגיל, "group": קבוצת שרירים (חזה/גב/רגליים/כתפיים/ידיים/בטן/אירובי), "sets": מספר סטים, "reps": למשל "8-12" או "30 שניות"}]}. 3 עד 7 תרגילים ליום.';
+    'החזר JSON בלבד: מערך ימים, כל יום: {"name": למשל "יום א׳ – חזה וכתפיים", "exercises": [{"name": שם התרגיל, "en": שם התרגיל המקובל באנגלית (לחיפוש סרטון ביוטיוב, למשל "Barbell Bench Press"), "group": קבוצת שרירים (חזה/גב/רגליים/כתפיים/ידיים/בטן/אירובי), "sets": מספר סטים, "reps": למשל "8-12" או "30 שניות"}]}. 3 עד 7 תרגילים ליום.';
   const out = parseJson<any>(await askAi(request, { json: true, system }));
   const arr: any[] = Array.isArray(out) ? out : Array.isArray(out?.days) ? out.days : [];
   const days = arr
@@ -290,6 +290,7 @@ export async function aiWorkoutPlan(request: string, known: string[]): Promise<A
         .slice(0, 10)
         .map((e: any) => ({
           name: e.name.trim().slice(0, 60),
+          en: typeof e.en === 'string' && e.en.trim() ? e.en.trim().slice(0, 60) : undefined,
           group: typeof e.group === 'string' ? e.group.trim().slice(0, 20) : undefined,
           sets: Math.max(1, Math.min(10, Math.round(Number(e.sets)) || 3)),
           reps: String(e.reps ?? '10').slice(0, 20),

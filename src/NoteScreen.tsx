@@ -29,6 +29,7 @@ export default function NoteScreen({
   onSave,
   onClose,
   onShare,
+  onDelete,
   extra,
 }: {
   visible: boolean;
@@ -45,6 +46,7 @@ export default function NoteScreen({
   onSave: () => void;
   onClose: () => void;
   onShare?: () => void;
+  onDelete?: () => void; // "🗑 מחק" next to save (asks first)
   extra?: React.ReactNode; // buttons for an existing note (done / to task / delete)
 }) {
   const frame = useScreenFrame();
@@ -142,7 +144,7 @@ export default function NoteScreen({
           <TouchableOpacity onPress={onClose} hitSlop={12} style={styles.iconBtn}>
             <Text style={styles.iconText}>✕</Text>
           </TouchableOpacity>
-          <Text style={styles.headTitle}>{isNew ? 'פתק חדש' : 'פתק'}</Text>
+          <Text style={styles.headTitle} numberOfLines={1}>{isNew ? 'פתק חדש' : 'פתק'}</Text>
           {onShare ? (
             <TouchableOpacity onPress={onShare} hitSlop={8} style={styles.iconBtn}>
               <Feather name="share-2" size={18} color={c.text} />
@@ -158,6 +160,19 @@ export default function NoteScreen({
           >
             <Text style={[styles.iconText, options && { color: c.onAccent }]}>⋯</Text>
           </TouchableOpacity>
+          {onDelete ? (
+            <TouchableOpacity
+              onPress={() => {
+                Keyboard.dismiss();
+                onDelete();
+              }}
+              hitSlop={6}
+              style={styles.delBtn}
+              accessibilityLabel="מחק פתק"
+            >
+              <Text style={styles.delText}>🗑 מחק</Text>
+            </TouchableOpacity>
+          ) : null}
           <TouchableOpacity onPress={onSave} hitSlop={8} style={styles.saveBtn}>
             <Text style={styles.saveText}>✓ שמור</Text>
           </TouchableOpacity>
@@ -239,7 +254,7 @@ const makeStyles = (c: Palette) => ({
   header: {
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
-    gap: 10,
+    gap: 8,
     paddingHorizontal: 14,
     paddingTop: 14,
     paddingBottom: 8,
@@ -256,6 +271,14 @@ const makeStyles = (c: Palette) => ({
   iconText: { fontSize: 16, fontWeight: '700' as const, color: c.text },
   saveBtn: { backgroundColor: c.accent, borderRadius: 18, paddingHorizontal: 16, height: 36, justifyContent: 'center' as const },
   saveText: { color: c.onAccent, fontWeight: '800' as const, fontSize: 15 },
+  delBtn: {
+    backgroundColor: c.dangerSoft,
+    borderRadius: 18,
+    paddingHorizontal: 10,
+    height: 36,
+    justifyContent: 'center' as const,
+  },
+  delText: { color: c.danger, fontWeight: '800' as const, fontSize: 14 },
   titleInput: {
     marginHorizontal: 14,
     marginBottom: 8,

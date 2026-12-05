@@ -1939,6 +1939,9 @@ function AppInner({
         onReminder={setNewReminder}
         onSave={createNote}
         onClose={closeCreate}
+        onDelete={() =>
+          confirm('מחיקת פתק', 'למחוק את הפתק? הוא לא יישמר.', 'מחק', () => setCreateVisible(false))
+        }
       />
       </WhenOpen>
 
@@ -1961,6 +1964,7 @@ function AppInner({
         onSave={saveNote}
         onClose={closeEdit}
         onShare={() => selectedNote && shareNote(selectedNote)}
+        onDelete={() => selectedNote && deleteNote(selectedNote)}
         extra={
           selectedNote ? (
             <>

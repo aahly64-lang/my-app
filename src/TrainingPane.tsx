@@ -261,6 +261,17 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
     }
   };
 
+  // ▶️ YouTube search for an exercise (free, no key): English name from the ✨ plan if we have it.
+  const searchYoutube = async (name: string, en?: string) => {
+    const known = en || exercises.find((x) => x.name === name)?.en;
+    const q = known ? `${known} exercise how to` : `${name} תרגיל איך לבצע`;
+    try {
+      await Linking.openURL(`https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`);
+    } catch {
+      Alert.alert('יוטיוב', 'לא ניתן לפתוח את יוטיוב.');
+    }
+  };
+
   // ---------- exercises ----------
 
   const addExercise = () => {
@@ -808,6 +819,10 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
               <TouchableOpacity onPress={() => openVideo(ex.videoId)} style={{ marginBottom: 8 }}>
                 <Text style={styles.linkText}>🎬 איך עושים את התרגיל</Text>
               </TouchableOpacity>
+            ) : ex ? (
+              <TouchableOpacity onPress={() => searchYoutube(ex.name, ex.en)} style={{ marginBottom: 8 }}>
+                <Text style={styles.linkText}>▶️ איך עושים את התרגיל (יוטיוב)</Text>
+              </TouchableOpacity>
             ) : null}
             <View style={[styles.row, { marginBottom: 2 }]}>
               <Text style={[styles.label, { width: 44 }]}>סט</Text>
@@ -1120,11 +1135,24 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
             {plan.map((d, i) => (
               <View key={i} style={{ marginTop: 6 }}>
                 <Text style={styles.itemTitle}>{d.name}</Text>
-                {d.exercises.map((e, k) => (
-                  <Text key={k} style={styles.itemSub}>
-                    • {e.name} – {e.sets}×{e.reps}
-                  </Text>
-                ))}
+                {d.exercises.map((e, k) => {
+                  const own = exercises.find((x) => x.name === e.name)?.videoId;
+                  return (
+                    <View key={k} style={[styles.row, { alignItems: 'center' }]}>
+                      <Text style={[styles.itemSub, styles.flex1]}>
+                        • {e.name} – {e.sets}×{e.reps}
+                      </Text>
+                      <TouchableOpacity
+                        onPress={() => (own ? openVideo(own) : searchYoutube(e.name, e.en))}
+                        hitSlop={6}
+                        style={{ paddingHorizontal: 8, paddingVertical: 4 }}
+                        accessibilityLabel={own ? 'צפה בסרטון' : 'סרטון ביוטיוב'}
+                      >
+                        <Text style={{ fontSize: 16 }}>{own ? '🎬' : '▶️'}</Text>
+                      </TouchableOpacity>
+                    </View>
+                  );
+                })}
               </View>
             ))}
           </View>
@@ -1223,6 +1251,10 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
                 <TouchableOpacity style={styles.iconBtn} onPress={() => openVideo(ex.videoId)} accessibilityLabel="צפה בסרטון">
                   <Text style={styles.iconBtnText}>🎬</Text>
                 </TouchableOpacity>
+              ) : !selected ? (
+                <TouchableOpacity style={styles.iconBtn} onPress={() => searchYoutube(ex.name, ex.en)} accessibilityLabel="סרטון ביוטיוב">
+                  <Text style={styles.iconBtnText}>▶️</Text>
+                </TouchableOpacity>
               ) : null}
               {!selected && entries.length ? (
                 <TouchableOpacity style={styles.iconBtn} onPress={() => setGraphId(ex.id)} accessibilityLabel="גרף התקדמות">
@@ -1252,14 +1284,19 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
         run={async (q) => {
           const days = await aiWorkoutPlan(q, exercises.map((x) => x.name));
           const have = new Set(exercises.map((x) => x.name));
+          const enOf = new Map<string, string>();
           const added: Exercise[] = [];
           for (const d of days)
-            for (const e of d.exercises)
+            for (const e of d.exercises) {
+              if (e.en && !enOf.has(e.name)) enOf.set(e.name, e.en);
               if (!have.has(e.name)) {
                 have.add(e.name);
-                added.push({ id: newId(), name: e.name, group: e.group, createdAt: Date.now() });
+                added.push({ id: newId(), name: e.name, en: e.en, group: e.group, createdAt: Date.now() });
               }
-          if (added.length) persistEx([...exercises, ...added]);
+            }
+          // Existing exercises from the plan get the English name too (better ▶️ YouTube results).
+          const withEn = exercises.map((x) => (!x.en && enOf.has(x.name) ? { ...x, en: enOf.get(x.name) } : x));
+          if (added.length || withEn.some((x, i) => x !== exercises[i])) persistEx([...withEn, ...added]);
           savePlan(days);
           return `✓ התוכנית נשמרה בראש המסך${added.length ? `, ונוספו ${added.length} תרגילים חדשים לרשימה` : ''}.\n\n` + planText(days);
         }}

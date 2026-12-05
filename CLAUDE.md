@@ -54,8 +54,9 @@ https://github.com/aahly64-lang/my-app/releases/latest/download/personal-board.a
 - SHA-1 של החתימה (debug.keystore סטנדרטי שחותם את ה-release): `5E:8F:16:06:2E:A3:CD:2C:4A:0D:54:78:76:BA:A6:F3:8C:AB:F6:25`
 - כניסה ל-Cloud Console דרך הדפדפן המובנה באפליקציית Claude במחשב; לפעמים גוגל מבקשת מאבי להזין סיסמה מחדש.
 
-## מצב נוכחי ומה פתוח (עדכון: 05/12/2026, גרסה 1.31.0)
+## מצב נוכחי ומה פתוח (עדכון: 05/12/2026, גרסה 1.32.0)
 ממתין לבדיקה של אבי על הטלפון:
+- 1.32.0 – פתק: "🗑 מחק" צמוד ל"✓ שמור" עם אישור. כושר: ▶️ חיפוש ביוטיוב לכל תרגיל (בתוכנית ✨, ברשימה ובחלון הרישום), שם באנגלית מה-✨ לחיפוש. הוצע ולא אושר: סרטון אוטומטי דרך מפתח YouTube.
 - 1.31.0 – ✨ חיבור ל-Claude ו-ChatGPT (הגדרות ⚙️). Supabase חינמי `personal-board-ai` (id nuceplkxlbtezwslhumj, ארגון Free – **לא לשדרג ל-Pro ולא לחבר כרטיס**), Edge Function `board` = שרת MCP + סנכרון (קוד ב-supabase/functions/board, פריסה עם מחבר Supabase). src/aiLink.ts, src/aiLinkTask.ts, src/AiLinkUI.tsx. פתוח: דחיפה מיידית (Firebase בפרויקט חדש בלי חיוב → google-services.json + googleServicesFile ב-app.json + סוד FIREBASE_SERVICE_ACCOUNT), לבדוק חיבור בפועל ב-Claude.ai וב-ChatGPT (Developer mode), ולמחוק נתוני בדיקה (ai_devices) + להעביר/להסיר pg_net מ-public.
 - 1.30.2 – חלון משימה תמיד בגובה מלא (PopupShell לא זוכר מקלדת ישנה), טלפון מוקלד נשמר ב"שמור" הראשי, בלי שקיפות בלחיצה על שורה, החלקה ימינה = מחיקה מיד (+בטל), שמאלה = ✓ בוצע; דחה רק בלחיצה ארוכה. לבדוק: כיווני ההחלקה בטלפון.
 - 1.30.1 – משימה: "📋 הדבק או הקלד מספר" תחת 👤 איש קשר (מתמלא מלוח ההעתקה, שם לא חובה). expo-clipboard חדש.
