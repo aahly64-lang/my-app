@@ -484,6 +484,12 @@ async function mcp(req: Request, key: string): Promise<Response> {
   if (req.method !== 'POST') return new Response('Method Not Allowed', { status: 405 });
   const dev = await deviceFor(key);
   if (!dev) return json({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Unknown or replaced key. Copy the address again from the app.' } }, 404);
+  // OAuth (Claude / ChatGPT): the access token is the same personal key; without it → 401 that points to our metadata
+  const auth = req.headers.get('authorization') ?? '';
+  if (!auth.toLowerCase().startsWith('bearer ') || auth.slice(7).trim() !== key)
+    return json({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Unauthorized' } }, 401, {
+      'WWW-Authenticate': `Bearer resource_metadata="${BASE}/mcp/${key}/oauth-protected-resource"`,
+    });
   const ua = (req.headers.get('user-agent') ?? '').toLowerCase();
   const source = ua.includes('openai') || ua.includes('chatgpt') ? 'ChatGPT' : 'Claude';
   let msg: any;
@@ -528,6 +534,105 @@ async function mcp(req: Request, key: string): Promise<Response> {
   return r ? json(r) : new Response(null, { status: 202 });
 }
 
+// ------------------------------------------------------------------ OAuth (so Claude.ai / ChatGPT can connect)
+// supabase.co answers 401 at its root /.well-known paths, so the metadata lives inside this function, per key.
+// Consent = having the key: it is in every URL, so /authorize approves at once (no page; HTML isn't served here).
+
+const BASE = (Deno.env.get('SUPABASE_URL') ?? '').replace(/\/$/, '') + '/functions/v1/board';
+const issuerOf = (key: string) => `${BASE}/oauth/${key}`;
+
+let hmacKey: CryptoKey | null = null;
+async function sign(data: string): Promise<string> {
+  if (!hmacKey) {
+    const raw = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('board-oauth:' + Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')));
+    hmacKey = await crypto.subtle.importKey('raw', raw, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  }
+  return b64url(new Uint8Array(await crypto.subtle.sign('HMAC', hmacKey, new TextEncoder().encode(data))));
+}
+const b64urlText = (s: string) => b64url(new TextEncoder().encode(s));
+const fromB64url = (s: string) => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)));
+async function pkceS256(verifier: string) {
+  return b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
+}
+const oauthErr = (error: string, desc = '') => json({ error, error_description: desc }, 400, { 'Cache-Control': 'no-store' });
+
+async function oauth(req: Request, key: string, rest: string): Promise<Response> {
+  if (!(await deviceFor(key))) return json({ error: 'invalid_client', error_description: 'unknown or replaced key' }, 404);
+  const iss = issuerOf(key);
+  if (rest === '/.well-known/openid-configuration' || rest === '/.well-known/oauth-authorization-server') {
+    return json({
+      issuer: iss,
+      authorization_endpoint: `${iss}/authorize`,
+      token_endpoint: `${iss}/token`,
+      registration_endpoint: `${iss}/register`,
+      response_types_supported: ['code'],
+      grant_types_supported: ['authorization_code', 'refresh_token'],
+      code_challenge_methods_supported: ['S256'],
+      token_endpoint_auth_methods_supported: ['none', 'client_secret_post', 'client_secret_basic'],
+      scopes_supported: ['board'],
+      subject_types_supported: ['public'],
+      id_token_signing_alg_values_supported: ['RS256'],
+    });
+  }
+  if (rest === '/register' && req.method === 'POST') {
+    const b = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+    return json(
+      {
+        client_id: 'c_' + b64url(crypto.getRandomValues(new Uint8Array(12))),
+        client_id_issued_at: Math.floor(Date.now() / 1000),
+        client_name: b.client_name ?? 'AI',
+        redirect_uris: Array.isArray(b.redirect_uris) ? b.redirect_uris : [],
+        grant_types: ['authorization_code', 'refresh_token'],
+        response_types: ['code'],
+        token_endpoint_auth_method: 'none',
+        scope: 'board',
+      },
+      201
+    );
+  }
+  if (rest === '/authorize' && req.method === 'GET') {
+    const q = new URL(req.url).searchParams;
+    const redirect = q.get('redirect_uri') ?? '';
+    if (!/^https:\/\//.test(redirect) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//.test(redirect)) return oauthErr('invalid_request', 'redirect_uri');
+    const to = new URL(redirect);
+    const state = q.get('state');
+    if (state) to.searchParams.set('state', state);
+    to.searchParams.set('iss', iss);
+    const challenge = q.get('code_challenge') ?? '';
+    if (!challenge || (q.get('code_challenge_method') ?? 'S256') !== 'S256') {
+      to.searchParams.set('error', 'invalid_request');
+      return Response.redirect(to.toString(), 302);
+    }
+    const payload = b64urlText(JSON.stringify({ k: await sha256(key), c: challenge, r: redirect, e: Date.now() + 10 * 60000 }));
+    to.searchParams.set('code', payload + '.' + (await sign(payload)));
+    return Response.redirect(to.toString(), 302);
+  }
+  if (rest === '/token' && req.method === 'POST') {
+    const f = new URLSearchParams(await req.text());
+    const tokens = () =>
+      json(
+        { access_token: key, token_type: 'Bearer', expires_in: 315360000, refresh_token: key, scope: 'board' },
+        200,
+        { 'Cache-Control': 'no-store', Pragma: 'no-cache' }
+      );
+    if (f.get('grant_type') === 'refresh_token') return f.get('refresh_token') === key ? tokens() : oauthErr('invalid_grant');
+    if (f.get('grant_type') !== 'authorization_code') return oauthErr('unsupported_grant_type');
+    const [payload, sig] = String(f.get('code') ?? '').split('.');
+    if (!payload || !sig || sig !== (await sign(payload))) return oauthErr('invalid_grant', 'code');
+    let c: { k: string; c: string; r: string; e: number };
+    try {
+      c = JSON.parse(fromB64url(payload));
+    } catch {
+      return oauthErr('invalid_grant', 'code');
+    }
+    if (c.k !== (await sha256(key)) || c.e < Date.now()) return oauthErr('invalid_grant', 'expired');
+    if (f.get('redirect_uri') && f.get('redirect_uri') !== c.r) return oauthErr('invalid_grant', 'redirect_uri');
+    if ((await pkceS256(f.get('code_verifier') ?? '')) !== c.c) return oauthErr('invalid_grant', 'code_verifier');
+    return tokens();
+  }
+  return json({ error: 'not found' }, 404);
+}
+
 // ------------------------------------------------------------------ router
 
 Deno.serve(async (req) => {
@@ -535,8 +640,21 @@ Deno.serve(async (req) => {
   try {
     if (path === '/app/register' && req.method === 'POST') return await appRegister();
     if (path === '/app/sync' && req.method === 'POST') return await appSync(req);
+    const prm = path.match(/^\/mcp\/([^/]+)\/oauth-protected-resource$/);
+    if (prm) {
+      if (!(await deviceFor(prm[1]))) return json({ error: 'not found' }, 404);
+      return json({
+        resource: `${BASE}/mcp/${prm[1]}`,
+        authorization_servers: [issuerOf(prm[1])],
+        bearer_methods_supported: ['header'],
+        scopes_supported: ['board'],
+        resource_name: 'יומן ושולחן עבודה',
+      });
+    }
     const m = path.match(/^\/mcp\/([^/]+)\/?$/);
     if (m) return await mcp(req, m[1]);
+    const o = path.match(/^\/oauth\/([^/]+)(\/.*)$/);
+    if (o) return await oauth(req, o[1], o[2]);
     return json({ error: 'not found' }, 404);
   } catch (e) {
     return json({ error: String((e as Error)?.message ?? e) }, 500);
