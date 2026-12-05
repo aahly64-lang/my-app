@@ -21,7 +21,7 @@ export const AI_LINK_HOWTO =
   '2. חזרה ל-Apps & Connectors ← Create (צור).\n' +
   '3. שם: יומן ושולחן עבודה. MCP Server URL: להדביק את הכתובת. Authentication: No authentication. לסמן שאתה סומך ← Create.\n' +
   '4. בצ\'אט: + ← Developer mode ← לבחור "יומן ושולחן עבודה".\n\n' +
-  'אחר כך אפשר לשאול למשל: "מה המשימות שלי השבוע?", "תוסיף משימה לקנות חלב מחר ב-9", "תעביר את השעון של 6:30 ל-7", "איך התקדמתי בלחיצת חזה?", "תבנה לי תוכנית אימון ל-3 ימים בשבוע".';
+  'אחר כך אפשר לשאול למשל: "מה המשימות שלי השבוע?", "תוסיף משימה לקנות חלב מחר ב-9", "תעביר את השעון של 6:30 ל-7", "איך התקדמתי בלחיצת חזה?", "תבנה לי תוכנית אימון ל-3 ימים בשבוע", "מה פג תוקף בחודשיים הקרובים?" (צריך להדליק "📄 גם מסמכים").';
 
 function ago(at?: number): string {
   if (!at) return 'עוד לא';
@@ -97,6 +97,31 @@ export function AiLinkSettings({ styles, visible }: { styles: Styles; visible: b
       ]
     );
 
+  const setDocs = (v: boolean) => {
+    if (!v) {
+      updateAiLink({ docs: false }).then((n) => {
+        setCfg(n);
+        syncAiLink().catch(() => {});
+      });
+      return;
+    }
+    Alert.alert(
+      '📄 גם מסמכים',
+      'יישלחו: שם, תיקייה, תגיות, הערה ותוקף של כל מסמך, וגם הטקסט שהטלפון קרא מתוך הסריקות (לחיפוש ולסיכום).\n\n' +
+        'לא יישלחו אף פעם: הקבצים והתמונות עצמם, מסמכים נעולים ומסמכי "התיק האישי" (ת.ז., דרכון, רישיון…).\n\n' +
+        'Claude ו-ChatGPT יוכלו גם לקבוע תוקף ותזכורת, להוסיף תגית/הערה ולסמן ⭐ (אם "מותר גם לשנות" דולק). הם לא מוחקים, לא מזיזים ולא משנים שם לקבצים.',
+      [
+        { text: 'ביטול', style: 'cancel' },
+        {
+          text: 'הדלק',
+          onPress: async () => {
+            setCfg(await updateAiLink({ docs: true }));
+            syncAiLink().catch(() => {});
+          },
+        },
+      ]
+    );
+  };
   const setWrite = async (v: boolean) => {
     setCfg(await updateAiLink({ allowWrite: v }));
     syncAiLink().then(refresh);
@@ -162,9 +187,16 @@ export function AiLinkSettings({ styles, visible }: { styles: Styles; visible: b
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
             <View style={{ flex: 1 }}>
               <Text style={styles.stepTitle}>✏️ מותר גם לשנות</Text>
-              <Text style={[styles.intro, { marginBottom: 0 }]}>להוסיף משימות ופתקים, לסמן בוצע, להוסיף/לשנות/לכבות שעונים, לרשום אימונים ולבנות תוכנית אימון</Text>
+              <Text style={[styles.intro, { marginBottom: 0 }]}>להוסיף משימות ופתקים, לסמן בוצע, להוסיף/לשנות/לכבות שעונים, לרשום אימונים ולבנות תוכנית אימון, ולעדכן תוקף/תגיות של מסמכים</Text>
             </View>
             <Switch trackColor={{ false: c.switchOff, true: c.accent }} thumbColor="#FFFFFF" value={!!cfg.allowWrite} onValueChange={setWrite} />
+          </View>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.stepTitle}>📄 גם מסמכים</Text>
+              <Text style={[styles.intro, { marginBottom: 0 }]}>שמות, תוקפים, תגיות והטקסט מהסריקות – בלי הקבצים עצמם, בלי נעולים ובלי התיק האישי</Text>
+            </View>
+            <Switch trackColor={{ false: c.switchOff, true: c.accent }} thumbColor="#FFFFFF" value={!!cfg.docs} onValueChange={setDocs} />
           </View>
           <TouchableOpacity style={styles.backupBtn} onPress={() => copy()} disabled={busy}>
             <Text style={styles.backupBtnText}>📋 העתק כתובת חיבור</Text>

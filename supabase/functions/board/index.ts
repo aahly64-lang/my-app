@@ -72,7 +72,7 @@ interface SyncBody {
   results?: Array<{ id: number; result: string }>;
   reset?: boolean; // "🔄 החלף מפתח": forget everything of this key
 }
-const KINDS = ['task', 'list', 'note', 'alarm', 'exercise', 'workout', 'plan']; // fitness from 1.33.0
+const KINDS = ['task', 'list', 'note', 'alarm', 'exercise', 'workout', 'plan', 'doc']; // fitness from 1.34.0, documents from 1.35.0
 
 async function appSync(req: Request): Promise<Response> {
   const key = req.headers.get('x-board-key');
@@ -416,8 +416,55 @@ const TOOLS = [
     },
     annotations: { readOnlyHint: false, destructiveHint: false, title: 'שמור תוכנית אימון' },
   },
+  {
+    name: 'list_documents',
+    description:
+      'Documents tab (only if the user turned on "📄 גם מסמכים"): the user\'s documents with name, folder, type, expiry date, tags, note, star, and a snippet of the text the phone read from scans. Search with query (matches name, tags, note and the scanned text). The files themselves are never available; locked documents and ID/passport/license documents are never shared.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'words to search (name, tags, note, text inside scans)' },
+        folder: { type: 'string' },
+        tag: { type: 'string' },
+        include_archived: { type: 'boolean', default: false },
+        limit: { type: 'integer', default: 30 },
+      },
+    },
+    annotations: { readOnlyHint: true, title: 'מסמכים' },
+  },
+  {
+    name: 'get_document',
+    description: 'Documents tab: one document\'s details and the full text the phone read from it (first 2 pages, for summaries and questions). Get document_id from list_documents.',
+    inputSchema: { type: 'object', properties: { document_id: { type: 'string' } }, required: ['document_id'] },
+    annotations: { readOnlyHint: true, title: 'מסמך' },
+  },
+  {
+    name: 'list_expiring_documents',
+    description: 'Documents tab: documents whose expiry date is within the next N days (default 60), plus ones that already expired (expired: true).',
+    inputSchema: { type: 'object', properties: { days: { type: 'integer', minimum: 1, maximum: 730, default: 60 }, include_expired: { type: 'boolean', default: true } } },
+    annotations: { readOnlyHint: true, title: 'תוקף מסמכים' },
+  },
+  {
+    name: 'update_document',
+    description:
+      'Documents tab: change a document\'s details (never the file): expiry YYYY-MM-DD (empty string = remove) with a reminder remind_days before it (default 30), renew_yearly, tags (replaces the list), note, fav (star). The user can undo it.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        document_id: { type: 'string' },
+        expiry: { type: 'string', description: 'YYYY-MM-DD, or "" to remove' },
+        remind_days: { type: 'integer', minimum: 0, maximum: 365 },
+        renew_yearly: { type: 'boolean' },
+        tags: { type: 'array', items: { type: 'string' } },
+        note: { type: 'string' },
+        fav: { type: 'boolean' },
+      },
+      required: ['document_id'],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, title: 'עדכן פרטי מסמך' },
+  },
 ];
-const WRITE_TOOLS = new Set(['create_task', 'complete_task', 'create_note', 'create_alarm', 'update_alarm', 'delete_alarm', 'create_exercise', 'log_workout', 'save_workout_plan']);
+const WRITE_TOOLS = new Set(['create_task', 'complete_task', 'create_note', 'create_alarm', 'update_alarm', 'delete_alarm', 'create_exercise', 'log_workout', 'save_workout_plan', 'update_document']);
 
 async function items(owner: string, kind: string): Promise<any[]> {
   const { data } = await db.from('ai_items').select('data').eq('owner', owner).eq('kind', kind);
@@ -507,6 +554,28 @@ async function fitnessOverview(owner: string, today: string) {
   };
 }
 
+async function docsOverview(owner: string, today: string) {
+  const docs = await items(owner, 'doc');
+  if (!docs.length) return 'not shared (the user can turn on "📄 גם מסמכים" in the app settings)';
+  const soon = addDays(today, 60);
+  return {
+    count: docs.length,
+    expired: docs.filter((d) => d.expiry && d.expiry < today && !d.archived).length,
+    expiring_in_60_days: docs.filter((d) => d.expiry && d.expiry >= today && d.expiry <= soon && !d.archived).length,
+    folders: [...new Set(docs.map((d) => d.folder).filter(Boolean))],
+  };
+}
+const docOut = (d: any, withText = false, q = '') => {
+  const { text: t, ...rest } = d;
+  if (withText) return { ...rest, text: t ?? '' };
+  let snippet: string | undefined;
+  if (t) {
+    const i = q ? String(t).toLowerCase().indexOf(q) : -1;
+    snippet = i >= 0 ? '…' + String(t).slice(Math.max(0, i - 80), i + 160) + '…' : String(t).slice(0, 160);
+  }
+  return { ...rest, has_text: !!t, snippet };
+};
+
 async function callTool(dev: Device, name: string, a: Args, source: string) {
   const tz = dev.tz || 'Asia/Jerusalem';
   const now = nowText(tz);
@@ -535,6 +604,7 @@ async function callTool(dev: Device, name: string, a: Args, source: string) {
         alarms: alarms.length,
         next_alarm: next ? { label: next.label, time: next.time, next_ring: next.nextRing } : null,
         fitness: await fitnessOverview(dev.owner, today),
+        documents: await docsOverview(dev.owner, today),
         can_change: dev.allow_write,
         last_sync_from_phone: dev.last_sync,
       });
@@ -566,6 +636,36 @@ async function callTool(dev: Device, name: string, a: Args, source: string) {
     }
     case 'list_alarms':
       return text({ now, alarms: await items(dev.owner, 'alarm') });
+    case 'list_documents': {
+      let docs = await items(dev.owner, 'doc');
+      if (!docs.length) return text('No documents are shared. The user can turn on "📄 גם מסמכים" in the app: ⚙️ → "✨ חיבור ל-Claude ו-ChatGPT".');
+      if (!a.include_archived) docs = docs.filter((d) => !d.archived);
+      if (a.folder) docs = docs.filter((d) => String(d.folder ?? '').includes(String(a.folder)));
+      if (a.tag) docs = docs.filter((d) => (d.tags ?? []).some((t: string) => t.includes(String(a.tag))));
+      const q = norm(a.query);
+      if (q) {
+        const words = q.split(' ').filter(Boolean);
+        const hay = (d: any) => norm([d.name, d.folder, (d.tags ?? []).join(' '), d.note, d.text].join(' '));
+        docs = docs.filter((d) => words.every((w) => hay(d).includes(w)));
+      }
+      docs.sort((x, y) => Number(!!y.fav) - Number(!!x.fav) || String(y.modified ?? '').localeCompare(String(x.modified ?? '')));
+      const limit = Math.max(1, Math.min(100, Number(a.limit) || 30));
+      return text({ count: docs.length, documents: docs.slice(0, limit).map((d) => docOut(d, false, q.split(' ')[0] ?? '')) });
+    }
+    case 'get_document': {
+      const d = (await items(dev.owner, 'doc')).find((x) => x.id === a.document_id);
+      if (!d) return fail('No document with this document_id. Call list_documents first.');
+      return text(docOut(d, true));
+    }
+    case 'list_expiring_documents': {
+      const days = Math.max(1, Math.min(730, Number(a.days) || 60));
+      const end = addDays(today, days);
+      const docs = (await items(dev.owner, 'doc'))
+        .filter((d) => d.expiry && !d.archived && d.expiry <= end && (a.include_expired !== false || d.expiry >= today))
+        .sort((x, y) => String(x.expiry).localeCompare(String(y.expiry)))
+        .map((d) => ({ ...docOut(d), expired: d.expiry < today || undefined }));
+      return text({ now, until: end, count: docs.length, documents: docs });
+    }
     case 'list_exercises': {
       let ex = await items(dev.owner, 'exercise');
       if (a.group) ex = ex.filter((e) => String(e.group ?? '').includes(String(a.group)));
@@ -701,6 +801,29 @@ async function callTool(dev: Device, name: string, a: Args, source: string) {
       delete preview.data.alarm_id;
       done = `Alarm "${al.label || al.time}" updated`;
     }
+  } else if (name === 'update_document') {
+    const d = (await items(dev.owner, 'doc')).find((x) => x.id === a.document_id);
+    if (!d) return fail('No document with this document_id. Call list_documents first.');
+    if (a.expiry !== undefined && a.expiry !== '' && !YMD.test(String(a.expiry))) return fail('expiry must be YYYY-MM-DD or ""');
+    args = { id: d.id };
+    if (a.expiry !== undefined) args.expiry = a.expiry || '';
+    if (a.remind_days !== undefined) args.remind_days = Math.max(0, Math.min(365, Math.round(Number(a.remind_days) || 0)));
+    if (typeof a.renew_yearly === 'boolean') args.renew_yearly = a.renew_yearly;
+    if (Array.isArray(a.tags)) args.tags = [...new Set(a.tags.map((t: any) => String(t).trim().slice(0, 30)).filter(Boolean))].slice(0, 12);
+    if (a.note !== undefined) args.note = String(a.note).slice(0, 1000);
+    if (typeof a.fav === 'boolean') args.fav = a.fav;
+    if (Object.keys(args).length < 2) return fail('nothing to change');
+    const upd: any = { ...d, pending: true };
+    if (args.expiry !== undefined) {
+      upd.expiry = args.expiry || undefined;
+      upd.remind_days = args.expiry ? args.remind_days ?? d.remind_days ?? 30 : undefined;
+    } else if (args.remind_days !== undefined) upd.remind_days = args.remind_days;
+    if (args.tags) upd.tags = args.tags;
+    if (args.note !== undefined) upd.note = args.note || undefined;
+    if (args.fav !== undefined) upd.fav = args.fav || undefined;
+    if (args.renew_yearly !== undefined) upd.renew_yearly = args.renew_yearly || undefined;
+    preview = { kind: 'doc', id: d.id, data: upd };
+    done = `Details of "${d.name}" sent to the phone`;
   } else if (name === 'create_exercise') {
     const nm = String(a.name ?? '').trim().slice(0, 80);
     if (!nm) return fail('name is required');
@@ -821,9 +944,9 @@ async function mcp(req: Request, key: string): Promise<Response> {
         return ok({
           protocolVersion: v,
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: 'yoman-shulchan-avoda', title: 'יומן ושולחן עבודה', version: '1.33.0' },
+          serverInfo: { name: 'yoman-shulchan-avoda', title: 'יומן ושולחן עבודה', version: '1.35.0' },
           instructions:
-            "Personal Hebrew Android app 'יומן ושולחן עבודה' (tasks, notes, alarm clocks, fitness: exercises, workout journal, workout plan). Call get_overview first for today's date in the user's time zone. Answer in Hebrew. Changes are queued to the phone and can be undone there.",
+            "Personal Hebrew Android app 'יומן ושולחן עבודה' (tasks, notes, alarm clocks, fitness: exercises, workout journal, workout plan; documents: details and scanned text, if shared). Call get_overview first for today's date in the user's time zone. Answer in Hebrew. Changes are queued to the phone and can be undone there.",
         });
       }
       case 'ping':

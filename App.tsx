@@ -658,14 +658,14 @@ function AppInner({
       if (ch.tasks) {
         setDataVersion((v) => v + 1);
         setTasksBadge(countDueToday(await loadTasks()));
-      } else if (ch.fitness) setDataVersion((v) => v + 1);
+      } else if (ch.fitness || ch.docs) setDataVersion((v) => v + 1);
     },
     [reconcileAlarms]
   );
   const aiRun = useCallback(async () => {
     const bg = await takeBackgroundChanges();
     const ch = await syncAiLink();
-    await aiReload({ tasks: bg.tasks || ch.tasks, notes: bg.notes || ch.notes, alarms: bg.alarms || ch.alarms, fitness: bg.fitness || ch.fitness });
+    await aiReload({ tasks: bg.tasks || ch.tasks, notes: bg.notes || ch.notes, alarms: bg.alarms || ch.alarms, fitness: bg.fitness || ch.fitness, docs: bg.docs || ch.docs });
     const fresh: AiNotice[] = await takeNewNotices();
     if (!fresh.length) return;
     const who = [...new Set(fresh.map((n) => n.source))].join(' ו-');

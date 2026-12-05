@@ -30,7 +30,11 @@ import {
   saveBoard,
   saveTasks,
 } from './storage';
-import { alarmNextAt, alarmRingId, cancelRing, scheduleAlarmClock, taskRingId } from './rings';
+import { alarmNextAt, alarmRingId, cancelRing, scheduleAlarmClock, scheduleReminder, taskRingId } from './rings';
+import { GeoAlarm } from '../modules/geo-alarm';
+import { DOC_META_KEY, DocMeta, loadDocFolders, loadDocMeta, saveDocMeta } from './storage';
+import { loadDocText } from './docText';
+import { displayYMD } from './pickers';
 import { doneThisTime, hasRepeat, nextRepeatDue, repeatSummary, scheduleTaskReminder } from './repeat';
 import { loadPlanSchedule, loadWorkoutPlan, savePlanSchedule, saveWorkoutPlan } from './workoutPlan';
 import { refreshMorning } from './morning';
@@ -50,16 +54,22 @@ export interface AiLinkConfig {
   results?: { id: number; result: string }[];
   /** changes applied while the app was in the background: the screens must re-read storage */
   bgChanged?: AiChanged;
+  /** 📄 documents too (1.35.0): details + text read on the phone, never the files; off by default */
+  docs?: boolean;
+  /** signature of the documents last sent (they are sent again only when something changed) */
+  docsSig?: string;
+  docsAt?: number;
 }
 export interface AiChanged {
   tasks?: boolean;
   notes?: boolean;
   alarms?: boolean;
   fitness?: boolean; // exercises, workout journal, workout plan (1.33.0)
+  docs?: boolean; // documents' details (1.35.0)
 }
 /** One applied change, kept for "↩ בטל". before = the item before (null = it was new). */
 interface UndoEntry {
-  kind: 'task' | 'note' | 'alarm' | 'exercise' | 'workout' | 'plan';
+  kind: 'task' | 'note' | 'alarm' | 'exercise' | 'workout' | 'plan' | 'doc';
   id: string;
   before: unknown | null;
 }
@@ -202,6 +212,99 @@ async function snapshot() {
   return { task: tasks, list: lists.map((l) => ({ id: l.id, name: l.name })), note: notes, alarm: alarms, exercise, workout, plan };
 }
 
+// ------------------------------------------------------------------ documents (1.35.0)
+// Only details and the text the phone itself read from scans (docText.ts) – never the files.
+// Locked documents and the personal file (ID, passport, license…) are never sent.
+
+const DOC_IDS_KEY = '@avi_ailink_docids_v1';
+const DOC_TEXT_MAX = 4000;
+const DOCS_EVERY_MS = 30 * 60000; // a full re-check of the folders at most every half hour
+let docsDirty = true; // details changed on the phone → send again
+
+function hash32(s: string, seed: number) {
+  let h = seed;
+  for (let i = 0; i < s.length; i++) h = (Math.imul(h, 31) + s.charCodeAt(i)) | 0;
+  return (h >>> 0).toString(36);
+}
+/** short, stable id for a document (its address on the phone is long and private) */
+const docId = (uri: string) => 'd' + hash32(uri, 7) + hash32(uri, 1009);
+// same reminder id and text as DocsTab.tsx (scheduleExpiry), so the two never ring twice
+function docRingHash(s: string) {
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+  return (h >>> 0).toString(16);
+}
+async function scheduleDocExpiry(uri: string, meta: DocMeta) {
+  const id = `doc:${docRingHash(uri)}`;
+  cancelRing(id);
+  if (!meta.expiry || !meta.remindDays || meta.archived) return;
+  const [y, m, d] = meta.expiry.split('-').map(Number);
+  const at = new Date(y, m - 1, d - meta.remindDays, 9, 0, 0).getTime();
+  if (at <= Date.now()) return;
+  await scheduleReminder({
+    id,
+    title: meta.renewYearly ? `🔁 חידוש שנתי: ${meta.name}` : `⏰ תוקף מסמך: ${meta.name}`,
+    body: `התוקף מסתיים ב-${displayYMD(meta.expiry)} (בעוד ${meta.remindDays} ימים)`,
+    silent: false,
+    once: { at },
+  }).catch(() => false);
+}
+
+type DocRef = { uri: string; name: string; mime: string };
+async function loadDocIds(): Promise<Record<string, DocRef>> {
+  try {
+    return JSON.parse((await AsyncStorage.getItem(DOC_IDS_KEY)) ?? '{}') ?? {};
+  } catch {
+    return {};
+  }
+}
+
+/** The documents to send, or undefined when nothing changed since the last time. */
+async function docsSnapshot(cfg: AiLinkConfig): Promise<{ items: any[]; sig: string } | undefined> {
+  if (!cfg.docs) return cfg.docsSig ? { items: [], sig: '' } : undefined; // turned off → wipe the cloud copy once
+  if (!docsDirty && cfg.docsSig && cfg.docsAt && Date.now() - cfg.docsAt < DOCS_EVERY_MS) return undefined;
+  const roots = await loadDocFolders();
+  if (!roots.length) return { items: [], sig: 'none' };
+  const meta = await loadDocMeta();
+  const text = await loadDocText();
+  const folderName = new Map(roots.map((f) => [f.uri, f.name]));
+  const all = (await GeoAlarm.searchDocuments(roots.map((f) => f.uri), '.', 3000)).filter((d) => !d.isDir);
+  const ids: Record<string, DocRef> = {};
+  const items: any[] = [];
+  for (const d of all) {
+    const m = meta[d.uri];
+    if (m?.locked || m?.personal) continue;
+    const id = docId(d.uri);
+    ids[id] = { uri: d.uri, name: d.name, mime: d.mime };
+    const t = text[d.uri]?.t;
+    items.push({
+      id,
+      name: d.name,
+      folder: d.folder || (d.treeUri ? folderName.get(d.treeUri) : undefined),
+      type: d.mime.includes('pdf') ? 'pdf' : d.mime.split('/')[0],
+      size_kb: Math.round(d.size / 1024),
+      modified: d.modified ? localDateString(new Date(d.modified)) : undefined,
+      expiry: m?.expiry,
+      remind_days: m?.expiry ? m.remindDays : undefined,
+      renew_yearly: m?.renewYearly || undefined,
+      tags: m?.tags?.length ? m.tags : undefined,
+      note: m?.note || undefined,
+      fav: m?.fav || undefined,
+      archived: m?.archived || undefined,
+      text: t ? t.slice(0, DOC_TEXT_MAX) : undefined,
+    });
+  }
+  await AsyncStorage.setItem(DOC_IDS_KEY, JSON.stringify(ids)).catch(() => {});
+  docsDirty = false;
+  const body = JSON.stringify(items);
+  const sig = items.length + ':' + body.length + ':' + hash32(body, 3);
+  if (sig === cfg.docsSig) {
+    await updateAiLink({ docsAt: Date.now() });
+    return undefined;
+  }
+  return { items, sig };
+}
+
 // ------------------------------------------------------------------ applying the AI's changes
 
 interface Command {
@@ -223,6 +326,8 @@ async function apply(cmds: Command[]): Promise<{ results: { id: number; result: 
   let exercises = await loadExercises();
   let wlog = await loadWorkoutLog();
   let planOut: { days: any; schedule: any } | null = null;
+  let docMeta: Record<string, DocMeta> | null = null;
+  const docExpiry: string[] = [];
   const today = localDateString();
   const changed: AiChanged = {};
   /** adds the exercises a command brings along (by name: an existing one is reused); returns new id → real id */
@@ -372,6 +477,47 @@ async function apply(cmds: Command[]): Promise<{ results: { id: number; result: 
         planOut = { days: a.days, schedule: a.schedule ?? null };
         changed.fitness = true;
         line = `📋 תוכנית אימון חדשה: ${a.days.length} ימים${a.schedule ? ' (בלוח השנה)' : ''}`;
+      } else if (c.action === 'update_document') {
+        const ref = (await loadDocIds())[a.id];
+        if (!ref) throw new Error('המסמך לא נמצא');
+        docMeta ??= await loadDocMeta();
+        const old = docMeta[ref.uri];
+        if (old?.locked || old?.personal) throw new Error('מסמך נעול / תיק אישי');
+        const m: DocMeta = { ...(old ?? { name: ref.name, mime: ref.mime }) };
+        const what: string[] = [];
+        if (a.expiry !== undefined) {
+          if (a.expiry) {
+            m.expiry = a.expiry;
+            m.remindDays = a.remind_days ?? m.remindDays ?? 30;
+            what.push(`תוקף ${String(a.expiry).split('-').reverse().join('/')}`);
+          } else {
+            m.expiry = undefined;
+            m.remindDays = undefined;
+            m.renewYearly = undefined;
+            what.push('בלי תוקף');
+          }
+        } else if (a.remind_days !== undefined && m.expiry) {
+          m.remindDays = a.remind_days;
+          what.push(`תזכורת ${a.remind_days} ימים לפני`);
+        }
+        if (typeof a.renew_yearly === 'boolean') m.renewYearly = a.renew_yearly || undefined;
+        if (Array.isArray(a.tags)) {
+          m.tags = a.tags.length ? a.tags : undefined;
+          what.push(`תגיות: ${a.tags.join(', ') || '—'}`);
+        }
+        if (a.note !== undefined) {
+          m.note = a.note || undefined;
+          what.push('הערה');
+        }
+        if (typeof a.fav === 'boolean') {
+          m.fav = a.fav || undefined;
+          what.push(a.fav ? '⭐' : 'בלי ⭐');
+        }
+        docMeta = { ...docMeta, [ref.uri]: m };
+        if (a.expiry !== undefined || a.remind_days !== undefined) docExpiry.push(ref.uri);
+        n.undo.push({ kind: 'doc', id: ref.uri, before: old ?? null });
+        changed.docs = true;
+        line = `📄 ${m.name || ref.name}: ${what.join(' · ')}`;
       } else throw new Error('פעולה לא מוכרת');
       n.lines.push(line);
       results.push({ id: c.id, result: 'ok' });
@@ -387,6 +533,11 @@ async function apply(cmds: Command[]): Promise<{ results: { id: number; result: 
     await saveExercises(exercises);
     await saveWorkoutLog(wlog);
     if (planOut) await putPlan(planOut);
+  }
+  if (docMeta) {
+    await saveDocMeta(docMeta);
+    for (const uri of docExpiry) await scheduleDocExpiry(uri, docMeta[uri]);
+    await refreshMorning().catch(() => {});
   }
   for (const id of toSchedule.cancel) cancelRing(id);
   for (const t of toSchedule.tasks) await scheduleTaskReminder(t).catch(() => {});
@@ -433,10 +584,18 @@ export async function undoNotices(batches: number[]): Promise<AiChanged> {
   let exercises = await loadExercises();
   let wlog = await loadWorkoutLog();
   let plan: { days: any; schedule: any } | null | undefined;
+  let docMeta: Record<string, DocMeta> | null = null;
   const changed: AiChanged = {};
   const entries = picked.flatMap((n) => n.undo).reverse();
   for (const u of entries) {
-    if (u.kind === 'exercise') {
+    if (u.kind === 'doc') {
+      docMeta ??= await loadDocMeta();
+      const next: Record<string, DocMeta> = { ...docMeta };
+      if (u.before) next[u.id] = u.before as DocMeta;
+      else delete next[u.id];
+      docMeta = next;
+      changed.docs = true;
+    } else if (u.kind === 'exercise') {
       // only if nothing in the journal uses it by now
       if (!u.before && !wlog.some((w) => w.exerciseId === u.id)) exercises = exercises.filter((x) => x.id !== u.id);
       changed.fitness = true;
@@ -473,6 +632,11 @@ export async function undoNotices(batches: number[]): Promise<AiChanged> {
     await saveExercises(exercises);
     if (plan !== undefined) await putPlan(plan);
   }
+  if (docMeta) {
+    await saveDocMeta(docMeta);
+    for (const u of entries) if (u.kind === 'doc') await scheduleDocExpiry(u.id, docMeta[u.id] ?? ({ name: '', mime: '' } as DocMeta));
+    await refreshMorning().catch(() => {});
+  }
   await saveNotices(all.filter((n) => !batches.includes(n.batch)));
   return changed;
 }
@@ -491,12 +655,20 @@ export function syncAiLink(opts: { background?: boolean } = {}): Promise<AiChang
     try {
       for (let round = 0; round < 3; round++) {
         const results = cfg.results ?? [];
+        const items: Record<string, any[]> = await snapshot();
+        const docs = await docsSnapshot(cfg).catch(() => undefined);
+        if (docs) items.doc = docs.items;
         const j = await post(
           '/app/sync',
-          { allowWrite: !!cfg.allowWrite, tz: timeZone(), items: await snapshot(), results, ...(cfg.pushToken !== undefined ? { pushToken: cfg.pushToken } : {}) },
+          { allowWrite: !!cfg.allowWrite, tz: timeZone(), items, results, ...(cfg.pushToken !== undefined ? { pushToken: cfg.pushToken } : {}) },
           cfg.key
         );
-        cfg = await updateAiLink({ results: [], lastSync: Date.now(), lastError: undefined });
+        cfg = await updateAiLink({
+          results: [],
+          lastSync: Date.now(),
+          lastError: undefined,
+          ...(docs ? { docsSig: docs.sig || undefined, docsAt: Date.now() } : {}),
+        });
         const cmds: Command[] = Array.isArray(j?.commands) ? j.commands : [];
         if (!cmds.length) break;
         let out: { id: number; result: string }[];
@@ -507,16 +679,20 @@ export function syncAiLink(opts: { background?: boolean } = {}): Promise<AiChang
           if (r.changed.notes) total.notes = true;
           if (r.changed.alarms) total.alarms = true;
           if (r.changed.fitness) total.fitness = true;
+          if (r.changed.docs) {
+            total.docs = true;
+            docsDirty = true;
+          }
           if (r.notices.length) await saveNotices([...(await loadNotices()), ...r.notices]);
         } else {
           out = cmds.map((c) => ({ id: c.id, result: 'refused: changes are turned off in the app' }));
         }
         cfg = await updateAiLink({ results: out });
       }
-      if (opts.background && (total.tasks || total.notes || total.alarms || total.fitness)) {
+      if (opts.background && (total.tasks || total.notes || total.alarms || total.fitness || total.docs)) {
         const prev = cfg.bgChanged ?? {};
         await updateAiLink({
-          bgChanged: { tasks: prev.tasks || total.tasks, notes: prev.notes || total.notes, alarms: prev.alarms || total.alarms, fitness: prev.fitness || total.fitness },
+          bgChanged: { tasks: prev.tasks || total.tasks, notes: prev.notes || total.notes, alarms: prev.alarms || total.alarms, fitness: prev.fitness || total.fitness, docs: prev.docs || total.docs },
         });
       }
     } catch (e: any) {
@@ -541,7 +717,8 @@ export async function takeBackgroundChanges(): Promise<AiChanged> {
 let timer: ReturnType<typeof setTimeout> | null = null;
 const FOLLOW = new Set([TASKS_KEY, STORAGE_KEY, ALARMS_KEY, TASK_LISTS_KEY, EXERCISES_KEY, WORKOUT_LOG_KEY]);
 onStorageSave((key) => {
-  if (!FOLLOW.has(key)) return;
+  if (key === DOC_META_KEY) docsDirty = true;
+  if (!FOLLOW.has(key) && key !== DOC_META_KEY) return;
   if (timer) clearTimeout(timer);
   timer = setTimeout(() => {
     loadAiLink().then((c) => {
