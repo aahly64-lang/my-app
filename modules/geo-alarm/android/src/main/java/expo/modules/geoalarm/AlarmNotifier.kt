@@ -36,7 +36,8 @@ object AlarmNotifier {
 
   /** A notification channel's sound cannot change, so there is one channel per sound. */
   private fun ensureChannel(context: Context, sound: Uri): String {
-    val id = "ring2_" + Integer.toHexString(sound.toString().hashCode())
+    // ring3_ (1.36.1): no vibration on the channel – the app vibrates itself (see startVibration)
+    val id = "ring3_" + Integer.toHexString(sound.toString().hashCode())
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return id
     val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     if (manager.getNotificationChannel(id) != null) return id
@@ -49,8 +50,8 @@ object AlarmNotifier {
       .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
       .build()
     channel.setSound(sound, attrs)
-    channel.enableVibration(true)
-    channel.vibrationPattern = longArrayOf(0, 800, 600, 800, 600)
+    channel.enableVibration(false)
+    channel.vibrationPattern = null
     channel.setBypassDnd(true)
     channel.lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
     manager.createNotificationChannel(channel)
@@ -97,7 +98,8 @@ object AlarmNotifier {
       val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
       for (ch in manager.notificationChannels) {
         val id = ch.id
-        if (id.startsWith("ring_") || id == "reminders_silent_v1" || id == "morning" ||
+        if (id.startsWith("ring_") || id.startsWith("ring2_") || id == "timer_beep_v1" ||
+          id == "reminders_silent_v1" || id == "morning" ||
           id.endsWith(":avi-precise-location-task")) {
           try {
             manager.deleteNotificationChannel(id)
@@ -176,7 +178,7 @@ object AlarmNotifier {
     }
   }
 
-  private const val TIMER_CHANNEL = "timer_beep_v1"
+  private const val TIMER_CHANNEL = "timer_beep_v2"
   const val TIMER_BEEP_MS = 60L * 1000L
 
   /**
@@ -198,8 +200,8 @@ object AlarmNotifier {
           .setUsage(AudioAttributes.USAGE_ALARM)
           .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
           .build())
-        ch.enableVibration(true)
-        ch.vibrationPattern = longArrayOf(0, 300, 200, 300)
+        ch.enableVibration(false)
+        ch.vibrationPattern = null
         ch.setBypassDnd(true)
         ch.lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
         manager.createNotificationChannel(ch)
@@ -233,12 +235,13 @@ object AlarmNotifier {
       .setAutoCancel(false)
       .setTimeoutAfter(TIMER_BEEP_MS)
       .setSound(sound, AudioManager.STREAM_ALARM)
-      .setVibrate(longArrayOf(0, 300, 200, 300))
+      .setVibrate(null)
       .addAction(0, "עצור", stopPi)
     val notification = builder.build()
     notification.flags = notification.flags or Notification.FLAG_INSISTENT
     try {
       NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
+      startVibration(context, longArrayOf(300, 200, 300, 700), TIMER_BEEP_MS)
     } catch (e: SecurityException) {
     }
   }
@@ -287,7 +290,7 @@ object AlarmNotifier {
       .setAutoCancel(false)
       .setTimeoutAfter(durationMs)
       .setSound(sound, AudioManager.STREAM_ALARM)
-      .setVibrate(longArrayOf(0, 800, 600, 800, 600))
+      .setVibrate(null)
 
     // An alarm with a wake-up challenge is stopped only on its screen (tapping the notification opens it).
     val challenge = ring.optString("kind") == "alarm" && ring.optString("challenge", "none") != "none"
@@ -308,6 +311,7 @@ object AlarmNotifier {
 
     try {
       NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
+      startVibration(context, longArrayOf(800, 600), durationMs)
     } catch (e: SecurityException) {
       // Notification permission not granted.
     }
@@ -322,17 +326,72 @@ object AlarmNotifier {
   }
 
   /**
-   * Some phones (e.g. Samsung, Xiaomi) keep vibrating after the ringing notification is removed,
-   * so the vibration is stopped explicitly as well (1.20.5).
+   * The ringing vibration (1.36.1). Until 1.36.0 it came from the notification channel, so the system
+   * played it and on some phones it went on after the notification was removed – even after a force
+   * stop, since an app can't cancel the system's vibration (the 1.20.5 cancel didn't help).
+   * Now the channels don't vibrate and the app vibrates itself:
+   *  - one Vibrator instance (application context) both starts and cancels it – Android only lets
+   *    the same caller cancel a vibration;
+   *  - the pattern is finite (the ring's length), so it ends by itself even if stop is never called;
+   *  - it belongs to the app's process, so a force stop ends it too.
+   * [on, off] is repeated until [totalMs].
    */
+  @Volatile private var vibrator: android.os.Vibrator? = null
+
+  private fun appVibrator(context: Context): android.os.Vibrator? {
+    vibrator?.let { return it }
+    val app = context.applicationContext
+    val v = try {
+      if (Build.VERSION.SDK_INT >= 31) {
+        (app.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? android.os.VibratorManager)?.defaultVibrator
+      } else {
+        @Suppress("DEPRECATION")
+        app.getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator
+      }
+    } catch (e: Exception) {
+      null
+    }
+    vibrator = v
+    return v
+  }
+
+  private fun startVibration(context: Context, onOff: LongArray, totalMs: Long) {
+    try {
+      val v = appVibrator(context) ?: return
+      if (!v.hasVibrator()) return
+      v.cancel()
+      val parts = ArrayList<Long>()
+      parts.add(0L)
+      var t = 0L
+      val cycle = onOff[0] + onOff[1]
+      while (t + cycle <= totalMs) {
+        parts.add(onOff[0]); parts.add(onOff[1])
+        t += cycle
+      }
+      if (parts.size < 3) return
+      val pattern = parts.toLongArray()
+      if (Build.VERSION.SDK_INT >= 33) {
+        v.vibrate(
+          android.os.VibrationEffect.createWaveform(pattern, -1),
+          android.os.VibrationAttributes.Builder().setUsage(android.os.VibrationAttributes.USAGE_ALARM).build()
+        )
+      } else if (Build.VERSION.SDK_INT >= 26) {
+        @Suppress("DEPRECATION")
+        v.vibrate(
+          android.os.VibrationEffect.createWaveform(pattern, -1),
+          AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build()
+        )
+      } else {
+        @Suppress("DEPRECATION")
+        v.vibrate(pattern, -1)
+      }
+    } catch (e: Exception) {
+    }
+  }
+
   fun stopVibration(context: Context) {
     try {
-      if (Build.VERSION.SDK_INT >= 31) {
-        val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? android.os.VibratorManager
-        vm?.cancel()
-      }
-      @Suppress("DEPRECATION")
-      (context.getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator)?.cancel()
+      appVibrator(context)?.cancel()
     } catch (e: Exception) {
     }
   }
