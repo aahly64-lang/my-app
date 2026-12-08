@@ -21,6 +21,7 @@ import { GeoAlarm, RestNativeState } from '../modules/geo-alarm';
 import { useAppStyles } from './appStyles';
 import { useTheme } from './theme';
 import { PopupShell, useScreenFrame } from './ui';
+import { DurationWheels } from './Wheels';
 import { AiAnswerPopup, AiAskPopup } from './AiUI';
 import { aiDuration, aiRestTip } from './aiTools';
 import { parseDuration } from './duration';
@@ -217,7 +218,7 @@ export default function RestCard({
     saveRestPresets(next);
   };
   const openEdit = (index: number | null) => {
-    const v = index === null ? 0 : presets[index];
+    const v = index === null ? 90 : presets[index];
     setEdit({ index, min: v ? String(Math.floor(v / 60)) : '', sec: v ? String(v % 60) : '' });
   };
   const presetMenu = (i: number) =>
@@ -530,31 +531,13 @@ export default function RestCard({
       <PopupShell visible={!!edit} title={edit?.index === null ? 'זמן מנוחה משלי' : 'שינוי זמן מנוחה'} onClose={() => setEdit(null)} yellow={false}>
         {edit ? (
           <>
-            <View style={styles.row}>
-              <View style={styles.flex1}>
-                <Text style={styles.label}>דקות</Text>
-                <TextInput
-                  style={[styles.input, { textAlign: 'center' }]}
-                  keyboardType="number-pad"
-                  value={edit.min}
-                  onChangeText={(v) => setEdit({ ...edit, min: v.replace(/\D/g, '') })}
-                  placeholder="0"
-                  placeholderTextColor={c.muted}
-                  autoFocus
-                />
-              </View>
-              <View style={styles.flex1}>
-                <Text style={styles.label}>שניות</Text>
-                <TextInput
-                  style={[styles.input, { textAlign: 'center' }]}
-                  keyboardType="number-pad"
-                  value={edit.sec}
-                  onChangeText={(v) => setEdit({ ...edit, sec: v.replace(/\D/g, '') })}
-                  placeholder="0"
-                  placeholderTextColor={c.muted}
-                />
-              </View>
-            </View>
+            <DurationWheels
+              hours={false}
+              maxMinutes={60}
+              secStep={5}
+              value={(parseInt(edit.min || '0', 10) || 0) * 60 + (parseInt(edit.sec || '0', 10) || 0)}
+              onChange={(t) => setEdit({ ...edit, min: String(Math.floor(t / 60)), sec: String(t % 60) })}
+            />
             <View style={styles.row}>
               <TouchableOpacity style={[styles.greenBtnWide, styles.flex1]} onPress={() => saveEdit(false)}>
                 <Text style={styles.whiteBtnText}>שמור</Text>

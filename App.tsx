@@ -37,6 +37,7 @@ import OffDaysCalendar from './src/OffDaysCalendar';
 import SearchScreen from './src/SearchScreen';
 import { openDoc } from './src/docLinks';
 import { Pane, WhenOpen, markTabPress } from './src/perf';
+import { DurationWheels } from './src/Wheels';
 import DocsTab from './src/DocsTab';
 import DragGrid from './src/DragGrid';
 import { syncGeofences, MIN_RADIUS_M, quietSetup } from './src/geoTask';
@@ -1053,13 +1054,6 @@ function AppInner({
     setTimer((t) => ({ ...t, endAt: null, pausedRemainingSec: null, notificationId: null }));
   };
 
-  const applyTimer = () => {
-    const h = Math.max(0, Math.min(99, parseInt(timerHours || '0', 10) || 0));
-    const m = Math.max(0, parseInt(timerMinutes || '0', 10) || 0);
-    const s = Math.max(0, Math.min(59, parseInt(timerSeconds || '0', 10) || 0));
-    cancelRing(TIMER_RING_ID);
-    setTimer({ durationSec: h * 3600 + m * 60 + s, endAt: null, pausedRemainingSec: null, notificationId: null });
-  };
 
   /** 🎙 "רבע שעה" → set and start right away (understood on the phone, no AI) */
   const timerByVoice = async () => {
@@ -1078,6 +1072,16 @@ function AppInner({
   };
   /** ✨ any sentence ("טיימר לביצה רכה") → the AI finds the time → start */
   const [aiTimerOpen, setAiTimerOpen] = useState(false);
+  /** 🕒 wheels (hours : minutes : seconds) instead of typing */
+  const [timerPickOpen, setTimerPickOpen] = useState(false);
+  const [timerPick, setTimerPick] = useState(0);
+  const setTimerTo = (secs: number) => {
+    cancelRing(TIMER_RING_ID);
+    setTimerHours(String(Math.floor(secs / 3600)));
+    setTimerMinutes(String(Math.floor((secs % 3600) / 60)));
+    setTimerSeconds(String(secs % 60).padStart(2, '0'));
+    setTimer({ durationSec: secs, endAt: null, pausedRemainingSec: null, notificationId: null });
+  };
   const runAiTimer = async (text: string) => {
     const secs = parseDuration(text) ?? (await aiDuration(text));
     setAiTimerOpen(false);
@@ -1865,34 +1869,15 @@ function AppInner({
                 </TouchableOpacity>
               ) : null}
               <Text style={styles.timerText}>{formattedTime}</Text>
-              <View style={styles.row}>
-                <TextInput placeholderTextColor={c.muted}
-                  style={[styles.input, styles.flex1, styles.noMargin, styles.centerText]}
-                  keyboardType="number-pad"
-                  placeholder="שעות"
-                  value={timerHours}
-                  onChangeText={setTimerHours}
-                />
-                <Text style={styles.colon}>:</Text>
-                <TextInput placeholderTextColor={c.muted}
-                  style={[styles.input, styles.flex1, styles.noMargin, styles.centerText]}
-                  keyboardType="number-pad"
-                  placeholder="דקות"
-                  value={timerMinutes}
-                  onChangeText={setTimerMinutes}
-                />
-                <Text style={styles.colon}>:</Text>
-                <TextInput placeholderTextColor={c.muted}
-                  style={[styles.input, styles.flex1, styles.noMargin, styles.centerText]}
-                  keyboardType="number-pad"
-                  placeholder="שניות"
-                  value={timerSeconds}
-                  onChangeText={setTimerSeconds}
-                />
-                <TouchableOpacity style={styles.grayBtn} onPress={applyTimer}>
-                  <Text style={styles.grayBtnText}>קבע</Text>
-                </TouchableOpacity>
-              </View>
+              <TouchableOpacity
+                style={[styles.grayBtn, { alignItems: 'center', marginBottom: 8 }]}
+                onPress={() => {
+                  setTimerPick(timer.durationSec || 0);
+                  setTimerPickOpen(true);
+                }}
+              >
+                <Text style={[styles.grayBtnText, { fontSize: 16 }]}>🕒 בחר זמן</Text>
+              </TouchableOpacity>
               <View style={styles.row}>
                 <TouchableOpacity
                   style={[styles.darkBtn, styles.flex1]}
@@ -1904,7 +1889,7 @@ function AppInner({
                   <Text style={styles.grayBtnText}>איפוס</Text>
                 </TouchableOpacity>
               </View>
-              <Text style={styles.hintText}>שעות : דקות : שניות. בסיום הטלפון יצפצף עד דקה (גם כשהאפליקציה סגורה), עם "עצור" בהתראה ובטיימר עצמו.</Text>
+              <Text style={styles.hintText}>בסיום הטלפון יצפצף עד דקה (גם כשהאפליקציה סגורה), עם "עצור" בהתראה ובטיימר עצמו.</Text>
             </View>
 
             <StopwatchCard key={`sw-${dataVersion}`} />
@@ -1914,6 +1899,42 @@ function AppInner({
       </Pane>
       ) : null}
 
+      <WhenOpen open={timerPickOpen}>
+        <PopupShell
+          visible={timerPickOpen}
+          title="🕒 בחר זמן לטיימר"
+          yellow={false}
+          onClose={() => setTimerPickOpen(false)}
+          footer={
+            <View style={styles.row}>
+              <TouchableOpacity
+                style={[styles.darkBtn, styles.flex1]}
+                onPress={() => {
+                  if (timerPick <= 0) return;
+                  setTimerPickOpen(false);
+                  startTimerFor(timerPick);
+                }}
+              >
+                <Text style={[styles.whiteBtnText, styles.centerText]}>▶ התחל</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.grayBtn, styles.flex1]}
+                onPress={() => {
+                  setTimerPickOpen(false);
+                  setTimerTo(timerPick);
+                }}
+              >
+                <Text style={[styles.grayBtnText, styles.centerText]}>אישור</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={[styles.grayBtn, styles.flex1]} onPress={() => setTimerPickOpen(false)}>
+                <Text style={[styles.grayBtnText, styles.centerText]}>ביטול</Text>
+              </TouchableOpacity>
+            </View>
+          }
+        >
+          <DurationWheels value={timerPick} onChange={setTimerPick} />
+        </PopupShell>
+      </WhenOpen>
       <WhenOpen open={aiTimerOpen}>
         <AiAskPopup
           visible={aiTimerOpen}
