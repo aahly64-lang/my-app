@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Alert, Linking, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { Alert, Linking, ScrollView, Share, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { useAppStyles } from './appStyles';
 import { useTheme } from './theme';
 import { PopupShell, confirm } from './ui';
@@ -274,13 +274,39 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
   };
 
   // ▶️ YouTube search for an exercise (free, no key): English name from the ✨ plan if we have it.
-  const searchYoutube = async (name: string, en?: string) => {
+  const youtubeSearchUrl = (name: string, en?: string) => {
     const known = en || exercises.find((x) => x.name === name)?.en;
     const q = known ? `${known} exercise how to` : `${name} תרגיל איך לבצע`;
+    return `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`;
+  };
+  const searchYoutube = async (name: string, en?: string) => {
     try {
-      await Linking.openURL(`https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`);
+      await Linking.openURL(youtubeSearchUrl(name, en));
     } catch {
       Alert.alert('יוטיוב', 'לא ניתן לפתוח את יוטיוב.');
+    }
+  };
+
+  // 📤 share the plan (WhatsApp, else the share sheet): each exercise with its own video or the ▶️ YouTube search
+  const sharePlan = async () => {
+    if (!plan) return;
+    const lines = ['🏋️ תוכנית האימון שלי'];
+    plan.forEach((d, i) => {
+      const day = sched && sched.weekdays[i] != null ? ` (יום ${DAY_LETTERS[sched.weekdays[i]!]}׳)` : '';
+      lines.push('', `*${d.name}*${day}`);
+      d.exercises.forEach((e) => {
+        const own = exercises.find((x) => x.name === e.name)?.videoId;
+        const url = (own && videos.get(own)?.v.url) || youtubeSearchUrl(e.name, e.en);
+        lines.push(`• ${e.name} – ${e.sets}×${e.reps}`, `▶️ ${url}`);
+      });
+    });
+    const text = lines.join('\n');
+    try {
+      await Linking.openURL(`whatsapp://send?text=${encodeURIComponent(text)}`);
+    } catch {
+      try {
+        await Share.share({ message: text });
+      } catch {}
     }
   };
 
@@ -1239,6 +1265,9 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
           <View style={styles.card}>
             <View style={[styles.row, { alignItems: 'center', marginBottom: 4 }]}>
               <Text style={[styles.subTitle, styles.flex1, { marginBottom: 0 }]}>📋 התוכנית שלי</Text>
+              <TouchableOpacity onPress={sharePlan} hitSlop={8} style={{ paddingHorizontal: 6 }} accessibilityLabel="שתף בוואטסאפ">
+                <Text style={{ fontSize: 16 }}>📤</Text>
+              </TouchableOpacity>
               <TouchableOpacity onPress={deletePlan} hitSlop={8} style={{ paddingHorizontal: 6 }}>
                 <Text style={{ fontSize: 16 }}>🗑</Text>
               </TouchableOpacity>

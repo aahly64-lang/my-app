@@ -272,6 +272,15 @@ export default function RestCard({
     }
   };
 
+  // 🔄 back to the full time of this rest (while running), or the same rest again (after the end)
+  const restartRest = () => {
+    if (seg <= 0) return;
+    if (running) {
+      const delta = Math.round(seg - left);
+      if (delta > 0) restAdjust(delta);
+    } else restAdjust(seg);
+  };
+
   // ---------- pieces ----------
 
   const digits = (size: number) => (
@@ -333,6 +342,9 @@ export default function RestCard({
           <Text style={[styles.grayBtnText, s.ctlBig]}>+30</Text>
         </TouchableOpacity>
       ) : null}
+      <TouchableOpacity style={[styles.grayBtn, styles.flex1, s.ctl]} onPress={restartRest} accessibilityLabel="מהתחלה">
+        <Text style={[styles.grayBtnText, big && s.ctlBig]}>🔄</Text>
+      </TouchableOpacity>
       <TouchableOpacity style={[styles.grayBtn, styles.flex1, s.ctl]} onPress={restSkip} accessibilityLabel="דלג">
         <Text style={[styles.grayBtnText, big && s.ctlBig]}>⏭</Text>
       </TouchableOpacity>
@@ -346,6 +358,11 @@ export default function RestCard({
           <Text style={[styles.itemTitle, { color: c.okText }]}>{meta.intervals ? '✅ סיימת את האינטרוולים!' : '✅ המנוחה נגמרה – לסט הבא!'}</Text>
           <Text style={[styles.itemSub, { color: c.okText }]}>עברו {mmss(overtime)} מאז הסוף</Text>
         </View>
+        {!meta.intervals && seg > 0 ? (
+          <TouchableOpacity onPress={restartRest} hitSlop={8} style={{ paddingHorizontal: 6 }}>
+            <Text style={[styles.linkText, { color: c.okText }]}>🔄 שוב</Text>
+          </TouchableOpacity>
+        ) : null}
         <TouchableOpacity onPress={() => restAdjust(30)} hitSlop={8} style={{ paddingHorizontal: 6 }}>
           <Text style={[styles.linkText, { color: c.okText }]}>+30</Text>
         </TouchableOpacity>
@@ -481,6 +498,11 @@ export default function RestCard({
                       <TouchableOpacity style={[styles.grayBtn, styles.flex1, s.ctl]} onPress={() => restAdjust(30)}>
                         <Text style={styles.grayBtnText}>+30 שנ׳ מנוחה</Text>
                       </TouchableOpacity>
+                      {!meta.intervals && seg > 0 ? (
+                        <TouchableOpacity style={[styles.grayBtn, styles.flex1, s.ctl]} onPress={restartRest}>
+                          <Text style={styles.grayBtnText}>🔄 שוב</Text>
+                        </TouchableOpacity>
+                      ) : null}
                       <TouchableOpacity style={[styles.greenBtnWide, styles.flex1]} onPress={() => (restStop(), setFull(false))}>
                         <Text style={styles.whiteBtnText}>סגור</Text>
                       </TouchableOpacity>
