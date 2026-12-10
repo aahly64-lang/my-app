@@ -4,7 +4,7 @@ import { GeoAlarm, StepsNativeState } from '../modules/geo-alarm';
 import { localDateString, readJson, writeJson } from './storage';
 
 /**
- * Step counter (1.38.0). The counting itself is native (modules/geo-alarm StepCounter.kt): the
+ * Step counter (1.39.0). The counting itself is native (modules/geo-alarm StepCounter.kt): the
  * phone's step chip, read every ~15 minutes and stored per hour. Here: settings, numbers for the
  * screen (distance, calories), and a hook that refreshes while the card / screen is visible.
  */

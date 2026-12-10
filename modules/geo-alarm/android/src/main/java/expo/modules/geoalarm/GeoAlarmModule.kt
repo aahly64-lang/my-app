@@ -547,7 +547,7 @@ class GeoAlarmModule : Module() {
       promise.resolve(mapOf("uri" to uriString, "title" to soundTitle(uriString)))
     }
 
-    // ---- step counter (1.38.0) ----
+    // ---- step counter (1.39.0) ----
     AsyncFunction("stepsSample") { promise: Promise ->
       StepCounter.sample(context) { promise.resolve(StepCounter.state(context)) }
     }

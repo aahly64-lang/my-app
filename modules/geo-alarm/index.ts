@@ -271,7 +271,7 @@ export const GeoAlarm = {
     safe(() => native!.triggerAlarm(title, body, kind, sound, durationMs), undefined),
   /** Removes old badge-showing channels and prepares a silent, badge-less channel for the location service. */
   quietNotifications: (taskName: string) => safe(() => native!.quietNotifications(taskName), undefined),
-  // step counter (1.38.0): the phone's step chip, read now and then and stored per hour on the native side
+  // step counter (1.39.0): the phone's step chip, read now and then and stored per hour on the native side
   stepsSample: async (): Promise<StepsNativeState | null> => {
     if (!native) return null;
     try {

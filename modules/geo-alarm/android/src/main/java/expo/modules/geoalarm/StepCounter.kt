@@ -20,7 +20,7 @@ import org.json.JSONObject
 import java.util.Calendar
 
 /**
- * Step counter (1.38.0).
+ * Step counter (1.39.0).
  *
  * The phone's own step-counter chip (Sensor.TYPE_STEP_COUNTER) keeps counting in hardware while
  * the app is closed and the screen is off, at almost no battery cost. It gives one running total

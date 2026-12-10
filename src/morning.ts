@@ -3,7 +3,7 @@ import { GeoAlarm } from '../modules/geo-alarm';
 import { DocMeta, MorningConfig, Task, WorkoutEntry, loadDocMeta, loadMorning, loadTasks, loadWorkoutLog } from './storage';
 import { eventTime, eventYmd, loadMeetings } from './calendarSync';
 import type { CalendarEvent } from '../modules/geo-alarm';
-import { loadPlanSchedule, loadWorkoutPlan, plannedFor } from './workoutPlan';
+import { loadPlans, plannedInAll } from './workoutPlan';
 
 // v2: no number on the app icon (a channel's badge setting can't be changed later)
 const MORNING_CHANNEL = 'morning_v2';
@@ -49,9 +49,8 @@ export async function scheduleMorning(tasks: Task[], cfg: MorningConfig) {
   ).catch(() => []);
   const weeklyDay = cfg.weeklyDay ?? 0;
   const workouts: WorkoutEntry[] = weeklyDay >= 0 ? await loadWorkoutLog().catch(() => []) : [];
-  // 🏋️ planned workout from the fitness calendar (1.33.0)
-  const plan = await loadWorkoutPlan();
-  const sched = plan ? await loadPlanSchedule() : null;
+  // 🏋️ planned workout from the fitness calendar (1.33.0; every plan from 1.38.0)
+  const plans = await loadPlans();
   for (let i = 0; i < 7; i++) {
     const at = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i, h, m, 0, 0);
     if (at.getTime() <= now.getTime()) continue;
@@ -64,7 +63,7 @@ export async function scheduleMorning(tasks: Task[], cfg: MorningConfig) {
       .sort((a, b) => a.left - b.left);
     const dayMeetings = meetings.filter((e) => eventYmd(e) === day);
     const weekly = at.getDay() === weeklyDay ? weeklyLines(day, tasks, workouts, docs) : [];
-    const gym = plannedFor(day, plan, sched).map((d) => `🏋️ היום: ${d.name}`);
+    const gym = plannedInAll(day, plans).map((x) => `🏋️ היום: ${x.day.name}${plans.length > 1 ? ` (${x.plan.name})` : ''}`);
     if (!open.length && !expiring.length && !dayMeetings.length && !weekly.length && !gym.length) continue;
     const late = open.filter((t) => t.due! < day).length;
     const sorted = [...open].sort((a, b) => Number(!!b.star) - Number(!!a.star) || (a.due! < b.due! ? -1 : 1));

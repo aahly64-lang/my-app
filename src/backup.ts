@@ -44,8 +44,9 @@ export interface BackupData {
   restPresets?: number[];
   restSettings?: import('./restTimer').RestSettings;
   nutrition?: NutritionState;
-  steps?: Record<string, number[]>; // steps per hour for each day (1.38.0)
+  steps?: Record<string, number[]>; // steps per hour for each day (1.39.0)
   stepsSettings?: import('./steps').StepsSettings;
+  workoutPlans?: import('./workoutPlan').WorkoutPlan[]; // 1.38.0
 }
 
 const BACKUP_APP_ID = 'avi-personal-board';
@@ -117,6 +118,7 @@ export function parseBackup(raw: string): BackupData | null {
       nutrition: parsed.nutrition && typeof parsed.nutrition === 'object' ? parsed.nutrition : undefined,
       steps: parsed.steps && typeof parsed.steps === 'object' ? parsed.steps : undefined,
       stepsSettings: parsed.stepsSettings && typeof parsed.stepsSettings === 'object' ? parsed.stepsSettings : undefined,
+      workoutPlans: Array.isArray(parsed.workoutPlans) ? parsed.workoutPlans : undefined,
     };
   } catch {
     Alert.alert('השחזור נכשל', 'לא הצלחתי לקרוא את קובץ הגיבוי.');

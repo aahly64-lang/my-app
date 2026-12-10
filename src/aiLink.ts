@@ -32,11 +32,11 @@ import {
 } from './storage';
 import { alarmNextAt, alarmRingId, cancelRing, scheduleAlarmClock, scheduleReminder, taskRingId } from './rings';
 import { GeoAlarm } from '../modules/geo-alarm';
-import { DOC_META_KEY, DocMeta, loadDocFolders, loadDocMeta, saveDocMeta } from './storage';
+import { DOC_META_KEY, DocMeta, loadDocFolders, loadDocMeta, saveDocMeta, newId } from './storage';
 import { loadDocText } from './docText';
 import { displayYMD } from './pickers';
 import { doneThisTime, hasRepeat, nextRepeatDue, repeatSummary, scheduleTaskReminder } from './repeat';
-import { loadPlanSchedule, loadWorkoutPlan, savePlanSchedule, saveWorkoutPlan } from './workoutPlan';
+import { WorkoutPlan, loadPlans, saveActivePlanId, savePlans } from './workoutPlan';
 import { refreshMorning } from './morning';
 
 export const AI_LINK_BASE = 'https://nuceplkxlbtezwslhumj.supabase.co/functions/v1/board';
@@ -207,8 +207,8 @@ async function snapshot() {
       sets: w.sets.map((x) => ({ reps: x.reps, weight: x.weight, warmup: x.warmup || undefined, feel: x.feel })),
       note: w.note || undefined,
     }));
-  const days = await loadWorkoutPlan();
-  const plan = days?.length ? [{ id: 'plan', days, schedule: (await loadPlanSchedule()) ?? undefined }] : [];
+  // every plan (tab) from 1.38.0: id, tab name, days, its calendar
+  const plan = (await loadPlans()).map((p) => ({ id: p.id, name: p.name, days: p.days, schedule: p.schedule ?? undefined }));
   return { task: tasks, list: lists.map((l) => ({ id: l.id, name: l.name })), note: notes, alarm: alarms, exercise, workout, plan };
 }
 
@@ -325,7 +325,8 @@ async function apply(cmds: Command[]): Promise<{ results: { id: number; result: 
   let alarms = await loadAlarmClocks();
   let exercises = await loadExercises();
   let wlog = await loadWorkoutLog();
-  let planOut: { days: any; schedule: any } | null = null;
+  let plans: WorkoutPlan[] | null = null; // loaded on the first save_workout_plan
+  let planShown: string | null = null;
   let docMeta: Record<string, DocMeta> | null = null;
   const docExpiry: string[] = [];
   const today = localDateString();
@@ -471,12 +472,20 @@ async function apply(cmds: Command[]): Promise<{ results: { id: number; result: 
         const st = sets.map((x: any) => `${x.reps}${x.weight ? '×' + x.weight : ''}`).join(', ');
         line = `🏋️ ${ex.name} (${String(a.date).split('-').reverse().slice(0, 2).join('/')}): ${st}`;
       } else if (c.action === 'save_workout_plan') {
+        // From 1.38.0 each plan is a tab: an id we have = replace that tab, a new id = a new tab.
+        // (An older server always sends id 'plan' – the first time that is a new tab, then it replaces it.)
         if (!Array.isArray(a.days) || !a.days.length) throw new Error('תוכנית ריקה');
         addExercises(a.new_exercises, n);
-        if (!n.undo.some((u) => u.kind === 'plan')) n.undo.push({ kind: 'plan', id: 'plan', before: planOut ?? { days: await loadWorkoutPlan(), schedule: await loadPlanSchedule() } });
-        planOut = { days: a.days, schedule: a.schedule ?? null };
+        plans ??= await loadPlans();
+        const id = String(a.id || newId());
+        const old: WorkoutPlan | undefined = plans.find((p) => p.id === id);
+        const name = String(a.name || '').trim().slice(0, 40) || old?.name || `תוכנית ${plans.length + 1}`;
+        const next: WorkoutPlan = { id, name, days: a.days, schedule: a.schedule ?? null };
+        n.undo.push({ kind: 'plan', id, before: old ?? null });
+        plans = old ? plans.map((p) => (p.id === id ? next : p)) : [...plans, next];
+        planShown = id;
         changed.fitness = true;
-        line = `📋 תוכנית אימון חדשה: ${a.days.length} ימים${a.schedule ? ' (בלוח השנה)' : ''}`;
+        line = `📋 ${old ? 'תוכנית אימון עודכנה' : 'תוכנית אימון חדשה'} "${name}": ${a.days.length} ימים${a.schedule ? ' (בלוח השנה)' : ''}`;
       } else if (c.action === 'update_document') {
         const ref = (await loadDocIds())[a.id];
         if (!ref) throw new Error('המסמך לא נמצא');
@@ -532,7 +541,7 @@ async function apply(cmds: Command[]): Promise<{ results: { id: number; result: 
   if (changed.fitness) {
     await saveExercises(exercises);
     await saveWorkoutLog(wlog);
-    if (planOut) await putPlan(planOut);
+    if (plans) await putPlans(plans, planShown);
   }
   if (docMeta) {
     await saveDocMeta(docMeta);
@@ -546,13 +555,10 @@ async function apply(cmds: Command[]): Promise<{ results: { id: number; result: 
   return { results, changed, notices };
 }
 
-/** Saves a plan and its calendar schedule (a new plan clears the old schedule). */
-async function putPlan(p: { days: any; schedule: any } | null) {
-  if (!p?.days?.length) await saveWorkoutPlan(null);
-  else {
-    await saveWorkoutPlan(p.days);
-    if (p.schedule) await savePlanSchedule(p.schedule);
-  }
+/** Saves the plans (tabs) and their calendar; opens the tab that was just saved. */
+async function putPlans(list: WorkoutPlan[], show?: string | null) {
+  await savePlans(list);
+  if (show) await saveActivePlanId(show);
   await refreshMorning().catch(() => {});
 }
 
@@ -583,7 +589,7 @@ export async function undoNotices(batches: number[]): Promise<AiChanged> {
   let alarms = await loadAlarmClocks();
   let exercises = await loadExercises();
   let wlog = await loadWorkoutLog();
-  let plan: { days: any; schedule: any } | null | undefined;
+  let plans: WorkoutPlan[] | null = null;
   let docMeta: Record<string, DocMeta> | null = null;
   const changed: AiChanged = {};
   const entries = picked.flatMap((n) => n.undo).reverse();
@@ -603,7 +609,13 @@ export async function undoNotices(batches: number[]): Promise<AiChanged> {
       wlog = u.before ? wlog.map((w) => (w.id === u.id ? (u.before as WorkoutEntry) : w)) : wlog.filter((w) => w.id !== u.id);
       changed.fitness = true;
     } else if (u.kind === 'plan') {
-      plan = (u.before as any) ?? null;
+      plans ??= await loadPlans();
+      const b = u.before as any;
+      if (b && Array.isArray(b.days) && b.days.length) {
+        // (an undo saved by ≤1.37 has no id/name: it was the one plan)
+        const back: WorkoutPlan = { id: u.id, name: b.name || 'התוכנית שלי', days: b.days, schedule: b.schedule ?? null };
+        plans = plans.some((p) => p.id === u.id) ? plans.map((p) => (p.id === u.id ? back : p)) : [...plans, back];
+      } else plans = plans.filter((p) => p.id !== u.id);
       changed.fitness = true;
     } else if (u.kind === 'task') {
       tasks = u.before ? (tasks.some((t) => t.id === u.id) ? tasks.map((t) => (t.id === u.id ? (u.before as Task) : t)) : [u.before as Task, ...tasks]) : tasks.filter((t) => t.id !== u.id);
@@ -630,7 +642,7 @@ export async function undoNotices(batches: number[]): Promise<AiChanged> {
   if (changed.fitness) {
     await saveWorkoutLog(wlog);
     await saveExercises(exercises);
-    if (plan !== undefined) await putPlan(plan);
+    if (plans) await putPlans(plans);
   }
   if (docMeta) {
     await saveDocMeta(docMeta);
