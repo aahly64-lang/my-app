@@ -145,7 +145,7 @@ object StepCounter {
     }
     if (delta >= 1f) {
       val frac = VehicleWatch.overlap(ctx, maxOf(from, now - 48L * 3600_000L), now)
-      val u = Math.round(delta * frac)
+      val u = Math.round(delta * frac).toInt()
       if (u >= 1) spread(unsure, from, now, u)
       prune(unsure)
     }
