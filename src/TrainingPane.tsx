@@ -96,7 +96,27 @@ type LogDraft = {
   pr?: string;
   supersetTo?: string; // superset: go to this exercise now (no rest in between)
 };
-type ExDraft = { id?: string; name: string; videoId?: string; restSec?: number; pairWith?: string };
+type ExDraft = { id?: string; name: string; videoId?: string; restSec?: number; pairWith?: string; group?: string };
+
+// "התרגילים שלי" folded by muscle group (1.42.0) – the usual groups first, then any other, "אחר" (no group) last
+const MUSCLE_GROUPS = ['חזה', 'גב', 'כתפיים', 'ידיים', 'רגליים', 'בטן', 'אירובי'];
+const OTHER_GROUP = 'אחר';
+const groupOf = (x: { group?: string }) => x.group?.trim() || OTHER_GROUP;
+const groupRank = (g: string) => (g === OTHER_GROUP ? 999 : MUSCLE_GROUPS.indexOf(g) >= 0 ? MUSCLE_GROUPS.indexOf(g) : 500);
+/** Plan day shown first: today's in the calendar, else the next scheduled one this week, else the first. */
+function defaultPlanDay(days: AiPlanDay[] | null, sched: PlanSchedule | null): number {
+  if (!days || !sched) return 0;
+  const d = new Date();
+  for (let k = 0; k < 7; k++) {
+    const ymd = localDateString(d);
+    if (ymd >= sched.from && (!sched.until || ymd <= sched.until)) {
+      const i = days.findIndex((_, j) => sched.weekdays[j] === d.getDay());
+      if (i >= 0) return i;
+    }
+    d.setDate(d.getDate() + 1);
+  }
+  return 0;
+}
 
 // ---------------------------------------------------------------- rest (1.29.0)
 
@@ -167,6 +187,9 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
     return { y: d.getFullYear(), m: d.getMonth() };
   });
   const [newName, setNewName] = useState('');
+  const [exQuery, setExQuery] = useState(''); // 🔍 in "התרגילים שלי"
+  const [openGroups, setOpenGroups] = useState<Set<string>>(new Set()); // all folded at first
+  const [planDay, setPlanDay] = useState<{ plan: string; i: number } | null>(null); // the day picked in the plan card
   const [logDraft, setLogDraft] = useState<LogDraft | null>(null);
   const [exDraft, setExDraft] = useState<ExDraft | null>(null);
   const [pickVideo, setPickVideo] = useState(false);
@@ -364,6 +387,7 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
     }
     persistEx([...exercises, { id: newId(), name, createdAt: Date.now() }]);
     setNewName('');
+    setOpenGroups((g) => new Set(g).add(OTHER_GROUP)); // show where it went
   };
 
   const saveExercise = () => {
@@ -378,7 +402,7 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
     const before = exercises.find((x) => x.id === id)?.pairWith;
     persistEx(
       exercises.map((x) => {
-        if (x.id === id) return { ...x, name, videoId: exDraft.videoId, restSec: exDraft.restSec, pairWith: pair };
+        if (x.id === id) return { ...x, name, videoId: exDraft.videoId, restSec: exDraft.restSec, pairWith: pair, group: exDraft.group };
         // a superset goes both ways
         if (pair && x.id === pair) return { ...x, pairWith: id };
         if (x.pairWith === id && x.id !== pair) return { ...x, pairWith: undefined };
@@ -1023,6 +1047,18 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
               onChangeText={(t) => setExDraft({ ...exDraft, name: t })}
               placeholderTextColor={c.muted}
             />
+            <Text style={styles.label}>💪 קבוצת שריר (לסידור ברשימה)</Text>
+            <View style={[styles.row, { flexWrap: 'wrap', marginBottom: 8 }]}>
+              {[...new Set([...MUSCLE_GROUPS, ...exercises.map((x) => x.group?.trim()).filter((g): g is string => !!g)])].map((g) => (
+                <TouchableOpacity
+                  key={g}
+                  style={[styles.chip, exDraft.group === g && styles.chipActive]}
+                  onPress={() => setExDraft({ ...exDraft, group: exDraft.group === g ? undefined : g })}
+                >
+                  <Text style={[styles.chipText, exDraft.group === g && styles.chipTextActive]}>{g}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
             <Text style={styles.label}>⏱ מנוחה בין הסטים בתרגיל הזה</Text>
             <View style={[styles.row, { flexWrap: 'wrap', marginBottom: 8 }]}>
               <TouchableOpacity
@@ -1369,6 +1405,27 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
 
   const doneToday = new Set(dayEntries.map((e) => e.exerciseId));
 
+  // plan card: one day at a time (1.42.0)
+  const shownDay =
+    plan && cur ? (planDay?.plan === cur.id && planDay.i < plan.length ? planDay.i : Math.min(defaultPlanDay(plan, sched), plan.length - 1)) : 0;
+  // "התרגילים שלי": folded groups, or a flat list of matches while searching
+  const q = exQuery.trim();
+  const exGroups = (() => {
+    const m = new Map<string, Exercise[]>();
+    for (const x of exercises) {
+      const g = groupOf(x);
+      m.set(g, [...(m.get(g) ?? []), x]);
+    }
+    return [...m.entries()].sort((a, b) => groupRank(a[0]) - groupRank(b[0]) || a[0].localeCompare(b[0], 'he'));
+  })();
+  const toggleGroup = (g: string) =>
+    setOpenGroups((o) => {
+      const n = new Set(o);
+      if (n.has(g)) n.delete(g);
+      else n.add(g);
+      return n;
+    });
+
   return (
     <View style={styles.flex1}>
       <ScrollView contentContainerStyle={styles.deskContent} keyboardShouldPersistTaps="handled">
@@ -1416,7 +1473,29 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
                 })}
               </ScrollView>
             ) : null}
-            {plan.map((d, i) => (
+            {plan.length > 1 ? (
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: 6, paddingVertical: 6 }}>
+                {plan.map((d, i) => {
+                  const wd = sched ? sched.weekdays[i] : null;
+                  const on = i === shownDay;
+                  const isToday = wd != null && wd === new Date().getDay();
+                  return (
+                    <TouchableOpacity
+                      key={i}
+                      style={[styles.chip, { marginBottom: 0 }, on && styles.segmentOn]}
+                      onPress={() => setPlanDay({ plan: cur.id, i })}
+                      accessibilityLabel={d.name}
+                    >
+                      <Text style={[styles.segmentText, on && styles.segmentTextOn]}>
+                        {wd != null ? `${DAY_LETTERS[wd]}׳` : `יום ${i + 1}`}
+                        {isToday ? ' · היום' : ''}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+            ) : null}
+            {plan.map((d, i) => (i !== shownDay ? null :
               <View key={i} style={{ marginTop: 6 }}>
                 <Text style={styles.itemTitle}>
                   {d.name}
@@ -1531,7 +1610,23 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
           ) : null}
         </View>
 
-        <Text style={styles.sectionTitle}>התרגילים שלי</Text>
+        <Text style={styles.sectionTitle}>התרגילים שלי{exercises.length ? ` (${exercises.length})` : ''}</Text>
+        {exercises.length > 5 ? (
+          <View style={[styles.row, { alignItems: 'center', marginBottom: 8 }]}>
+            <TextInput
+              style={[styles.input, styles.flex1, styles.noMargin]}
+              placeholder="🔍 חפש תרגיל…"
+              placeholderTextColor={c.muted}
+              value={exQuery}
+              onChangeText={setExQuery}
+            />
+            {exQuery ? (
+              <TouchableOpacity style={styles.iconBtn} onPress={() => setExQuery('')} accessibilityLabel="נקה חיפוש">
+                <Text style={styles.iconBtnText}>✕</Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        ) : null}
         <View style={styles.row}>
           <TextInput
             style={[styles.input, styles.flex1, styles.noMargin]}
@@ -1563,7 +1658,8 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
             </TouchableOpacity>
           </View>
         ) : null}
-        {exercises.map((ex) => {
+        {(() => {
+        const row = (ex: Exercise) => {
           const entries = byExercise.get(ex.id) ?? [];
           const last = entries[entries.length - 1];
           const sel = selected?.has(ex.id);
@@ -1574,7 +1670,7 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
                 onLongPress={() => (selected ? toggleSel(ex.id) : setSelected(new Set([ex.id])))}
                 onPress={() => {
                   if (selected) return toggleSel(ex.id);
-                  setExDraft({ id: ex.id, name: ex.name, videoId: ex.videoId, restSec: ex.restSec, pairWith: ex.pairWith });
+                  setExDraft({ id: ex.id, name: ex.name, videoId: ex.videoId, restSec: ex.restSec, pairWith: ex.pairWith, group: ex.group });
                   setPickVideo(false);
                   setVideoQuery('');
                 }}
@@ -1609,8 +1705,39 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
               ) : null}
             </View>
           );
-        })}
-        {exercises.length ? <Text style={styles.hintText}>{selected ? 'הקש על תרגילים כדי לסמן אותם.' : 'לחיצה על שם התרגיל: שינוי שם, חיבור סרטון או מחיקה. לחיצה ארוכה: בחירה של כמה תרגילים ומחיקה ביחד.'}</Text> : null}
+        };
+        if (q) {
+          const hits = exercises.filter((x) => x.name.includes(q) || (x.en ?? '').toLowerCase().includes(q.toLowerCase()) || groupOf(x).includes(q));
+          return hits.length ? hits.map(row) : <Text style={[styles.emptyText, { marginTop: 8 }]}>לא נמצא תרגיל.</Text>;
+        }
+        // 5 or fewer: no need to fold
+        if (exercises.length <= 5) return exercises.map(row);
+        return exGroups.map(([g, list]) => {
+          const open = openGroups.has(g);
+          const picked = selected ? list.filter((x) => selected.has(x.id)).length : 0;
+          const today = list.filter((x) => doneToday.has(x.id)).length;
+          return (
+            <View key={g}>
+              <TouchableOpacity
+                style={[s.groupHead, open && { backgroundColor: c.subtle }]}
+                onPress={() => toggleGroup(g)}
+                accessibilityLabel={`${g}, ${list.length} תרגילים`}
+              >
+                <Text style={[styles.itemTitle, styles.flex1]}>
+                  {g}
+                  {today ? '  ✅' : ''}
+                </Text>
+                <Text style={styles.itemSub}>
+                  {picked ? `☑ ${picked} · ` : ''}
+                  {list.length} {open ? '⌄' : '‹'}
+                </Text>
+              </TouchableOpacity>
+              {open ? list.map(row) : null}
+            </View>
+          );
+        });
+        })()}
+        {exercises.length ? <Text style={styles.hintText}>{selected ? 'הקש על תרגילים כדי לסמן אותם.' : 'לחיצה על קבוצה פותחת או סוגרת אותה. לחיצה על שם התרגיל: שינוי שם, קבוצה, סרטון או מחיקה. לחיצה ארוכה: בחירה של כמה תרגילים ומחיקה ביחד.'}</Text> : null}
       </ScrollView>
       {logPopup()}
       {schedPopup()}
@@ -1712,6 +1839,18 @@ function makeStyles(c: ReturnType<typeof useTheme>) {
     barValue: { fontSize: 11, color: c.text2, marginBottom: 2 },
     bar: { width: 22, borderRadius: 6, backgroundColor: c.accent },
     barDate: { fontSize: 10.5, color: c.muted, marginTop: 4 },
+    groupHead: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      borderWidth: 1,
+      borderColor: c.border,
+      borderRadius: 12,
+      paddingHorizontal: 14,
+      paddingVertical: 12,
+      marginTop: 8,
+      backgroundColor: c.card,
+    },
     histRow: {
       flexDirection: 'row',
       alignItems: 'center',
