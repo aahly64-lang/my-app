@@ -1,7 +1,7 @@
 // Scroll wheels for choosing a duration (like the alarm-clock time picker, but with seconds).
 // Our own: Android's built-in spinner only does hours:minutes.
 import React, { useEffect, useRef, useState } from 'react';
-import { NativeScrollEvent, NativeSyntheticEvent, ScrollView, Text, TouchableOpacity, View } from 'react-native';
+import { I18nManager, NativeScrollEvent, NativeSyntheticEvent, ScrollView, Text, TouchableOpacity, View } from 'react-native';
 import { useTheme } from './theme';
 
 const ITEM_H = 44;
@@ -108,8 +108,9 @@ export function DurationWheels({ value, onChange, hours = true, maxMinutes = 59,
   const set = (nh: number, nm: number, ns: number) => onChange(nh * 3600 + nm * 60 + ns);
   const colon = <Text style={{ color: c.text, fontSize: 28, fontWeight: '700', marginTop: 18, marginHorizontal: 2 }}>:</Text>;
   return (
-    // always hours on the left, like a clock (also in RTL)
-    <View style={{ flexDirection: 'row', direction: 'ltr', justifyContent: 'center', alignItems: 'center', marginVertical: 8 }}>
+    // always hours on the left, like a clock. `direction: 'ltr'` is ignored on Android,
+    // so in RTL (Hebrew) the row is reversed instead: row-reverse starts from the left.
+    <View style={{ flexDirection: I18nManager.isRTL ? 'row-reverse' : 'row', justifyContent: 'center', alignItems: 'center', marginVertical: 8 }}>
       {hours ? (
         <>
           <Wheel values={H} index={hi} label="שעות" onChange={(i) => set(H[i], M[mi], S[si])} />
