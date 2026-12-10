@@ -11,5 +11,9 @@ class BootReceiver : BroadcastReceiver() {
     } catch (e: Exception) {
       // Never crash on boot.
     }
+    try {
+      StepCounter.onBoot(context)
+    } catch (e: Exception) {
+    }
   }
 }

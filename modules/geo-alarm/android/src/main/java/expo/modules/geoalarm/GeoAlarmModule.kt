@@ -547,6 +547,25 @@ class GeoAlarmModule : Module() {
       promise.resolve(mapOf("uri" to uriString, "title" to soundTitle(uriString)))
     }
 
+    // ---- step counter (1.38.0) ----
+    AsyncFunction("stepsSample") { promise: Promise ->
+      StepCounter.sample(context) { promise.resolve(StepCounter.state(context)) }
+    }
+    Function("stepsState") {
+      StepCounter.state(context)
+    }
+    Function("stepsSchedule") {
+      StepCounter.schedule(context)
+      Unit
+    }
+    Function("stepsMerge") { json: String ->
+      StepCounter.merge(context, json)
+      Unit
+    }
+    Function("stepsSensorInfo") {
+      StepCounter.sensorInfo(context)
+    }
+
     // ---- rest between sets (1.29.0) ----
     Function("restStart") { json: String ->
       RestTimer.start(context, json)

@@ -141,9 +141,29 @@ export interface CalendarEventInput {
   rrule?: string;
 }
 
+/** Steps per hour (24 numbers) for each day "YYYY-MM-DD". */
+export interface StepsNativeState {
+  days: Record<string, number[]>;
+  lastAt: number; // last reading of the chip (epoch ms, 0 = never)
+  started: boolean; // a first reading was taken (counting starts from it)
+  sensor: boolean; // the phone has a step-counter chip
+  permission: boolean; // "physical activity" permission granted
+}
+
+export interface StepsSensorInfo {
+  model: string;
+  android: string;
+  sensors: { type: string; present: boolean; name?: string; vendor?: string; power?: number; wakeUp?: boolean; fifo?: number }[];
+}
+
 type GeoAlarmNative = {
   triggerAlarm(title: string, body: string, kind: string, sound: string | null, durationMs: number): void;
   scheduleRing(json: string): void;
+  stepsSample(): Promise<string>;
+  stepsState(): string;
+  stepsSchedule(): void;
+  stepsMerge(json: string): void;
+  stepsSensorInfo(): string;
   restStart(json: string): void;
   restAdjust(deltaMs: number): void;
   restPause(): void;
@@ -251,6 +271,19 @@ export const GeoAlarm = {
     safe(() => native!.triggerAlarm(title, body, kind, sound, durationMs), undefined),
   /** Removes old badge-showing channels and prepares a silent, badge-less channel for the location service. */
   quietNotifications: (taskName: string) => safe(() => native!.quietNotifications(taskName), undefined),
+  // step counter (1.38.0): the phone's step chip, read now and then and stored per hour on the native side
+  stepsSample: async (): Promise<StepsNativeState | null> => {
+    if (!native) return null;
+    try {
+      return JSON.parse(await native.stepsSample()) as StepsNativeState;
+    } catch {
+      return null;
+    }
+  },
+  stepsState: (): StepsNativeState | null => safe(() => JSON.parse(native!.stepsState()) as StepsNativeState, null),
+  stepsSchedule: () => safe(() => native!.stepsSchedule(), undefined),
+  stepsMerge: (days: Record<string, number[]>) => safe(() => native!.stepsMerge(JSON.stringify(days)), undefined),
+  stepsSensorInfo: (): StepsSensorInfo | null => safe(() => JSON.parse(native!.stepsSensorInfo()) as StepsSensorInfo, null),
   // rest between sets: the countdown, its sounds and its notification live in the native side
   restStart: (spec: RestSpec) => safe(() => native!.restStart(JSON.stringify(spec)), undefined),
   restAdjust: (deltaMs: number) => safe(() => native!.restAdjust(deltaMs), undefined),

@@ -6,6 +6,7 @@ import { PopupShell, confirm } from './ui';
 import { AiAnswerPopup } from './AiUI';
 import { AiPlanDay, aiProgress, aiWorkoutPlan } from './aiTools';
 import RestCard, { useRestState } from './RestCard';
+import StepsCard from './StepsCard';
 import {
   GOAL_REST,
   RestMeta,
@@ -1258,6 +1259,7 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
           onOpenExercise={(id) => openLog(id, localDateString())}
           onFinish={() => setSummaryOpen(true)}
         />
+        <StepsCard active={active} />
         <TouchableOpacity style={[styles.darkBtn, { marginBottom: 10 }]} onPress={() => setPlanAsk(true)}>
           <Text style={styles.whiteBtnTextBig}>{plan ? '✨ בנה תוכנית חדשה' : '✨ בנה לי תוכנית אימון'}</Text>
         </TouchableOpacity>

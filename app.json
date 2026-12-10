@@ -37,7 +37,8 @@
         "USE_FINGERPRINT",
         "CAMERA",
         "READ_CALENDAR",
-        "WRITE_CALENDAR"
+        "WRITE_CALENDAR",
+        "ACTIVITY_RECOGNITION"
       ],
       "intentFilters": [
         {

@@ -10,6 +10,8 @@
   <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
   <uses-permission android:name="android.permission.READ_CALENDAR" />
   <uses-permission android:name="android.permission.WRITE_CALENDAR" />
+  <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
+  <uses-feature android:name="android.hardware.sensor.stepcounter" android:required="false" />
 
   <application>
     <activity
@@ -30,6 +32,9 @@
       android:exported="false" />
     <receiver
       android:name="expo.modules.geoalarm.RestReceiver"
+      android:exported="false" />
+    <receiver
+      android:name="expo.modules.geoalarm.StepReceiver"
       android:exported="false" />
     <receiver
       android:name="expo.modules.geoalarm.BootReceiver"
