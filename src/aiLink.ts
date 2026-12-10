@@ -38,6 +38,7 @@ import { displayYMD } from './pickers';
 import { doneThisTime, hasRepeat, nextRepeatDue, repeatSummary, scheduleTaskReminder } from './repeat';
 import { WorkoutPlan, loadPlans, saveActivePlanId, savePlans } from './workoutPlan';
 import { refreshMorning } from './morning';
+import { daySum, loadStepsSettings } from './steps';
 
 export const AI_LINK_BASE = 'https://nuceplkxlbtezwslhumj.supabase.co/functions/v1/board';
 const CFG_KEY = '@avi_ailink_v1';
@@ -209,7 +210,35 @@ async function snapshot() {
     }));
   // every plan (tab) from 1.38.0: id, tab name, days, its calendar
   const plan = (await loadPlans()).map((p) => ({ id: p.id, name: p.name, days: p.days, schedule: p.schedule ?? undefined }));
-  return { task: tasks, list: lists.map((l) => ({ id: l.id, name: l.name })), note: notes, alarm: alarms, exercise, workout, plan };
+  // 👣 steps (1.40.0): last 120 days (per hour for the last 14), and the walk-mode walks
+  const st = GeoAlarm.stepsState();
+  const goal = (await loadStepsSettings()).goal;
+  const recent = localDateString(new Date(Date.now() - 14 * 86400000));
+  const step = st?.started
+    ? Object.entries(st.days)
+        .sort((x, y) => y[0].localeCompare(x[0]))
+        .slice(0, 120)
+        .map(([date, hours]) => ({
+          id: date,
+          date,
+          steps: daySum(hours),
+          goal,
+          hours: date >= recent ? hours : undefined,
+          in_ride: daySum(st.unsure?.[date]) || undefined,
+        }))
+    : [];
+  const walk = GeoAlarm.walkHistory()
+    .slice(-100)
+    .map((w) => ({
+      id: String(w.start),
+      start: localStamp(w.start),
+      minutes: Math.round((w.end - w.start) / 60000),
+      steps: w.steps,
+      km: Math.round(w.distanceM) / 1000,
+      cadence: w.cadence || undefined,
+      kind: w.kind || undefined,
+    }));
+  return { task: tasks, list: lists.map((l) => ({ id: l.id, name: l.name })), note: notes, alarm: alarms, exercise, workout, plan, step, walk };
 }
 
 // ------------------------------------------------------------------ documents (1.35.0)

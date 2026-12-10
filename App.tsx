@@ -94,6 +94,7 @@ async function gatherBackup(): Promise<BackupData> {
     restSettings: await loadRestSettings(),
     nutrition: await loadNutrition(),
     steps: stepsBackup(),
+    walks: walksBackup(),
     stepsSettings: await loadStepsSettings(),
     workoutPlans: await loadPlans(),
   };
@@ -103,7 +104,8 @@ import { loadPlans, savePlans } from './src/workoutPlan';
 import { ThemeContext, ThemeMode, paletteFor, useTheme } from './src/theme';
 import StopwatchCard from './src/Stopwatch';
 import { loadRestSettings, saveRestSettings } from './src/restTimer';
-import { loadStepsSettings, saveStepsSettings, stepsBackup, stepsRestore } from './src/steps';
+import { setupStepsBackground } from './src/stepsTask';
+import { loadStepsSettings, saveStepsSettings, stepsBackup, stepsRestore, walksBackup, walksRestore } from './src/steps';
 import { RichText, htmlToPlain, noteBg, plainToHtml } from './src/richNote';
 import NoteScreen from './src/NoteScreen';
 import { canLock, ensureUnlocked, relock } from './src/lock';
@@ -112,6 +114,7 @@ import { installCrashLog, showLastCrash } from './src/crashLog';
 installCrashLog();
 // step counter: the ~15-minute reading of the step chip (does nothing without the permission)
 GeoAlarm.stepsSchedule();
+setupStepsBackground();
 import { PopupShell, ReminderEditor, ReminderValue, confirm, emptyReminder } from './src/ui';
 import { AiAskPopup } from './src/AiUI';
 import { aiAlarm, aiDuration } from './src/aiTools';
@@ -1534,6 +1537,7 @@ function AppInner({
         if (data.restSettings) await saveRestSettings({ ...(await loadRestSettings()), ...data.restSettings });
         if (data.nutrition) await saveNutrition(data.nutrition);
         if (data.steps) stepsRestore(data.steps);
+        if (data.walks) walksRestore(data.walks);
         if (data.stepsSettings) await saveStepsSettings({ ...(await loadStepsSettings()), ...data.stepsSettings });
         if (data.workoutPlans) await savePlans(data.workoutPlans);
         cancelRing(TIMER_RING_ID);

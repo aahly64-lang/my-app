@@ -26,6 +26,8 @@ class GeoAlarmModule : Module() {
   private var pendingContactPromise: Promise? = null
   private val contactRequestCode = 4722
   private var pendingSpeechPromise: Promise? = null
+  private var pendingHcPromise: Promise? = null
+  private val hcRequestCode = 4731
   private val speechRequestCode = 4723
   private val soundRequestCode = 46077
 
@@ -481,6 +483,20 @@ class GeoAlarmModule : Module() {
     }
 
     OnActivityResult { _, payload ->
+      if (payload.requestCode == hcRequestCode) {
+        val promise = pendingHcPromise ?: return@OnActivityResult
+        pendingHcPromise = null
+        // whatever the screen returned, ask Health Connect what is granted now (on a worker thread)
+        Thread {
+          val ok = try {
+            Build.VERSION.SDK_INT >= 26 && HealthBridge.granted(context)
+          } catch (_: Exception) {
+            false
+          }
+          promise.resolve(ok)
+        }.start()
+        return@OnActivityResult
+      }
       if (payload.requestCode == speechRequestCode) {
         val promise = pendingSpeechPromise ?: return@OnActivityResult
         pendingSpeechPromise = null
@@ -564,6 +580,62 @@ class GeoAlarmModule : Module() {
     }
     Function("stepsSensorInfo") {
       StepCounter.sensorInfo(context)
+    }
+    // 🚗 rides (1.40.0)
+    Function("stepsSetVehicle") { on: Boolean ->
+      VehicleWatch.setOn(context, on)
+      Unit
+    }
+    // 🚶 walk mode (1.40.0)
+    Function("walkStart") { strideCm: Int ->
+      WalkService.start(context, strideCm)
+      Unit
+    }
+    Function("walkStop") {
+      WalkService.stop(context)
+      Unit
+    }
+    Function("walkState") {
+      WalkService.state(context)
+    }
+    Function("walkHistory") {
+      WalkService.history(context)
+    }
+    Function("walkDelete") { start: Double ->
+      WalkService.deleteWalk(context, start.toLong())
+      Unit
+    }
+    Function("walkMerge") { json: String ->
+      WalkService.mergeWalks(context, json)
+      Unit
+    }
+    // Health Connect, read only (1.40.0)
+    Function("hcStatus") {
+      HealthBridge.status(context)
+    }
+    AsyncFunction("hcGranted") {
+      if (Build.VERSION.SDK_INT >= 26) HealthBridge.granted(context) else false
+    }
+    AsyncFunction("hcRequest") { promise: Promise ->
+      val activity = appContext.currentActivity
+      val intent = if (Build.VERSION.SDK_INT >= 26) HealthBridge.permissionIntent(context) else null
+      if (activity == null || intent == null) {
+        promise.resolve(false)
+        return@AsyncFunction
+      }
+      pendingHcPromise = promise
+      try {
+        activity.startActivityForResult(intent, hcRequestCode)
+      } catch (e: Exception) {
+        pendingHcPromise = null
+        promise.resolve(false)
+      }
+    }
+    AsyncFunction("hcSteps") { from: String, to: String ->
+      if (Build.VERSION.SDK_INT >= 26) HealthBridge.stepsByDay(context, from, to) else "{}"
+    }
+    Function("hcOpen") {
+      HealthBridge.open(context)
     }
 
     // ---- rest between sets (1.29.0) ----

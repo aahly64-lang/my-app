@@ -72,7 +72,7 @@ interface SyncBody {
   results?: Array<{ id: number; result: string }>;
   reset?: boolean; // "🔄 החלף מפתח": forget everything of this key
 }
-const KINDS = ['task', 'list', 'note', 'alarm', 'exercise', 'workout', 'plan', 'doc']; // fitness from 1.34.0, documents from 1.35.0
+const KINDS = ['task', 'list', 'note', 'alarm', 'exercise', 'workout', 'plan', 'doc', 'step', 'walk']; // steps from 1.40.0 // fitness from 1.34.0, documents from 1.35.0
 
 async function appSync(req: Request): Promise<Response> {
   const key = req.headers.get('x-board-key');
@@ -323,6 +323,20 @@ const TOOLS = [
     annotations: { readOnlyHint: true, title: 'התקדמות בתרגיל' },
   },
   {
+    name: 'get_steps',
+    description:
+      'Fitness tab → step counter (👣): steps per day (from the phone\'s step sensor), the daily goal, km estimate, days the goal was met, streak, average, best day; for one day also steps per hour. Plus "walk mode" walks the user started (time, steps, km, cadence, walking/running). Steps counted during a car/bike ride are reported separately as in_ride ("not sure"). Default: the last 7 days.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        range: { type: 'string', description: 'today | this_week | last_7_days | last_30_days | this_month | last_90_days | all', default: 'last_7_days' },
+        from: { type: 'string', description: 'optional YYYY-MM-DD, instead of range' },
+        to: { type: 'string', description: 'optional YYYY-MM-DD (inclusive), with from' },
+      },
+    },
+    annotations: { readOnlyHint: true, title: 'צעדים' },
+  },
+  {
     name: 'get_workout_plan',
     description: 'Fitness tab: the saved workout plans – the user can have several, each shown as a tab with a name (e.g. "חדר כושר", "בבית"). Each plan: id, name, days with exercises, sets and reps, and its calendar schedule (which weekday each plan day is, from/until dates). Plus what is planned today and in the next 7 days across all plans.',
     inputSchema: { type: 'object', properties: {} },
@@ -560,6 +574,7 @@ async function fitnessOverview(owner: string, today: string) {
     last_workout: dates[dates.length - 1] ?? null,
     plans: plans.length ? plans.map((p) => ({ name: p.name, days: p.days.map((d: any) => d.name) })) : null,
     planned_today: plannedToday(plans, today),
+    steps_today: (await items(owner, 'step')).find((d) => d.date === today)?.steps ?? null,
   };
 }
 
@@ -690,6 +705,41 @@ async function callTool(dev: Device, name: string, a: Args, source: string) {
       return text({
         count: ex.length,
         exercises: ex.map((e) => ({ ...e, times_logged: stat.get(e.id)?.n ?? 0, last_date: stat.get(e.id)?.last || undefined })),
+      });
+    }
+    case 'get_steps': {
+      const all = await items(dev.owner, 'step');
+      if (!all.length) return text('No steps yet: the step counter is in the app\'s fitness tab (👣), needs app version 1.40.0+ and the "physical activity" permission.');
+      const [from, to] = a.range || a.from ? logRange(a, today) : [addDays(today, -6), today];
+      const days = all.filter((d) => d.date >= from && d.date <= to).sort((x, y) => String(y.date).localeCompare(String(x.date)));
+      const goal = all.find((d) => d.goal)?.goal ?? 8000;
+      const byDate = new Map(all.map((d) => [String(d.date), Number(d.steps) || 0]));
+      let streak = (byDate.get(today) ?? 0) >= goal ? 1 : 0;
+      for (let d = addDays(today, -1); (byDate.get(d) ?? 0) >= goal; d = addDays(d, -1)) streak++;
+      const past = days.filter((d) => d.date !== today);
+      const best = all.reduce((b: any, d: any) => (!b || d.steps > b.steps ? d : b), null);
+      const walks = (await items(dev.owner, 'walk'))
+        .filter((w) => String(w.start).slice(0, 10) >= from && String(w.start).slice(0, 10) <= to)
+        .sort((x, y) => String(y.start).localeCompare(String(x.start)));
+      return text({
+        now,
+        from,
+        to,
+        goal,
+        note: 'km uses the user\'s stride setting – an estimate. in_ride = steps counted while riding (may be false steps).',
+        days: days.map((d) => ({
+          date: d.date,
+          weekday: DAY_NAMES[weekday(d.date)],
+          steps: d.steps,
+          goal_met: d.steps >= goal,
+          in_ride: d.in_ride,
+          ...(days.length === 1 && d.hours ? { per_hour: d.hours } : {}),
+        })),
+        average_per_day: past.length ? Math.round(past.reduce((x, d) => x + (Number(d.steps) || 0), 0) / past.length) : null,
+        days_goal_met: days.filter((d) => d.steps >= goal).length,
+        streak_days: streak,
+        best_day_ever: best ? { date: best.date, steps: best.steps } : null,
+        walks,
       });
     }
     case 'get_workout_log': {
@@ -972,9 +1022,9 @@ async function mcp(req: Request, key: string): Promise<Response> {
         return ok({
           protocolVersion: v,
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: 'yoman-shulchan-avoda', title: 'יומן ושולחן עבודה', version: '1.38.0' },
+          serverInfo: { name: 'yoman-shulchan-avoda', title: 'יומן ושולחן עבודה', version: '1.40.0' },
           instructions:
-            "Personal Hebrew Android app 'יומן ושולחן עבודה' (tasks, notes, alarm clocks, fitness: exercises, workout journal, workout plan; documents: details and scanned text, if shared). Call get_overview first for today's date in the user's time zone. Answer in Hebrew. Changes are queued to the phone and can be undone there.",
+            "Personal Hebrew Android app 'יומן ושולחן עבודה' (tasks, notes, alarm clocks, fitness: exercises, workout journal, workout plan, steps; documents: details and scanned text, if shared). Call get_overview first for today's date in the user's time zone. Answer in Hebrew. Changes are queued to the phone and can be undone there.",
         });
       }
       case 'ping':

@@ -1,11 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Alert, Linking, Modal, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
-import { GeoAlarm, StepsSensorInfo } from '../modules/geo-alarm';
+import { GeoAlarm, StepsSensorInfo, WalkRecord } from '../modules/geo-alarm';
 import { useAppStyles } from './appStyles';
 import { localDateString } from './storage';
 import {
   DEFAULT_STEPS_SETTINGS,
+  KIND_LABEL,
   StepsSettings,
+  durText,
+  paceText,
+  useHealthSteps,
+  useWalk,
   addDays,
   askStepsPermission,
   daySum,
@@ -21,6 +26,7 @@ import {
 } from './steps';
 import { Palette, useTheme } from './theme';
 import { useScreenFrame } from './ui';
+import { setupStepsBackground } from './stepsTask';
 
 const DAY_NAMES = ['ראשון', 'שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת'];
 const DAY_LETTER = ['א', 'ב', 'ג', 'ד', 'ה', 'ו', 'ש'];
@@ -43,6 +49,7 @@ export default function StepsCard({ active }: { active: boolean }) {
     loadStepsSettings().then(setSettings); // again on open: a restore may have changed them
   }, [open]);
   const { state, refresh } = useSteps(active && !open, 8000);
+  const { live } = useWalk(active && !open);
 
   if (!GeoAlarm.available) return null;
 
@@ -52,7 +59,11 @@ export default function StepsCard({ active }: { active: boolean }) {
 
   const enable = async () => {
     const ok = await askStepsPermission();
-    if (ok) refresh();
+    if (ok) {
+      await refresh();
+      GeoAlarm.stepsSchedule();
+      setupStepsBackground();
+    }
     else
       Alert.alert('אין הרשאה', 'כדי לספור צעדים צריך לאשר "פעילות גופנית". אפשר לאשר בהגדרות של האפליקציה.', [
         { text: 'סגור', style: 'cancel' },
@@ -81,6 +92,11 @@ export default function StepsCard({ active }: { active: boolean }) {
           <Text style={styles.itemSub}>{steps >= settings.goal ? '🎉 היעד הושג' : `${Math.round(frac * 100)}%`}</Text>
         </View>
         {state && !state.started ? <Text style={[styles.itemSub, { marginTop: 4 }]}>הספירה מתחילה מעכשיו.</Text> : null}
+        {live.running ? (
+          <Text style={[styles.itemSub, { marginTop: 4, color: c.text }]}>
+            🚶 מצב הליכה פעיל · {fmtSteps(live.steps ?? 0)} צעדים · {durText(Date.now() - (live.startedAt ?? Date.now()))}
+          </Text>
+        ) : null}
       </>
     );
   }
@@ -129,7 +145,10 @@ function StepsScreen({
   const s = useMemo(() => makeStyles(c), [c]);
   const frame = useScreenFrame();
   const { state } = useSteps(true, 4000);
+  const { live, history, reloadHistory } = useWalk(true);
   const today = localDateString();
+  const hc = useHealthSteps(!!settings.healthConnect, addDays(today, -29), today);
+  const [hcState, setHcState] = useState<string>(() => GeoAlarm.hcStatus());
   const [day, setDay] = useState(today);
   const [showSettings, setShowSettings] = useState(false);
   const [info, setInfo] = useState<StepsSensorInfo | null>(null);
@@ -148,6 +167,43 @@ function StepsScreen({
   const streak = goalStreak(days, settings.goal);
   const peakHour = hours.reduce((b, v, i) => (v > hours[b] ? i : b), 0);
   const lastAt = state?.lastAt ? new Date(state.lastAt) : null;
+  const unsure = daySum(state?.unsure?.[day]);
+  const dayWalks = history.filter((w) => localDateString(new Date(w.start)) === day);
+
+  const startWalk = async () => {
+    if (state && !state.permission) {
+      onEnable();
+      return;
+    }
+    GeoAlarm.walkStart(strideCm(settings));
+  };
+  const deleteWalk = (w: WalkRecord) =>
+    Alert.alert('למחוק את ההליכה?', `${new Date(w.start).toLocaleDateString('he-IL')} · ${fmtSteps(w.steps)} צעדים`, [
+      { text: 'ביטול', style: 'cancel' },
+      {
+        text: 'מחק',
+        style: 'destructive',
+        onPress: () => {
+          GeoAlarm.walkDelete(w.start);
+          reloadHistory();
+        },
+      },
+    ]);
+  const connectHealth = async () => {
+    const st = GeoAlarm.hcStatus();
+    setHcState(st);
+    if (st !== 'ok') {
+      Alert.alert(
+        'Health Connect',
+        st === 'update' ? 'צריך להתקין או לעדכן את Health Connect מחנות Play.' : 'Health Connect לא נמצא בטלפון הזה.',
+        st === 'update' ? [{ text: 'סגור', style: 'cancel' }, { text: 'פתח', onPress: () => GeoAlarm.hcOpen() }] : undefined
+      );
+      return;
+    }
+    const ok = (await GeoAlarm.hcGranted()) || (await GeoAlarm.hcRequest());
+    if (ok) onSettings({ ...settings, healthConnect: true });
+    else Alert.alert('אין הרשאה', 'Health Connect לא אישר קריאת צעדים. אפשר לאשר בתוך Health Connect ← הרשאות אפליקציות.');
+  };
 
   const num = (v: string) => Math.max(0, Math.round(Number(v.replace(/[^\d.]/g, '')) || 0));
 
@@ -196,6 +252,60 @@ function StepsScreen({
               <Text style={styles.itemSub}>{stepsKcal(steps, settings)} קל'</Text>
               <Text style={styles.itemSub}>≈ {stepsMinutes(steps)} דק' הליכה</Text>
             </View>
+            {unsure > 0 ? (
+              <Text style={[styles.itemSub, { marginTop: 6 }]}>🚗 מתוכם כ-{fmtSteps(unsure)} בזמן נסיעה – אולי לא צעדים אמיתיים</Text>
+            ) : null}
+            {day === today && state?.inVehicle ? (
+              <Text style={[styles.itemSub, { marginTop: 4 }]}>{state.inVehicle === 'bike' ? '🚲 עכשיו כנראה ברכיבה' : '🚗 עכשיו כנראה בנסיעה'}</Text>
+            ) : null}
+            {settings.healthConnect && hc[day] !== undefined ? (
+              <Text style={[styles.itemSub, { marginTop: 4 }]}>❤️ לפי Health Connect: {fmtSteps(hc[day])}</Text>
+            ) : null}
+          </View>
+
+          {/* ---- 🚶 walk mode ---- */}
+          <View style={styles.card}>
+            <Text style={styles.subTitle}>🚶 מצב הליכה</Text>
+            {live.running ? (
+              <>
+                <Text style={[s.hugeNum, styles.centerText]}>{fmtSteps(live.steps ?? 0)}</Text>
+                <View style={[styles.row, { justifyContent: 'space-between' }]}>
+                  <Text style={styles.itemSub}>⏱ {durText(Date.now() - (live.startedAt ?? Date.now()))}</Text>
+                  <Text style={styles.itemSub}>{((live.distanceM ?? 0) / 1000).toFixed(2)} ק"מ</Text>
+                  <Text style={styles.itemSub}>{live.cadence ? `${live.cadence} צעדים לדקה` : 'עומד'}</Text>
+                </View>
+                {live.kind ? <Text style={styles.itemSub}>כנראה: {KIND_LABEL[live.kind]}</Text> : null}
+                {paceText(live.walkingMs ?? 0, live.distanceM ?? 0) ? (
+                  <Text style={styles.itemSub}>קצב: {paceText(live.walkingMs ?? 0, live.distanceM ?? 0)} דק' לק"מ</Text>
+                ) : null}
+                {(live.hw ?? -1) >= 0 ? (
+                  <Text style={styles.itemSub}>
+                    חיישן הצעדים: {fmtSteps(live.hw ?? 0)} · ניתוח תנועה: {fmtSteps(live.algo ?? 0)}
+                  </Text>
+                ) : null}
+                <TouchableOpacity style={[styles.darkBtn, { marginTop: 10 }]} onPress={() => GeoAlarm.walkStop()}>
+                  <Text style={styles.whiteBtnTextBig}>⏹ סיים הליכה</Text>
+                </TouchableOpacity>
+              </>
+            ) : (
+              <>
+                <Text style={styles.itemSub}>
+                  להליכה או ריצה מתוכננת: מודד גם קצב, זמן ומרחק. מופיעה התראה קטנה עד שעוצרים, וצורך קצת יותר סוללה (נעצר לבד
+                  אחרי 4 שעות).
+                </Text>
+                <TouchableOpacity style={[styles.darkBtn, { marginTop: 10 }]} onPress={startWalk}>
+                  <Text style={styles.whiteBtnTextBig}>▶️ התחל הליכה</Text>
+                </TouchableOpacity>
+              </>
+            )}
+            {dayWalks.length ? (
+              <View style={{ marginTop: 10 }}>
+                <Text style={styles.label}>{day === today ? 'ההליכות של היום' : 'ההליכות של היום הזה'}</Text>
+                {dayWalks.map((w) => (
+                  <WalkRow key={w.start} w={w} onLongPress={() => deleteWalk(w)} />
+                ))}
+              </View>
+            ) : null}
           </View>
 
           {/* ---- by hour: 0:00 on the left ---- */}
@@ -273,9 +383,27 @@ function StepsScreen({
                         {fmtSteps(v)}
                         {v >= settings.goal ? ' ✓' : ''}
                       </Text>
+                      {settings.healthConnect ? (
+                        <Text style={[styles.itemSub, { width: 52, textAlign: 'left' }]}>❤️{hc[d] !== undefined ? fmtSteps(hc[d]) : '–'}</Text>
+                      ) : null}
                     </TouchableOpacity>
                   );
                 })}
+              </View>
+            </>
+          ) : null}
+
+          {/* ---- recent walks ---- */}
+          {history.length ? (
+            <>
+              <Text style={[styles.label, { marginTop: 14 }]}>הליכות אחרונות (לחיצה ארוכה = מחיקה)</Text>
+              <View style={styles.card}>
+                {[...history]
+                  .reverse()
+                  .slice(0, 15)
+                  .map((w) => (
+                    <WalkRow key={w.start} w={w} withDate onLongPress={() => deleteWalk(w)} />
+                  ))}
               </View>
             </>
           ) : null}
@@ -308,6 +436,42 @@ function StepsScreen({
               <Text style={[styles.itemSub, { marginTop: 4 }]}>
                 💡 לאורך צעד מדויק: לך 10 צעדים רגילים, מדוד את המרחק בס"מ וחלק ב-10.
               </Text>
+
+              <Text style={[styles.label, { marginTop: 14 }]}>🚗 נסיעות</Text>
+              <TouchableOpacity
+                style={[styles.row, { marginBottom: 0 }]}
+                onPress={() => {
+                  const on = settings.vehicle === false;
+                  GeoAlarm.stepsSetVehicle(on);
+                  onSettings({ ...settings, vehicle: on });
+                }}
+              >
+                <Text style={{ fontSize: 18 }}>{settings.vehicle === false ? '☐' : '☑'}</Text>
+                <Text style={[styles.grayBtnText, styles.flex1]}>סמן צעדים בזמן נסיעה ברכב או באופניים כ"לא בטוח"</Text>
+              </TouchableOpacity>
+              <Text style={styles.itemSub}>
+                זיהוי הנסיעה של גוגל (כמעט בלי סוללה). הצעדים לא נמחקים – רק מסומנים, כי גם בנסיעה הולכים קצת.
+              </Text>
+
+              <Text style={[styles.label, { marginTop: 14 }]}>❤️ Health Connect</Text>
+              {settings.healthConnect ? (
+                <>
+                  <Text style={styles.itemSub}>מחובר: ליד כל יום מופיע גם המספר של מערכת הבריאות של הטלפון, להשוואה.</Text>
+                  <TouchableOpacity style={[styles.grayBtn, { marginTop: 6 }]} onPress={() => onSettings({ ...settings, healthConnect: false })}>
+                    <Text style={[styles.grayBtnText, styles.centerText]}>הפסק להציג</Text>
+                  </TouchableOpacity>
+                </>
+              ) : (
+                <>
+                  <Text style={styles.itemSub}>
+                    קריאה בלבד: מציג את מספר הצעדים ש-Health Connect שומר (מ-HONOR Health, שעון וכו') ליד המספר שלנו.
+                    {hcState === 'none' ? ' (לא נמצא בטלפון הזה)' : ''}
+                  </Text>
+                  <TouchableOpacity style={[styles.grayBtn, { marginTop: 6 }]} onPress={connectHealth}>
+                    <Text style={[styles.grayBtnText, styles.centerText]}>חבר ל-Health Connect</Text>
+                  </TouchableOpacity>
+                </>
+              )}
 
               <Text style={[styles.label, { marginTop: 14 }]}>ב-HONOR: שהספירה תמשיך ברקע</Text>
               <Text style={styles.itemSub}>
@@ -348,6 +512,26 @@ function StepsScreen({
         </ScrollView>
       </View>
     </Modal>
+  );
+}
+
+function WalkRow({ w, withDate, onLongPress }: { w: WalkRecord; withDate?: boolean; onLongPress: () => void }) {
+  const styles = useAppStyles();
+  const start = new Date(w.start);
+  const time = start.toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' });
+  const pace = paceText(w.walkingMs || w.end - w.start, w.distanceM);
+  return (
+    <TouchableOpacity onLongPress={onLongPress} activeOpacity={0.7} style={{ paddingVertical: 5 }}>
+      <Text style={[styles.grayBtnText, { fontSize: 13.5 }]}>
+        {withDate ? `${DAY_LETTER[start.getDay()]}' ${start.getDate()}/${start.getMonth() + 1} · ` : ''}
+        {time} · {fmtSteps(w.steps)} צעדים · {(w.distanceM / 1000).toFixed(2)} ק"מ · {durText(w.end - w.start)}
+      </Text>
+      <Text style={styles.itemSub}>
+        {w.kind ? `כנראה ${KIND_LABEL[w.kind]}` : ''}
+        {w.cadence ? ` · ${w.cadence} צעדים לדקה` : ''}
+        {pace ? ` · ${pace} דק' לק"מ` : ''}
+      </Text>
+    </TouchableOpacity>
   );
 }
 

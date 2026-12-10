@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { AppState, PermissionsAndroid, Platform } from 'react-native';
-import { GeoAlarm, StepsNativeState } from '../modules/geo-alarm';
+import { GeoAlarm, StepsNativeState, WalkKind, WalkLive, WalkRecord } from '../modules/geo-alarm';
 import { localDateString, readJson, writeJson } from './storage';
 
 /**
@@ -14,6 +14,8 @@ export interface StepsSettings {
   heightCm: number; // 0 = unknown
   strideCm: number; // 0 = from height (or 70)
   weightKg: number; // 0 = unknown (calories from 70 kg)
+  vehicle?: boolean; // 🚗 mark steps during rides as "not sure" (1.40.0, default on)
+  healthConnect?: boolean; // show Health Connect's number for comparison (1.40.0, default off)
 }
 
 export const STEPS_SETTINGS_KEY = '@avi_steps_settings_v1';
@@ -72,11 +74,81 @@ export async function askStepsPermission(): Promise<boolean> {
   }
 }
 
-/** Steps history for the backup (per hour, per day). */
+/** Steps history for the backup (per hour, per day) and the walk-mode walks. */
 export const stepsBackup = (): Record<string, number[]> | undefined => GeoAlarm.stepsState()?.days;
+export const walksBackup = (): WalkRecord[] | undefined => {
+  const w = GeoAlarm.walkHistory();
+  return w.length ? w : undefined;
+};
 
-/** Restore: merged with what the phone already has (per hour, the bigger number). */
+/** Restore: merged with what the phone already has (per hour, the bigger number; walks by start time). */
 export const stepsRestore = (days: Record<string, number[]>) => GeoAlarm.stepsMerge(days);
+export const walksRestore = (walks: WalkRecord[]) => GeoAlarm.walkMerge(walks);
+
+export const KIND_LABEL: Record<WalkKind, string> = {
+  '': '',
+  walk_slow: 'הליכה איטית',
+  walk: 'הליכה',
+  walk_fast: 'הליכה מהירה',
+  run: 'ריצה קלה',
+  run_fast: 'ריצה מהירה',
+};
+
+/** "12:34" minutes:seconds per km, from walking time and distance. */
+export function paceText(ms: number, meters: number): string {
+  if (meters < 50 || ms < 30000) return '';
+  const secPerKm = ms / 1000 / (meters / 1000);
+  if (secPerKm > 60 * 40) return '';
+  return `${Math.floor(secPerKm / 60)}:${String(Math.round(secPerKm % 60)).padStart(2, '0')}`;
+}
+
+export function durText(ms: number): string {
+  const m = Math.round(ms / 60000);
+  return m < 60 ? `${m} דק'` : `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')} ש'`;
+}
+
+/** Live walk-mode state, refreshed every second while shown. */
+export function useWalk(active: boolean) {
+  const [live, setLive] = useState<WalkLive>(() => GeoAlarm.walkState());
+  const [history, setHistory] = useState<WalkRecord[]>(() => GeoAlarm.walkHistory());
+  const wasRunning = useRef(live.running);
+  useEffect(() => {
+    if (!active) return;
+    const tick = () => {
+      const s = GeoAlarm.walkState();
+      setLive(s);
+      if (wasRunning.current && !s.running) setHistory(GeoAlarm.walkHistory()); // just ended
+      wasRunning.current = s.running;
+    };
+    tick();
+    const t = setInterval(tick, 1000);
+    return () => clearInterval(t);
+  }, [active]);
+  return {
+    live,
+    history,
+    reloadHistory: () => setHistory(GeoAlarm.walkHistory()),
+  };
+}
+
+/** Health Connect's steps per day (only when turned on and allowed); {} otherwise. */
+export function useHealthSteps(on: boolean, from: string, to: string) {
+  const [data, setData] = useState<Record<string, number>>({});
+  useEffect(() => {
+    if (!on) {
+      setData({});
+      return;
+    }
+    let alive = true;
+    GeoAlarm.hcSteps(from, to).then((d) => alive && setData(d));
+    const t = setInterval(() => GeoAlarm.hcSteps(from, to).then((d) => alive && setData(d)), 60000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, [on, from, to]);
+  return data;
+}
 
 let scheduled = false;
 

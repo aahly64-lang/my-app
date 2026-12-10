@@ -25,6 +25,10 @@ repositories {
 
 dependencies {
   implementation "androidx.core:core-ktx:1.13.1"
+  // step counter (1.40.0): ride detection (same Play services version expo-location uses) and Health Connect (read only)
+  implementation "com.google.android.gms:play-services-location:21.0.1"
+  implementation "androidx.health.connect:connect-client:1.1.0-alpha07"
+  implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3"
   // reading text from scans on the phone (Hebrew + English), for name / expiry suggestions
   implementation "cz.adaptech.tesseract4android:tesseract4android:4.9.0"
   implementation "com.google.android.gms:play-services-mlkit-document-scanner:16.0.0-beta1"

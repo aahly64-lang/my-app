@@ -2,6 +2,8 @@
 import './src/geoTask';
 // ✨ Claude / ChatGPT link: push + background sync tasks
 import './src/aiLinkTask';
+// 👣 yesterday's steps in the morning summary
+import './src/stepsTask';
 import { I18nManager } from 'react-native';
 import { registerRootComponent } from 'expo';
 import App from './App';

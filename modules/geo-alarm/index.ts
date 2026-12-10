@@ -146,6 +146,9 @@ export interface StepsNativeState {
   days: Record<string, number[]>;
   lastAt: number; // last reading of the chip (epoch ms, 0 = never)
   started: boolean; // a first reading was taken (counting starts from it)
+  unsure?: Record<string, number[]>; // 🚗 part of each hour walked during a ride (1.40.0)
+  vehicleOn?: boolean;
+  inVehicle?: '' | 'car' | 'bike';
   sensor: boolean; // the phone has a step-counter chip
   permission: boolean; // "physical activity" permission granted
 }
@@ -156,6 +159,32 @@ export interface StepsSensorInfo {
   sensors: { type: string; present: boolean; name?: string; vendor?: string; power?: number; wakeUp?: boolean; fifo?: number }[];
 }
 
+/** 🚶 walk mode (1.40.0) */
+export type WalkKind = '' | 'walk_slow' | 'walk' | 'walk_fast' | 'run' | 'run_fast';
+export interface WalkLive {
+  running: boolean;
+  startedAt?: number;
+  steps?: number;
+  hw?: number; // step chip (-1 = none)
+  algo?: number; // motion-sensor analysis
+  cadence?: number; // steps a minute now (0 = not walking)
+  kind?: WalkKind;
+  walkingMs?: number;
+  distanceM?: number;
+}
+export interface WalkRecord {
+  start: number;
+  end: number;
+  steps: number;
+  hw: number;
+  algo: number;
+  cadence: number;
+  maxCadence: number;
+  walkingMs: number;
+  distanceM: number;
+  kind: WalkKind;
+}
+
 type GeoAlarmNative = {
   triggerAlarm(title: string, body: string, kind: string, sound: string | null, durationMs: number): void;
   scheduleRing(json: string): void;
@@ -164,6 +193,18 @@ type GeoAlarmNative = {
   stepsSchedule(): void;
   stepsMerge(json: string): void;
   stepsSensorInfo(): string;
+  stepsSetVehicle(on: boolean): void;
+  walkStart(strideCm: number): void;
+  walkStop(): void;
+  walkState(): string;
+  walkHistory(): string;
+  walkDelete(start: number): void;
+  walkMerge(json: string): void;
+  hcStatus(): string;
+  hcGranted(): Promise<boolean>;
+  hcRequest(): Promise<boolean>;
+  hcSteps(from: string, to: string): Promise<string>;
+  hcOpen(): boolean;
   restStart(json: string): void;
   restAdjust(deltaMs: number): void;
   restPause(): void;
@@ -283,6 +324,26 @@ export const GeoAlarm = {
   stepsState: (): StepsNativeState | null => safe(() => JSON.parse(native!.stepsState()) as StepsNativeState, null),
   stepsSchedule: () => safe(() => native!.stepsSchedule(), undefined),
   stepsMerge: (days: Record<string, number[]>) => safe(() => native!.stepsMerge(JSON.stringify(days)), undefined),
+  stepsSetVehicle: (on: boolean) => safe(() => native!.stepsSetVehicle(on), undefined),
+  walkStart: (strideCm: number) => safe(() => native!.walkStart(Math.round(strideCm)), undefined),
+  walkStop: () => safe(() => native!.walkStop(), undefined),
+  walkState: (): WalkLive => safe(() => JSON.parse(native!.walkState()) as WalkLive, { running: false }),
+  walkHistory: (): WalkRecord[] => safe(() => JSON.parse(native!.walkHistory()) as WalkRecord[], []),
+  walkDelete: (start: number) => safe(() => native!.walkDelete(start), undefined),
+  walkMerge: (walks: WalkRecord[]) => safe(() => native!.walkMerge(JSON.stringify(walks)), undefined),
+  /** Health Connect: 'ok' | 'update' | 'none' */
+  hcStatus: (): string => safe(() => native!.hcStatus(), 'none'),
+  hcGranted: async (): Promise<boolean> => (native ? native.hcGranted().catch(() => false) : false),
+  hcRequest: async (): Promise<boolean> => (native ? native.hcRequest().catch(() => false) : false),
+  hcSteps: async (from: string, to: string): Promise<Record<string, number>> => {
+    if (!native) return {};
+    try {
+      return JSON.parse(await native.hcSteps(from, to));
+    } catch {
+      return {};
+    }
+  },
+  hcOpen: (): boolean => safe(() => native!.hcOpen(), false),
   stepsSensorInfo: (): StepsSensorInfo | null => safe(() => JSON.parse(native!.stepsSensorInfo()) as StepsSensorInfo, null),
   // rest between sets: the countdown, its sounds and its notification live in the native side
   restStart: (spec: RestSpec) => safe(() => native!.restStart(JSON.stringify(spec)), undefined),

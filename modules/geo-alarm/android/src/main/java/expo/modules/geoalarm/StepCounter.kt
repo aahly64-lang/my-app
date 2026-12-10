@@ -137,8 +137,21 @@ object StepCounter {
     }
     if (delta >= 1f) spread(days, from, now, Math.round(delta))
     prune(days)
+    // 🚗 the part walked while Google's activity recognition said "in a vehicle / on a bike" (1.40.0)
+    val unsure = try {
+      JSONObject(p.getString("unsure", "{}") ?: "{}")
+    } catch (_: Exception) {
+      JSONObject()
+    }
+    if (delta >= 1f) {
+      val frac = VehicleWatch.overlap(ctx, maxOf(from, now - 48L * 3600_000L), now)
+      val u = Math.round(delta * frac)
+      if (u >= 1) spread(unsure, from, now, u)
+      prune(unsure)
+    }
     p.edit()
       .putString("days", days.toString())
+      .putString("unsure", unsure.toString())
       .putFloat("lastVal", value)
       .putLong("lastAt", now)
       .putLong("bootAt", boot)
@@ -202,6 +215,13 @@ object StepCounter {
     } catch (_: Exception) {
       JSONObject()
     })
+    o.put("unsure", try {
+      JSONObject(p.getString("unsure", "{}") ?: "{}")
+    } catch (_: Exception) {
+      JSONObject()
+    })
+    o.put("vehicleOn", VehicleWatch.isOn(ctx))
+    o.put("inVehicle", VehicleWatch.current(ctx))
     o.put("lastAt", p.getLong("lastAt", 0L))
     o.put("started", p.getFloat("lastVal", -1f) >= 0f)
     o.put("sensor", hasSensor(ctx))
@@ -267,7 +287,11 @@ object StepCounter {
    * phone lies still (Doze) it's deferred – no steps then anyway. Called on app start and boot.
    */
   fun schedule(ctx: Context) {
-    if (!hasSensor(ctx) || !hasPermission(ctx)) return
+    if (!hasPermission(ctx)) return
+    try {
+      VehicleWatch.register(ctx)
+    } catch (_: Exception) {}
+    if (!hasSensor(ctx)) return
     val am = ctx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
     val pi = PendingIntent.getBroadcast(
       ctx, ALARM_RC, Intent(ctx, StepReceiver::class.java),

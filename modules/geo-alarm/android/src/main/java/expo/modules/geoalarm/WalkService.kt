@@ -1,0 +1,426 @@
+package expo.modules.geoalarm
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import androidx.core.app.NotificationCompat
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Step detection from the motion sensor (1.40.0) – used only in "walk mode", which the user
+ * starts and stops. Pure logic, no Android calls, so it can be tested on its own.
+ *
+ * 1. magnitude of the acceleration (doesn't depend on how the phone is held / which pocket)
+ * 2. gravity removed with a slow low-pass filter, then a fast low-pass (~3 Hz) against jitter
+ *    → together a band-pass around walking / running rhythms
+ * 3. peaks above an adaptive threshold (follows how hard the steps are), with hysteresis
+ *    (the signal must drop below zero between two steps) and 250–2000 ms between steps
+ * 4. false-step rejection: steps count only once a regular rhythm is seen – 6 peaks in a row
+ *    with similar spacing (shaking, waving the phone, lifting it, a bumpy ride don't keep a
+ *    steady walking rhythm). The steps of that first run are then added. A pause > 2 s stops it.
+ */
+class StepDetector {
+  private var gravity = Double.NaN
+  private var smooth = 0.0
+  private var prev = 0.0
+  private var rising = false
+  private var armed = true // went below the low threshold since the last peak
+  private var peakAvg = 2.0
+  private var lastPeak = 0L
+  private val pendingGaps = ArrayList<Long>() // intervals of the run before the rhythm is confirmed
+  private var walking = false
+  private val recent = ArrayDeque<Long>() // last accepted intervals (cadence)
+  var steps = 0
+    private set
+  var lastAmp = 0.0
+    private set
+
+  /** One sample (time in ms, acceleration in m/s²). Returns how many steps were added. */
+  fun add(tMs: Long, x: Float, y: Float, z: Float): Int {
+    val m = Math.sqrt((x * x + y * y + z * z).toDouble())
+    if (gravity.isNaN()) gravity = m
+    gravity += 0.03 * (m - gravity)
+    val dyn = m - gravity
+    smooth += 0.35 * (dyn - smooth)
+    var added = 0
+    val thr = maxOf(0.9, 0.45 * peakAvg)
+    if (smooth < 0.0) armed = true
+    if (prev > smooth && rising) {
+      // prev was a local maximum
+      if (armed && prev > thr) added = onPeak(tMs, prev)
+      rising = false
+    } else if (smooth > prev) {
+      rising = true
+    }
+    prev = smooth
+    if (walking && tMs - lastPeak > 2000) {
+      walking = false
+      pendingGaps.clear()
+    }
+    return added
+  }
+
+  private fun onPeak(t: Long, amp: Double): Int {
+    val gap = t - lastPeak
+    if (lastPeak != 0L && gap < 250) return 0 // too fast for a step: same step's bounce
+    armed = false
+    lastPeak = t
+    lastAmp = amp
+    if (gap > 2000 || gap <= 0) {
+      walking = false
+      pendingGaps.clear()
+      return 0
+    }
+    if (walking) {
+      peakAvg += 0.15 * (amp - peakAvg)
+      remember(gap)
+      steps++
+      return 1
+    }
+    pendingGaps.add(gap)
+    if (pendingGaps.size > 5) pendingGaps.removeAt(0)
+    if (pendingGaps.size == 5 && regular(pendingGaps)) {
+      walking = true
+      pendingGaps.forEach { remember(it) }
+      peakAvg += 0.3 * (amp - peakAvg)
+      val n = pendingGaps.size + 1 // 6 peaks = 5 gaps
+      pendingGaps.clear()
+      steps += n
+      return n
+    }
+    return 0
+  }
+
+  private fun regular(gaps: List<Long>): Boolean {
+    val mean = gaps.average()
+    if (mean < 270 || mean > 1500) return false
+    val sd = Math.sqrt(gaps.map { (it - mean) * (it - mean) }.average())
+    return sd / mean < 0.3
+  }
+
+  private fun remember(gap: Long) {
+    recent.addLast(gap)
+    while (recent.size > 12) recent.removeFirst()
+  }
+
+  /** Steps a minute from the last steps (0 when not walking). */
+  fun cadence(now: Long): Int {
+    if (!walking || recent.isEmpty() || now - lastPeak > 2500) return 0
+    val sorted = recent.sorted()
+    return Math.round(60000.0 / sorted[sorted.size / 2]).toInt()
+  }
+
+  fun isWalking() = walking
+}
+
+/**
+ * 🚶 Walk mode (1.40.0): started and stopped by the user. While on, a foreground service with a
+ * small notification (steps + time + ⏹) keeps the motion sensor running even with the screen
+ * off. Counts with the step chip (the main number) and with StepDetector (a second opinion and
+ * the cadence / pace). Ends by itself after 4 hours. Saved as a walk in the history.
+ */
+class WalkService : Service(), SensorEventListener {
+  companion object {
+    private const val CHANNEL = "walk_mode_v1"
+    private const val NOTIF_ID = 47310
+    private const val PREFS = "geo_alarm_walks_v1"
+    private const val MAX_MS = 4L * 3600_000L
+    const val ACTION_STOP = "expo.modules.geoalarm.WALK_STOP"
+
+    @Volatile var running = false
+    @Volatile var startedAt = 0L
+    @Volatile var hwSteps = -1 // -1 = no step chip
+    @Volatile var algoSteps = 0
+    @Volatile var cadence = 0
+    @Volatile var maxCadence = 0
+    @Volatile var strideCm = 70
+    @Volatile var walkingMs = 0L
+    private var cadenceSum = 0L
+    private var cadenceN = 0L
+
+    fun start(ctx: Context, stride: Int) {
+      strideCm = if (stride in 30..150) stride else 70
+      val i = Intent(ctx, WalkService::class.java)
+      if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)
+    }
+
+    fun stop(ctx: Context) {
+      ctx.startService(Intent(ctx, WalkService::class.java).setAction(ACTION_STOP))
+    }
+
+    fun steps(): Int = if (hwSteps >= 0) hwSteps else algoSteps
+
+    fun avgCadence(): Int = if (cadenceN > 0) (cadenceSum / cadenceN).toInt() else 0
+
+    /** Walking / running by the rhythm (a guess, shown as "probably"). */
+    fun kind(cad: Int, amp: Double): String =
+      when {
+        cad == 0 -> ""
+        cad >= 165 && amp > 4.0 -> "run_fast"
+        cad >= 140 && amp > 3.0 -> "run"
+        cad >= 120 -> "walk_fast"
+        cad >= 95 -> "walk"
+        else -> "walk_slow"
+      }
+
+    fun state(ctx: Context): String {
+      val o = JSONObject()
+      o.put("running", running)
+      if (running) {
+        o.put("startedAt", startedAt)
+        o.put("steps", steps())
+        o.put("hw", hwSteps)
+        o.put("algo", algoSteps)
+        o.put("cadence", cadence)
+        o.put("kind", kind(cadence, lastAmp))
+        o.put("walkingMs", walkingMs)
+        o.put("distanceM", steps() * strideCm / 100.0)
+      }
+      return o.toString()
+    }
+
+    @Volatile private var lastAmp = 0.0
+
+    fun history(ctx: Context): String =
+      ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("walks", "[]") ?: "[]"
+
+    fun deleteWalk(ctx: Context, start: Long) {
+      val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+      val arr = try {
+        JSONArray(p.getString("walks", "[]"))
+      } catch (_: Exception) {
+        JSONArray()
+      }
+      val out = JSONArray()
+      for (i in 0 until arr.length()) {
+        val w = arr.optJSONObject(i) ?: continue
+        if (w.optLong("start") != start) out.put(w)
+      }
+      p.edit().putString("walks", out.toString()).apply()
+    }
+
+    /** Restore from a backup: adds the walks that aren't here yet (by start time). */
+    fun mergeWalks(ctx: Context, json: String) {
+      val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+      val arr = try {
+        JSONArray(p.getString("walks", "[]"))
+      } catch (_: Exception) {
+        JSONArray()
+      }
+      val have = HashSet<Long>()
+      for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { have.add(it.optLong("start")) }
+      val inc = try {
+        JSONArray(json)
+      } catch (_: Exception) {
+        return
+      }
+      for (i in 0 until inc.length()) {
+        val w = inc.optJSONObject(i) ?: continue
+        if (w.optLong("start") > 0 && !have.contains(w.optLong("start"))) arr.put(w)
+      }
+      p.edit().putString("walks", trim(arr).toString()).apply()
+    }
+
+    private fun trim(arr: JSONArray): JSONArray {
+      if (arr.length() <= 300) return arr
+      val out = JSONArray()
+      for (i in arr.length() - 300 until arr.length()) out.put(arr.get(i))
+      return out
+    }
+  }
+
+  private var detector = StepDetector()
+  private var hwBase = -1f
+  private var wake: PowerManager.WakeLock? = null
+  private val handler = Handler(Looper.getMainLooper())
+  private var lastWalkTick = 0L
+
+  override fun onBind(intent: Intent?): IBinder? = null
+
+  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    if (intent?.action == ACTION_STOP) {
+      finishWalk()
+      return START_NOT_STICKY
+    }
+    if (running) return START_NOT_STICKY
+    goForeground()
+    running = true
+    startedAt = System.currentTimeMillis()
+    hwSteps = -1
+    algoSteps = 0
+    cadence = 0
+    maxCadence = 0
+    walkingMs = 0L
+    cadenceSum = 0L
+    cadenceN = 0L
+    hwBase = -1f
+    detector = StepDetector()
+    val sm = getSystemService(Context.SENSOR_SERVICE) as SensorManager
+    sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME, 0, handler) }
+    sm.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)?.let {
+      hwSteps = 0
+      sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL, 0, handler)
+    }
+    try {
+      wake = (getSystemService(Context.POWER_SERVICE) as PowerManager)
+        .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "personalboard:walk")
+        .apply { acquire(MAX_MS + 60_000L) }
+    } catch (_: Exception) {}
+    handler.postDelayed(tick, 5000)
+    return START_NOT_STICKY
+  }
+
+  private val tick = object : Runnable {
+    override fun run() {
+      if (!running) return
+      if (System.currentTimeMillis() - startedAt > MAX_MS) {
+        finishWalk()
+        return
+      }
+      updateNotification()
+      handler.postDelayed(this, 5000)
+    }
+  }
+
+  override fun onSensorChanged(e: SensorEvent) {
+    if (!running) return
+    when (e.sensor.type) {
+      Sensor.TYPE_STEP_COUNTER -> {
+        if (hwBase < 0f) hwBase = e.values[0]
+        hwSteps = maxOf(0, Math.round(e.values[0] - hwBase))
+      }
+      Sensor.TYPE_ACCELEROMETER -> {
+        val now = System.currentTimeMillis()
+        algoSteps += detector.add(now, e.values[0], e.values[1], e.values[2])
+        lastAmp = detector.lastAmp
+        val c = detector.cadence(now)
+        if (detector.isWalking()) {
+          if (lastWalkTick > 0) walkingMs += minOf(200L, now - lastWalkTick)
+          lastWalkTick = now
+        } else lastWalkTick = 0L
+        if (c != cadence) {
+          cadence = c
+          if (c > 0) {
+            cadenceSum += c
+            cadenceN++
+            if (c > maxCadence) maxCadence = c
+          }
+        }
+      }
+    }
+  }
+
+  override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+
+  private fun channel() {
+    if (Build.VERSION.SDK_INT < 26) return
+    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    if (nm.getNotificationChannel(CHANNEL) != null) return
+    val ch = NotificationChannel(CHANNEL, "מצב הליכה", NotificationManager.IMPORTANCE_LOW)
+    ch.setShowBadge(false)
+    ch.enableVibration(false)
+    ch.setSound(null, null)
+    nm.createNotificationChannel(ch)
+  }
+
+  private fun buildNotification(): Notification {
+    channel()
+    val stopPi = PendingIntent.getService(
+      this, 1, Intent(this, WalkService::class.java).setAction(ACTION_STOP),
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    )
+    val open = packageManager.getLaunchIntentForPackage(packageName)?.let {
+      PendingIntent.getActivity(this, 2, it, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    }
+    val mins = ((System.currentTimeMillis() - startedAt) / 60000L).toInt()
+    val km = steps() * strideCm / 100000.0
+    return NotificationCompat.Builder(this, CHANNEL)
+      .setSmallIcon(applicationInfo.icon)
+      .setContentTitle("🚶 מצב הליכה · ${String.format(java.util.Locale.US, "%,d", steps())} צעדים")
+      .setContentText("$mins דק' · ${String.format(java.util.Locale.US, "%.2f", km)} ק\"מ" + if (cadence > 0) " · $cadence צעדים לדקה" else "")
+      .setOngoing(true)
+      .setOnlyAlertOnce(true)
+      .setSilent(true)
+      .setNumber(0)
+      .setBadgeIconType(NotificationCompat.BADGE_ICON_NONE)
+      .setContentIntent(open)
+      .addAction(0, "⏹ עצור", stopPi)
+      .build()
+  }
+
+  private fun goForeground() {
+    val n = buildNotification()
+    if (Build.VERSION.SDK_INT >= 34) startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH)
+    else startForeground(NOTIF_ID, n)
+  }
+
+  private fun updateNotification() {
+    try {
+      (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(NOTIF_ID, buildNotification())
+    } catch (_: Exception) {}
+  }
+
+  private fun finishWalk() {
+    if (running) {
+      running = false
+      val end = System.currentTimeMillis()
+      val n = steps()
+      if (n > 0 || end - startedAt > 60_000L) {
+        val p = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val arr = try {
+          JSONArray(p.getString("walks", "[]"))
+        } catch (_: Exception) {
+          JSONArray()
+        }
+        arr.put(
+          JSONObject()
+            .put("start", startedAt)
+            .put("end", end)
+            .put("steps", n)
+            .put("hw", hwSteps)
+            .put("algo", algoSteps)
+            .put("cadence", avgCadence())
+            .put("maxCadence", maxCadence)
+            .put("walkingMs", walkingMs)
+            .put("distanceM", n * strideCm / 100.0)
+            .put("kind", kind(avgCadence(), lastAmp))
+        )
+        p.edit().putString("walks", trim(arr).toString()).apply()
+      }
+      // the step chip's reading for the day's hours
+      try {
+        StepCounter.sample(this) {}
+      } catch (_: Exception) {}
+    }
+    try {
+      (getSystemService(Context.SENSOR_SERVICE) as SensorManager).unregisterListener(this)
+    } catch (_: Exception) {}
+    try {
+      wake?.let { if (it.isHeld) it.release() }
+    } catch (_: Exception) {}
+    wake = null
+    handler.removeCallbacks(tick)
+    stopForeground(STOP_FOREGROUND_REMOVE)
+    stopSelf()
+  }
+
+  override fun onDestroy() {
+    if (running) finishWalk()
+    super.onDestroy()
+  }
+}

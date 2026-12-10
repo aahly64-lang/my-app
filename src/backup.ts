@@ -46,6 +46,7 @@ export interface BackupData {
   nutrition?: NutritionState;
   steps?: Record<string, number[]>; // steps per hour for each day (1.39.0)
   stepsSettings?: import('./steps').StepsSettings;
+  walks?: import('../modules/geo-alarm').WalkRecord[]; // 🚶 walk mode (1.40.0)
   workoutPlans?: import('./workoutPlan').WorkoutPlan[]; // 1.38.0
 }
 
@@ -119,6 +120,7 @@ export function parseBackup(raw: string): BackupData | null {
       steps: parsed.steps && typeof parsed.steps === 'object' ? parsed.steps : undefined,
       stepsSettings: parsed.stepsSettings && typeof parsed.stepsSettings === 'object' ? parsed.stepsSettings : undefined,
       workoutPlans: Array.isArray(parsed.workoutPlans) ? parsed.workoutPlans : undefined,
+      walks: Array.isArray(parsed.walks) ? parsed.walks : undefined,
     };
   } catch {
     Alert.alert('השחזור נכשל', 'לא הצלחתי לקרוא את קובץ הגיבוי.');
