@@ -26,7 +26,7 @@ import {
   warmupSets,
 } from './restTimer';
 import { DAY_LETTERS, displayYMD, parseYMD, pickDate } from './pickers';
-import { PlanSchedule, loadPlanSchedule, loadWorkoutPlan, plannedFor, savePlanSchedule, saveWorkoutPlan, suggestWeekdays } from './workoutPlan';
+import { PlanSchedule, WorkoutPlan, loadActivePlanId, loadPlans, plannedInAll, saveActivePlanId, savePlans, suggestWeekdays } from './workoutPlan';
 import { refreshMorning } from './morning';
 import {
   Exercise,
@@ -171,9 +171,17 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
   const [pickVideo, setPickVideo] = useState(false);
   const [videoQuery, setVideoQuery] = useState('');
   const [graphId, setGraphId] = useState<string | null>(null);
-  // ✨ AI: weekly plan (kept on the phone) and progress analysis of one exercise
-  const [plan, setPlan] = useState<AiPlanDay[] | null>(null);
+  // ✨ AI: workout plans (kept on the phone, one tab each – 1.38.0) and progress analysis of one exercise
+  const [plans, setPlans] = useState<WorkoutPlan[]>([]);
+  const [activePlanId, setActivePlanId] = useState<string | null>(null);
+  const cur = plans.find((p) => p.id === activePlanId) ?? plans[0] ?? null; // the open tab
+  const plan = cur?.days ?? null;
+  const sched = cur?.schedule ?? null;
   const [planAsk, setPlanAsk] = useState(false);
+  // naming a plan: a new one from ✨ (save as a new tab / instead of the open one), or renaming a tab
+  const [naming, setNaming] = useState<{ id?: string; days?: AiPlanDay[]; ex?: Exercise[] | null; added?: number } | null>(null);
+  const [nameText, setNameText] = useState('');
+  const [tabMenu, setTabMenu] = useState<string | null>(null); // long press on a tab
   const [progressOf, setProgressOf] = useState<string | null>(null);
   // rest between sets: today's workout (time, sets, rests, records)
   const [session, setSession] = useState<WorkoutSession | null>(null);
@@ -186,24 +194,58 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
     saveSession(x);
   };
   // 📅 the plan in the calendar (1.33.0): a weekday per plan day, from / until
-  const [sched, setSched] = useState<PlanSchedule | null>(null);
   const [schedDraft, setSchedDraft] = useState<PlanSchedule | null>(null);
   useEffect(() => {
-    loadWorkoutPlan().then(setPlan);
-    loadPlanSchedule().then(setSched);
-  }, [dataVersion]);
-  // A new plan, or deleting it, always takes the old one out of the calendar.
-  const savePlan = (p: AiPlanDay[] | null) => {
-    setPlan(p);
-    const had = !!sched;
-    setSched(null);
-    saveWorkoutPlan(p).then(() => {
-      if (had) refreshMorning();
+    Promise.all([loadPlans(), loadActivePlanId()]).then(([l, a]) => {
+      setPlans(l);
+      setActivePlanId(a);
     });
+  }, [dataVersion]);
+  const openPlan = (id: string | null) => {
+    setActivePlanId(id);
+    saveActivePlanId(id);
+  };
+  /** Saves all the plans; show = the tab to open (undefined = stay). */
+  const persistPlans = (l: WorkoutPlan[], show?: string | null) => {
+    setPlans(l);
+    if (show !== undefined) openPlan(show);
+    savePlans(l).then(() => refreshMorning());
   };
   const persistSched = (x: PlanSchedule | null) => {
-    setSched(x);
-    savePlanSchedule(x).then(() => refreshMorning());
+    if (cur) persistPlans(plans.map((p) => (p.id === cur.id ? { ...p, schedule: x } : p)));
+  };
+  /** Deleting a tab opens the one next to it. */
+  const removePlan = (id: string) => {
+    const i = plans.findIndex((p) => p.id === id);
+    const l = plans.filter((p) => p.id !== id);
+    persistPlans(l, l[Math.min(Math.max(i, 0), l.length - 1)]?.id ?? null);
+  };
+  /** ✓ in the name window: a new plan (as a new tab, or instead of the open one), or a new name for a tab. */
+  const saveNaming = (replace: boolean) => {
+    if (!naming) return;
+    const name = nameText.trim().slice(0, 40) || `תוכנית ${plans.length + 1}`;
+    if (!naming.days) {
+      persistPlans(plans.map((p) => (p.id === naming.id ? { ...p, name } : p)));
+      setNaming(null);
+      return;
+    }
+    if (naming.ex) persistEx(naming.ex);
+    // a new plan starts out of the calendar (like before)
+    if (replace && cur) persistPlans(plans.map((p) => (p.id === cur.id ? { ...p, name, days: naming.days!, schedule: null } : p)), cur.id);
+    else {
+      const id = newId();
+      persistPlans([...plans, { id, name, days: naming.days, schedule: null }], id);
+    }
+    if (naming.added) Alert.alert(`📋 ${name}`, `✓ התוכנית נשמרה, ונוספו ${naming.added} תרגילים חדשים ל״התרגילים שלי״.`);
+    setNaming(null);
+  };
+  const moveTab = (id: string, by: number) => {
+    const i = plans.findIndex((p) => p.id === id);
+    const j = i + by;
+    if (i < 0 || j < 0 || j >= plans.length) return;
+    const l = [...plans];
+    [l[i], l[j]] = [l[j], l[i]];
+    persistPlans(l);
   };
 
   useEffect(() => {
@@ -290,7 +332,7 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
   // 📤 share the plan (WhatsApp, else the share sheet): each exercise with its own video or the ▶️ YouTube search
   const sharePlan = async () => {
     if (!plan) return;
-    const lines = ['🏋️ תוכנית האימון שלי'];
+    const lines = [plans.length > 1 && cur ? `🏋️ ${cur.name}` : '🏋️ תוכנית האימון שלי'];
     plan.forEach((d, i) => {
       const day = sched && sched.weekdays[i] != null ? ` (יום ${DAY_LETTERS[sched.weekdays[i]!]}׳)` : '';
       lines.push('', `*${d.name}*${day}`);
@@ -357,25 +399,30 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
     if (log.some((e) => ids.has(e.exerciseId))) persistLog(log.filter((e) => !ids.has(e.exerciseId)));
   };
 
-  // 🗑 on the plan: offer to delete its exercises too – only those with nothing in the journal.
-  const deletePlan = () => {
-    const names = new Set((plan ?? []).flatMap((d) => d.exercises.map((e) => e.name)));
-    const unused = exercises.filter((x) => names.has(x.name) && !(byExercise.get(x.id)?.length));
+  // 🗑 on a plan (the open tab, or from the tab's long press): offer to delete its exercises too –
+  // only those with nothing in the journal and not in another plan.
+  const deletePlan = (target: WorkoutPlan | null = cur) => {
+    if (!target) return;
+    const inOthers = new Set(plans.filter((p) => p.id !== target.id).flatMap((p) => p.days.flatMap((d) => d.exercises.map((e) => e.name))));
+    const names = new Set(target.days.flatMap((d) => d.exercises.map((e) => e.name)));
+    const unused = exercises.filter((x) => names.has(x.name) && !inOthers.has(x.name) && !(byExercise.get(x.id)?.length));
+    const title = `📋 ${target.name}`;
+    const inCal = !!target.schedule;
     if (!unused.length) {
-      confirm('📋 התוכנית שלי', sched ? 'למחוק את התוכנית? היא תוסר גם מלוח השנה.' : 'למחוק את התוכנית?', 'מחק', () => savePlan(null));
+      confirm(title, inCal ? 'למחוק את התוכנית? היא תוסר גם מלוח השנה.' : 'למחוק את התוכנית?', 'מחק', () => removePlan(target.id));
       return;
     }
     Alert.alert(
-      '📋 התוכנית שלי',
-      `${sched ? 'התוכנית תוסר גם מלוח השנה.\n\n' : ''}למחוק גם את ${unused.length} התרגילים מהתוכנית שעוד לא רשמת עליהם כלום ביומן?\n(תרגיל שיש לו רישום ביומן נשאר)`,
+      title,
+      `${inCal ? 'התוכנית תוסר גם מלוח השנה.\n\n' : ''}למחוק גם את ${unused.length} התרגילים מהתוכנית שעוד לא רשמת עליהם כלום ביומן?\n(תרגיל שיש לו רישום ביומן נשאר)`,
       [
         { text: 'ביטול', style: 'cancel' },
-        { text: 'רק את התוכנית', onPress: () => savePlan(null) },
+        { text: 'רק את התוכנית', onPress: () => removePlan(target.id) },
         {
           text: 'מחק הכול',
           style: 'destructive',
           onPress: () => {
-            savePlan(null);
+            removePlan(target.id);
             removeExercises(new Set(unused.map((x) => x.id)));
           },
         },
@@ -720,7 +767,7 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
               if (!d) return <View key={di} style={s.cell} />;
               const ymd = `${monthPrefix}${String(d).padStart(2, '0')}`;
               const trained = trainedDays.has(ymd);
-              const planned = !trained && plannedFor(ymd, plan, sched).length > 0;
+              const planned = !trained && plannedInAll(ymd, plans).length > 0;
               const sel = ymd === date;
               return (
                 <TouchableOpacity key={di} style={s.cell} onPress={() => setDate(ymd)}>
@@ -735,7 +782,7 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
         <Text style={[styles.itemSub, { marginTop: 8, textAlign: 'center' }]}>
           השבוע: {weekCount} ימי אימון · ב{MONTHS[month.m]}: {monthCount}
         </Text>
-        {sched && plan ? (
+        {plans.some((p) => p.schedule) ? (
           <Text style={[styles.itemSub, { marginTop: 2, textAlign: 'center' }]}>צבוע = התאמנת · עיגול = אימון מתוכנן</Text>
         ) : null}
       </View>
@@ -1242,6 +1289,81 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
     );
   };
 
+  // 📋 name of a plan: after ✨ (new tab / instead of the open one) or ✏️ renaming a tab
+  const namingPopup = () => {
+    const isNew = !!naming?.days;
+    return (
+      <PopupShell
+        visible={!!naming}
+        title={isNew ? '📋 שם לתוכנית' : '✏️ שם התוכנית'}
+        onClose={() => setNaming(null)}
+        yellow={false}
+        footer={
+          isNew && cur ? (
+            <View style={styles.row}>
+              <TouchableOpacity style={[styles.darkBtn, styles.flex1]} onPress={() => saveNaming(false)}>
+                <Text style={[styles.whiteBtnText, styles.centerText]}>שמור כטאב חדש</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={[styles.grayBtn, styles.flex1, { justifyContent: 'center' }]} onPress={() => saveNaming(true)}>
+                <Text style={[styles.grayBtnText, styles.centerText]} numberOfLines={2}>{`החלף את "${cur.name}"`}</Text>
+              </TouchableOpacity>
+            </View>
+          ) : (
+            <TouchableOpacity style={styles.darkBtn} onPress={() => saveNaming(false)}>
+              <Text style={styles.whiteBtnTextBig}>✓ שמור</Text>
+            </TouchableOpacity>
+          )
+        }
+      >
+        <TextInput
+          style={styles.input}
+          value={nameText}
+          onChangeText={setNameText}
+          placeholder="למשל: חדר כושר, בבית, ריצה"
+          placeholderTextColor={c.muted}
+          maxLength={40}
+          selectTextOnFocus
+        />
+        {isNew ? (
+          <Text style={[styles.hintText, { marginTop: 8 }]}>
+            {naming?.days?.length} ימים: {naming?.days?.map((d) => d.name).join(' · ')}
+          </Text>
+        ) : null}
+      </PopupShell>
+    );
+  };
+
+  // long press on a tab: rename, move, delete
+  const tabMenuPopup = () => {
+    const i = plans.findIndex((p) => p.id === tabMenu);
+    const p = plans[i];
+    const item = (label: string, onPress: () => void) => (
+      <TouchableOpacity key={label} style={[styles.grayBtn, { marginBottom: 8 }]} onPress={onPress}>
+        <Text style={styles.grayBtnText}>{label}</Text>
+      </TouchableOpacity>
+    );
+    return (
+      <PopupShell visible={!!p} title={p ? `📋 ${p.name}` : ''} onClose={() => setTabMenu(null)} yellow={false}>
+        {p ? (
+          <>
+            {item('✏️ שנה שם', () => {
+              setTabMenu(null);
+              setNameText(p.name);
+              setNaming({ id: p.id });
+            })}
+            {/* the tabs run right to left: right = earlier */}
+            {i > 0 ? item('➡️ הזז ימינה', () => moveTab(p.id, -1)) : null}
+            {i < plans.length - 1 ? item('⬅️ הזז שמאלה', () => moveTab(p.id, 1)) : null}
+            {item('🗑 מחק תוכנית', () => {
+              setTabMenu(null);
+              deletePlan(p);
+            })}
+          </>
+        ) : null}
+      </PopupShell>
+    );
+  };
+
   // ---------- render ----------
 
   const doneToday = new Set(dayEntries.map((e) => e.exerciseId));
@@ -1259,19 +1381,39 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
           onFinish={() => setSummaryOpen(true)}
         />
         <TouchableOpacity style={[styles.darkBtn, { marginBottom: 10 }]} onPress={() => setPlanAsk(true)}>
-          <Text style={styles.whiteBtnTextBig}>{plan ? '✨ בנה תוכנית חדשה' : '✨ בנה לי תוכנית אימון'}</Text>
+          <Text style={styles.whiteBtnTextBig}>{plan ? '✨ בנה תוכנית נוספת' : '✨ בנה לי תוכנית אימון'}</Text>
         </TouchableOpacity>
-        {plan ? (
+        {plan && cur ? (
           <View style={styles.card}>
             <View style={[styles.row, { alignItems: 'center', marginBottom: 4 }]}>
-              <Text style={[styles.subTitle, styles.flex1, { marginBottom: 0 }]}>📋 התוכנית שלי</Text>
+              <Text style={[styles.subTitle, styles.flex1, { marginBottom: 0 }]} onLongPress={() => setTabMenu(cur.id)}>
+                {plans.length > 1 ? '📋 התוכניות שלי' : `📋 ${cur.name}`}
+              </Text>
               <TouchableOpacity onPress={sharePlan} hitSlop={8} style={{ paddingHorizontal: 6 }} accessibilityLabel="שתף בוואטסאפ">
                 <Text style={{ fontSize: 16 }}>📤</Text>
               </TouchableOpacity>
-              <TouchableOpacity onPress={deletePlan} hitSlop={8} style={{ paddingHorizontal: 6 }}>
+              <TouchableOpacity onPress={() => deletePlan()} hitSlop={8} style={{ paddingHorizontal: 6 }}>
                 <Text style={{ fontSize: 16 }}>🗑</Text>
               </TouchableOpacity>
             </View>
+            {plans.length > 1 ? (
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: 6, paddingVertical: 6 }}>
+                {plans.map((p) => {
+                  const on = p.id === cur.id;
+                  return (
+                    <TouchableOpacity
+                      key={p.id}
+                      style={[styles.chip, { marginBottom: 0 }, on && styles.segmentOn]}
+                      onPress={() => openPlan(p.id)}
+                      onLongPress={() => setTabMenu(p.id)}
+                      accessibilityLabel={`תוכנית ${p.name}`}
+                    >
+                      <Text style={[styles.segmentText, on && styles.segmentTextOn]}>{p.name}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+            ) : null}
             {plan.map((d, i) => (
               <View key={i} style={{ marginTop: 6 }}>
                 <Text style={styles.itemTitle}>
@@ -1330,9 +1472,12 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
 
         <View style={styles.card}>
           <Text style={styles.subTitle}>האימון של {dayTitle(date)}</Text>
-          {plannedFor(date, plan, sched).map((d, i) => (
+          {plannedInAll(date, plans).map(({ day: d, plan: from }, i) => (
             <View key={i} style={{ marginBottom: 8 }}>
-              <Text style={styles.itemTitle}>📅 מתוכנן: {d.name}</Text>
+              <Text style={styles.itemTitle}>
+                📅 מתוכנן: {d.name}
+                {plans.length > 1 ? <Text style={styles.itemSub}>{`  (${from.name})`}</Text> : null}
+              </Text>
               {d.exercises.map((e, k) => {
                 const exo = exercises.find((x) => x.name === e.name);
                 const done = !!exo && doneToday.has(exo.id);
@@ -1467,6 +1612,8 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
       </ScrollView>
       {logPopup()}
       {schedPopup()}
+      {namingPopup()}
+      {tabMenuPopup()}
       {exercisePopup()}
       {graphPopup()}
       {summaryPopup()}
@@ -1474,7 +1621,7 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
         visible={planAsk}
         title="✨ תוכנית אימון"
         placeholder="למשל: 3 ימים בשבוע בחדר כושר, לבנות שריר, שעה כל אימון"
-        hint="התרגילים מהתוכנית נוספים ל״התרגילים שלי״ (מה שעוד אין), והתוכנית נשמרת בראש המסך."
+        hint={plan ? 'בסוף תבחר שם, והתוכנית תישמר כטאב נוסף (או במקום התוכנית הפתוחה). תרגילים שעוד אין נוספים ל״התרגילים שלי״.' : 'התרגילים מהתוכנית נוספים ל״התרגילים שלי״ (מה שעוד אין), והתוכנית נשמרת בראש המסך.'}
         onClose={() => setPlanAsk(false)}
         run={async (q) => {
           const days = await aiWorkoutPlan(q, exercises.map((x) => x.name));
@@ -1491,9 +1638,12 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
             }
           // Existing exercises from the plan get the English name too (better ▶️ YouTube results).
           const withEn = exercises.map((x) => (!x.en && enOf.has(x.name) ? { ...x, en: enOf.get(x.name) } : x));
-          if (added.length || withEn.some((x, i) => x !== exercises[i])) persistEx([...withEn, ...added]);
-          savePlan(days);
-          return `✓ התוכנית נשמרה בראש המסך${added.length ? `, ונוספו ${added.length} תרגילים חדשים לרשימה` : ''}.\n\n` + planText(days);
+          const ex = added.length || withEn.some((x, i) => x !== exercises[i]) ? [...withEn, ...added] : null;
+          // next: the name window (saved there as a tab)
+          setNameText(suggestPlanName(q, plans.length));
+          setNaming({ days, ex, added: added.length });
+          setPlanAsk(false);
+          return '';
         }}
       />
       <AiAnswerPopup
@@ -1522,8 +1672,23 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
   );
 }
 
-const planText = (days: AiPlanDay[]) =>
-  days.map((d) => `${d.name}\n` + d.exercises.map((e) => `• ${e.name} – ${e.sets}×${e.reps}`).join('\n')).join('\n\n');
+/** A first name for a new plan's tab, from what was asked (the user can change it). */
+function suggestPlanName(q: string, count: number): string {
+  const words: [RegExp, string][] = [
+    [/בית|ביתי/, 'בבית'],
+    [/חדר כושר|מכון/, 'חדר כושר'],
+    [/ריצ/, 'ריצה'],
+    [/גומי/, 'גומיות'],
+    [/משקל גוף|קליסטניקס/, 'משקל גוף'],
+    [/הליכ/, 'הליכה'],
+    [/שחי/, 'שחייה'],
+    [/אופני/, 'אופניים'],
+    [/בטן/, 'בטן'],
+    [/רגליים/, 'רגליים'],
+  ];
+  const hit = words.find(([re]) => re.test(q));
+  return hit ? hit[1] : `תוכנית ${count + 1}`;
+}
 
 function makeStyles(c: ReturnType<typeof useTheme>) {
   return StyleSheet.create({

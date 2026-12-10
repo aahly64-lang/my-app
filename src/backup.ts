@@ -44,6 +44,7 @@ export interface BackupData {
   restPresets?: number[];
   restSettings?: import('./restTimer').RestSettings;
   nutrition?: NutritionState;
+  workoutPlans?: import('./workoutPlan').WorkoutPlan[]; // 1.38.0
 }
 
 const BACKUP_APP_ID = 'avi-personal-board';

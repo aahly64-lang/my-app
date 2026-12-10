@@ -324,7 +324,7 @@ const TOOLS = [
   },
   {
     name: 'get_workout_plan',
-    description: 'Fitness tab: the saved workout plan (days with exercises, sets and reps) and its calendar schedule (which weekday each plan day is, from/until dates), plus what is planned today.',
+    description: 'Fitness tab: the saved workout plans – the user can have several, each shown as a tab with a name (e.g. "חדר כושר", "בבית"). Each plan: id, name, days with exercises, sets and reps, and its calendar schedule (which weekday each plan day is, from/until dates). Plus what is planned today and in the next 7 days across all plans.',
     inputSchema: { type: 'object', properties: {} },
     annotations: { readOnlyHint: true, title: 'תוכנית אימון' },
   },
@@ -376,7 +376,7 @@ const TOOLS = [
   {
     name: 'save_workout_plan',
     description:
-      'Fitness tab: save a workout plan you built for the user (replaces the current plan; the user can undo). Exercises not in the user\'s list are added. Optionally put it on the fitness calendar: weekdays gives, for each plan day in order, its weekday (0=Sunday..6=Saturday, -1 = not scheduled), from the date "from" (default today) until "until" (optional). Prefer the user\'s existing exercise names. 3–7 exercises per day.',
+      'Fitness tab: save a workout plan you built for the user. The user can have several plans, each a tab: by default this adds a NEW tab named "name"; to change an existing plan instead, pass its id (from get_workout_plan) in replace_plan_id. The user can undo. Exercises not in the user\'s list are added. Optionally put it on the fitness calendar: weekdays gives, for each plan day in order, its weekday (0=Sunday..6=Saturday, -1 = not scheduled), from the date "from" (default today) until "until" (optional). Prefer the user\'s existing exercise names. 3–7 exercises per day.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -408,6 +408,8 @@ const TOOLS = [
             required: ['name', 'exercises'],
           },
         },
+        name: { type: 'string', description: 'short tab name in Hebrew, e.g. "חדר כושר", "בבית", "ריצה" (default: keeps the replaced plan\'s name, or "תוכנית N")' },
+        replace_plan_id: { type: 'string', description: 'id of an existing plan to replace (from get_workout_plan); omit to add a new plan' },
         weekdays: { type: 'array', items: { type: 'integer', minimum: -1, maximum: 6 }, description: 'one per plan day: 0=Sunday..6=Saturday, -1 = not on the calendar' },
         from: { type: 'string', description: 'YYYY-MM-DD' },
         until: { type: 'string', description: 'YYYY-MM-DD' },
@@ -539,18 +541,25 @@ const text = (o: unknown) => ({ content: [{ type: 'text', text: typeof o === 'st
 const fail = (msg: string) => ({ content: [{ type: 'text', text: msg }], isError: true });
 
 
+/** All the plans (tabs), in the app's order. ≤1.37 apps sync one plan without a name. */
+async function plansOf(owner: string) {
+  return (await items(owner, 'plan')).filter((p) => p?.days?.length).map((p) => ({ ...p, name: p.name || 'התוכנית שלי' }));
+}
+const plannedToday = (plans: any[], ymd: string) =>
+  plans.map((p) => (planToday(p, ymd) ? `${planToday(p, ymd)}${plans.length > 1 ? ` (${p.name})` : ''}` : null)).filter(Boolean) as string[];
+
 async function fitnessOverview(owner: string, today: string) {
   const log = await items(owner, 'workout');
-  const plan = (await items(owner, 'plan'))[0];
-  if (!log.length && !plan && !(await items(owner, 'exercise')).length) return null;
+  const plans = await plansOf(owner);
+  if (!log.length && !plans.length && !(await items(owner, 'exercise')).length) return null;
   const dates = [...new Set(log.map((w) => String(w.date)))].sort();
   const weekStart = addDays(today, -weekday(today));
   return {
     workouts_this_week: dates.filter((d) => d >= weekStart && d <= today).length,
     workouts_last_30_days: dates.filter((d) => d >= addDays(today, -29) && d <= today).length,
     last_workout: dates[dates.length - 1] ?? null,
-    plan_days: plan?.days?.map((d: any) => d.name) ?? null,
-    planned_today: planToday(plan, today),
+    plans: plans.length ? plans.map((p) => ({ name: p.name, days: p.days.map((d: any) => d.name) })) : null,
+    planned_today: plannedToday(plans, today),
   };
 }
 
@@ -716,20 +725,28 @@ async function callTool(dev: Device, name: string, a: Args, source: string) {
       return text({ exercise: ex?.name ?? a.exercise, group: ex?.group, workouts: sessions.length, best: { weight: bestW, est_1rm: Math.round(bestRM * 10) / 10, volume_kg: Math.round(bestVol) }, sessions: sessions.slice(-60) });
     }
     case 'get_workout_plan': {
-      const plan = (await items(dev.owner, 'plan'))[0];
-      if (!plan?.days?.length) return text('There is no saved workout plan. You can build one with save_workout_plan.');
-      const sc = plan.schedule;
+      const plans = await plansOf(dev.owner);
+      if (!plans.length) return text('There is no saved workout plan. You can build one with save_workout_plan.');
       const weekEnd = addDays(today, 6);
       const upcoming: any[] = [];
       for (let d = today; d <= weekEnd; d = addDays(d, 1)) {
-        const n = planToday(plan, d);
-        if (n) upcoming.push({ date: d, weekday: DAY_NAMES[weekday(d)], plan_day: n });
+        for (const p of plans) {
+          const n = planToday(p, d);
+          if (n) upcoming.push({ date: d, weekday: DAY_NAMES[weekday(d)], plan: p.name, plan_day: n });
+        }
       }
       return text({
         now,
-        days: plan.days,
-        schedule: sc ? { ...sc, weekday_names: (sc.weekdays ?? []).map((w: any) => (w === null || w === undefined ? null : DAY_NAMES[w])) } : null,
-        planned_today: planToday(plan, today),
+        plans: plans.map((p) => {
+          const sc = p.schedule;
+          return {
+            id: p.id,
+            name: p.name,
+            days: p.days,
+            schedule: sc ? { ...sc, weekday_names: (sc.weekdays ?? []).map((w: any) => (w === null || w === undefined ? null : DAY_NAMES[w])) } : null,
+          };
+        }),
+        planned_today: plannedToday(plans, today),
         next_7_days: upcoming,
       });
     }
@@ -887,10 +904,21 @@ async function callTool(dev: Device, name: string, a: Args, source: string) {
     for (const d of days)
       for (const e of d.exercises)
         if (!findExercise(exs, e.name) && !findExercise(newEx, e.name)) newEx.push({ id: newId(), name: e.name, en: e.en, group: e.group });
-    args = { id: 'plan', days, schedule, new_exercises: newEx.length ? newEx : undefined };
-    preview = { kind: 'plan', id: 'plan', data: { id: 'plan', days, schedule, pending: true } };
+    // each plan is a tab (1.38.0): a new id = a new tab, an existing id = replace that tab
+    const plans = await plansOf(dev.owner);
+    let id = newId();
+    let pname = a.name ? String(a.name).trim().slice(0, 40) : '';
+    if (a.replace_plan_id) {
+      const old = plans.find((p) => String(p.id) === String(a.replace_plan_id));
+      if (!old) return fail('replace_plan_id not found – call get_workout_plan for the ids');
+      id = String(old.id);
+      pname ||= old.name;
+    }
+    pname ||= `תוכנית ${plans.length + 1}`;
+    args = { id, name: pname, days, schedule, new_exercises: newEx.length ? newEx : undefined };
+    preview = { kind: 'plan', id, data: { id, name: pname, days, schedule, pending: true } };
     for (const e of newEx) await db.from('ai_items').upsert({ owner: dev.owner, kind: 'exercise', id: e.id, data: { ...e, pending: true }, updated_at: new Date().toISOString() });
-    done = `Workout plan (${days.length} days${schedule ? ', on the calendar' : ''}) sent to the phone${newEx.length ? `; ${newEx.length} new exercises added` : ''}`;
+    done = `Workout plan "${pname}" (${days.length} days${schedule ? ', on the calendar' : ''}${a.replace_plan_id ? ', replacing the old one' : ', as a new tab'}) sent to the phone${newEx.length ? `; ${newEx.length} new exercises added` : ''}`;
   } else {
     return fail('unknown tool');
   }
@@ -944,7 +972,7 @@ async function mcp(req: Request, key: string): Promise<Response> {
         return ok({
           protocolVersion: v,
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: 'yoman-shulchan-avoda', title: 'יומן ושולחן עבודה', version: '1.35.0' },
+          serverInfo: { name: 'yoman-shulchan-avoda', title: 'יומן ושולחן עבודה', version: '1.38.0' },
           instructions:
             "Personal Hebrew Android app 'יומן ושולחן עבודה' (tasks, notes, alarm clocks, fitness: exercises, workout journal, workout plan; documents: details and scanned text, if shared). Call get_overview first for today's date in the user's time zone. Answer in Hebrew. Changes are queued to the phone and can be undone there.",
         });

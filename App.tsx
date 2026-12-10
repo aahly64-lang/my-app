@@ -93,9 +93,11 @@ async function gatherBackup(): Promise<BackupData> {
     restPresets: await loadRestPresets(),
     restSettings: await loadRestSettings(),
     nutrition: await loadNutrition(),
+    workoutPlans: await loadPlans(),
   };
 }
 import { useAppStyles } from './src/appStyles';
+import { loadPlans, savePlans } from './src/workoutPlan';
 import { ThemeContext, ThemeMode, paletteFor, useTheme } from './src/theme';
 import StopwatchCard from './src/Stopwatch';
 import { loadRestSettings, saveRestSettings } from './src/restTimer';
@@ -1526,6 +1528,7 @@ function AppInner({
         if (data.restPresets) await saveRestPresets(data.restPresets);
         if (data.restSettings) await saveRestSettings({ ...(await loadRestSettings()), ...data.restSettings });
         if (data.nutrition) await saveNutrition(data.nutrition);
+        if (data.workoutPlans) await savePlans(data.workoutPlans);
         cancelRing(TIMER_RING_ID);
         setTimer((t) => ({ ...t, endAt: null, pausedRemainingSec: null, notificationId: null }));
         await persistAreas(data.areas, data.areas.map((a) => a.id));
