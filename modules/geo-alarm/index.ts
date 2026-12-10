@@ -145,6 +145,7 @@ export interface CalendarEventInput {
 export interface StepsNativeState {
   days: Record<string, number[]>;
   lastAt: number; // last reading of the chip (epoch ms, 0 = never)
+  raw?: number; // the chip's running total at the last reading
   started: boolean; // a first reading was taken (counting starts from it)
   unsure?: Record<string, number[]>; // 🚗 part of each hour walked during a ride (1.40.0)
   vehicleOn?: boolean;
@@ -171,6 +172,22 @@ export interface WalkLive {
   kind?: WalkKind;
   walkingMs?: number;
   distanceM?: number;
+  gps?: boolean;
+  gpsFix?: boolean;
+  run?: boolean;
+  floors?: number; // -1 = no barometer
+  splits?: number[]; // ms per km
+  track?: [number, number][];
+}
+export interface StepsNativeConfig {
+  goal: number;
+  factor: number;
+  goalNotify: boolean;
+  moveOn: boolean;
+  moveMin: number;
+  moveFrom: number;
+  moveTo: number;
+  accent: string;
 }
 export interface WalkRecord {
   start: number;
@@ -183,6 +200,10 @@ export interface WalkRecord {
   walkingMs: number;
   distanceM: number;
   kind: WalkKind;
+  run?: boolean;
+  gps?: boolean; // has a saved route
+  floors?: number;
+  splits?: number[];
 }
 
 type GeoAlarmNative = {
@@ -194,7 +215,9 @@ type GeoAlarmNative = {
   stepsMerge(json: string): void;
   stepsSensorInfo(): string;
   stepsSetVehicle(on: boolean): void;
-  walkStart(strideCm: number): void;
+  walkStart(opts: string): void;
+  walkTrack(start: number): string;
+  stepsConfig(json: string): void;
   walkStop(): void;
   walkState(): string;
   walkHistory(): string;
@@ -325,7 +348,11 @@ export const GeoAlarm = {
   stepsSchedule: () => safe(() => native!.stepsSchedule(), undefined),
   stepsMerge: (days: Record<string, number[]>) => safe(() => native!.stepsMerge(JSON.stringify(days)), undefined),
   stepsSetVehicle: (on: boolean) => safe(() => native!.stepsSetVehicle(on), undefined),
-  walkStart: (strideCm: number) => safe(() => native!.walkStart(Math.round(strideCm)), undefined),
+  walkStart: (opts: { stride: number; gps?: boolean; run?: boolean; voice?: boolean }) =>
+    safe(() => native!.walkStart(JSON.stringify({ ...opts, stride: Math.round(opts.stride) })), undefined),
+  walkTrack: (start: number): [number, number][] => safe(() => JSON.parse(native!.walkTrack(start)), []),
+  /** Goal / calibration factor / opt-in notifications / widget color, for the native side (1.41.0). */
+  stepsConfig: (cfg: StepsNativeConfig) => safe(() => native!.stepsConfig(JSON.stringify(cfg)), undefined),
   walkStop: () => safe(() => native!.walkStop(), undefined),
   walkState: (): WalkLive => safe(() => JSON.parse(native!.walkState()) as WalkLive, { running: false }),
   walkHistory: (): WalkRecord[] => safe(() => JSON.parse(native!.walkHistory()) as WalkRecord[], []),

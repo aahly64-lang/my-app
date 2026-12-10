@@ -587,8 +587,16 @@ class GeoAlarmModule : Module() {
       Unit
     }
     // 🚶 walk mode (1.40.0)
-    Function("walkStart") { strideCm: Int ->
-      WalkService.start(context, strideCm)
+    Function("walkStart") { opts: String ->
+      WalkService.start(context, opts)
+      Unit
+    }
+    Function("walkTrack") { start: Double ->
+      WalkService.trackOf(context, start.toLong())
+    }
+    // step-counter extras (1.41.0): goal / calibration / reminders / widget colors
+    Function("stepsConfig") { json: String ->
+      StepsExtras.setCfg(context, json)
       Unit
     }
     Function("walkStop") {

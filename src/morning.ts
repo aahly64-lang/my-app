@@ -4,7 +4,7 @@ import { DocMeta, MorningConfig, Task, WorkoutEntry, loadDocMeta, loadMorning, l
 import { eventTime, eventYmd, loadMeetings } from './calendarSync';
 import type { CalendarEvent } from '../modules/geo-alarm';
 import { loadPlans, plannedInAll } from './workoutPlan';
-import { daySum, fmtSteps, goalStreak, loadStepsSettings } from './steps';
+import { daySum, fmtSteps, goalFor, isTrainingDay, loadStepsSettings } from './steps';
 
 // v2: no number on the app icon (a channel's badge setting can't be changed later)
 const MORNING_CHANNEL = 'morning_v2';
@@ -54,20 +54,32 @@ export async function scheduleMorning(tasks: Task[], cfg: MorningConfig) {
   const plans = await loadPlans();
   // 👣 steps (1.40.0): yesterday's steps – only for a morning whose yesterday is already over
   const stepsNow = GeoAlarm.stepsState();
-  const stepsGoal = (await loadStepsSettings().catch(() => null))?.goal ?? 8000;
+  const stepsSet = await loadStepsSettings().catch(() => null);
+  const logDates = new Set((await loadWorkoutLog().catch(() => [] as WorkoutEntry[])).map((w) => w.date));
+  const goalOf = (d: string) => (stepsSet ? goalFor(stepsSet, isTrainingDay(d, logDates, plans)) : 8000);
   const today = ymd(now);
-  const stepsFor = (day: string, weeklyToo: boolean): string[] => {
+  const stepsFor = (day: string, friday: boolean): string[] => {
     const days = stepsNow?.permission && stepsNow.started ? stepsNow.days : null;
     const y = addDays(day, -1);
     if (!days || y >= today || !days[y]) return [];
     const n = daySum(days[y]);
-    const out = [`👣 אתמול: ${fmtSteps(n)} צעדים${n >= stepsGoal ? ' ✓' : ` (${Math.round((n / stepsGoal) * 100)}% מהיעד)`}`];
-    const streak = goalStreak(Object.fromEntries(Object.entries(days).filter(([d]) => d < day)), stepsGoal);
+    const g = goalOf(y);
+    const out = [`👣 אתמול: ${fmtSteps(n)} צעדים${n >= g ? ' ✓' : ` (${Math.round((n / g) * 100)}% מהיעד)`}`];
+    let streak = 0;
+    for (let d = y; days[d] && daySum(days[d]) >= goalOf(d); d = addDays(d, -1)) streak++;
     if (streak >= 2) out[0] += ` · 🔥 ${streak} ימים ביעד`;
-    if (weeklyToo) {
-      const week = Array.from({ length: 7 }, (_, k) => daySum(days[addDays(day, -1 - k)]));
-      const avg = Math.round(week.reduce((a, b) => a + b, 0) / 7);
-      if (avg) out.push(`👣 בשבוע שעבר: ממוצע ${fmtSteps(avg)} צעדים ליום`);
+    // 📊 Friday (1.41.0): the 7 days before, compared with the 7 before them
+    if (friday) {
+      const sum = (from: number) => Array.from({ length: 7 }, (_, k) => daySum(days[addDays(day, -from - k)])).reduce((a, b) => a + b, 0);
+      const week = sum(1);
+      const prev = sum(8);
+      const met = Array.from({ length: 7 }, (_, k) => addDays(day, -1 - k)).filter((d) => days[d] && daySum(days[d]) >= goalOf(d)).length;
+      if (week) {
+        const diff = prev ? Math.round(((week - prev) / prev) * 100) : 0;
+        out.push(
+          `📊 השבוע: ${fmtSteps(week)} צעדים · ממוצע ${fmtSteps(Math.round(week / 7))} ליום · ${met}/7 ימים ביעד${prev ? ` · ${diff >= 0 ? '+' : ''}${diff}% מהשבוע הקודם` : ''}`
+        );
+      }
     }
     return out;
   };
@@ -84,7 +96,7 @@ export async function scheduleMorning(tasks: Task[], cfg: MorningConfig) {
     const dayMeetings = meetings.filter((e) => eventYmd(e) === day);
     const weekly = at.getDay() === weeklyDay ? weeklyLines(day, tasks, workouts, docs) : [];
     const gym = plannedInAll(day, plans).map((x) => `🏋️ היום: ${x.day.name}${plans.length > 1 ? ` (${x.plan.name})` : ''}`);
-    const stepLines = stepsFor(day, at.getDay() === weeklyDay);
+    const stepLines = stepsFor(day, at.getDay() === 5);
     if (!open.length && !expiring.length && !dayMeetings.length && !weekly.length && !gym.length && !stepLines.length) continue;
     const late = open.filter((t) => t.due! < day).length;
     const sorted = [...open].sort((a, b) => Number(!!b.star) - Number(!!a.star) || (a.due! < b.due! ? -1 : 1));

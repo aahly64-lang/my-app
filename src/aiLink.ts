@@ -237,6 +237,9 @@ async function snapshot() {
       km: Math.round(w.distanceM) / 1000,
       cadence: w.cadence || undefined,
       kind: w.kind || undefined,
+      run: w.run || undefined,
+      floors: w.floors && w.floors > 0 ? w.floors : undefined,
+      km_splits_sec: w.splits?.length ? w.splits.map((ms) => Math.round(ms / 1000)) : undefined,
     }));
   return { task: tasks, list: lists.map((l) => ({ id: l.id, name: l.name })), note: notes, alarm: alarms, exercise, workout, plan, step, walk };
 }

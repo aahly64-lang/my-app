@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { AppState, PermissionsAndroid, Platform } from 'react-native';
 import { GeoAlarm, StepsNativeState, WalkKind, WalkLive, WalkRecord } from '../modules/geo-alarm';
-import { localDateString, readJson, writeJson } from './storage';
+import { loadExercises, loadWorkoutLog, localDateString, readJson, writeJson } from './storage';
+import { WorkoutPlan, loadPlans, plannedInAll } from './workoutPlan';
 
 /**
  * Step counter (1.39.0). The counting itself is native (modules/geo-alarm StepCounter.kt): the
@@ -16,6 +17,18 @@ export interface StepsSettings {
   weightKg: number; // 0 = unknown (calories from 70 kg)
   vehicle?: boolean; // 🚗 mark steps during rides as "not sure" (1.40.0, default on)
   healthConnect?: boolean; // show Health Connect's number for comparison (1.40.0, default off)
+  // 1.41.0
+  goalTraining?: number; // goal on training days (0/undefined = the daily goal)
+  goalRest?: number; // goal on rest days (0/undefined = the daily goal)
+  weeklyTarget?: number; // weekly challenge (0/undefined = the sum of the days' goals)
+  factor?: number; // 📏 correction from the 100-step calibration (1 = none)
+  goalNotify?: boolean; // 🎉 notification when the goal is reached (default off)
+  moveOn?: boolean; // 🚶 "time to move" reminder (default off)
+  moveMin?: number; // after this many still minutes (60)
+  moveFrom?: number; // only between these hours (9–20)
+  moveTo?: number;
+  walkGps?: boolean; // 📍 route on the map in walk mode (default off)
+  runVoice?: boolean; // 🔊 spoken split every km in run mode (default on)
 }
 
 export const STEPS_SETTINGS_KEY = '@avi_steps_settings_v1';
@@ -26,6 +39,53 @@ export const loadStepsSettings = async (): Promise<StepsSettings> => ({
   ...((await readJson<Partial<StepsSettings>>(STEPS_SETTINGS_KEY)) ?? {}),
 });
 export const saveStepsSettings = (s: StepsSettings) => writeJson(STEPS_SETTINGS_KEY, s);
+
+/** Training day: something logged in the workout journal that day, or a plan scheduled for it. */
+export function isTrainingDay(day: string, logDates: Set<string>, plans: WorkoutPlan[]): boolean {
+  return logDates.has(day) || plannedInAll(day, plans).length > 0;
+}
+
+/** The goal of a day: training / rest goal when set, else the daily goal. */
+export function goalFor(s: StepsSettings, training: boolean): number {
+  const g = training ? s.goalTraining : s.goalRest;
+  return g && g >= 100 ? g : s.goal;
+}
+
+/** Training days (journal + plans), loaded once for the screen. */
+export function useTrainingDays(version = 0) {
+  const [info, setInfo] = useState<{ dates: Set<string>; plans: WorkoutPlan[]; names: Map<string, string[]> }>({
+    dates: new Set(),
+    plans: [],
+    names: new Map(),
+  });
+  useEffect(() => {
+    (async () => {
+      const [log, plans, ex] = await Promise.all([loadWorkoutLog(), loadPlans(), loadExercises()]);
+      const exName = new Map(ex.map((e) => [e.id, e.name]));
+      const names = new Map<string, string[]>();
+      for (const w of log) names.set(w.date, [...(names.get(w.date) ?? []), exName.get(w.exerciseId) ?? '?']);
+      setInfo({ dates: new Set(log.map((w) => w.date)), plans, names });
+    })().catch(() => {});
+  }, [version]);
+  return {
+    ...info,
+    isTraining: (day: string) => isTrainingDay(day, info.dates, info.plans),
+  };
+}
+
+/** Passes what the native side needs (today's goal, calibration, opt-in notifications, widget color). */
+export function pushStepsConfig(s: StepsSettings, todayGoal: number, accent: string) {
+  GeoAlarm.stepsConfig({
+    goal: todayGoal,
+    factor: s.factor && s.factor >= 0.7 && s.factor <= 1.3 ? s.factor : 1,
+    goalNotify: !!s.goalNotify,
+    moveOn: !!s.moveOn,
+    moveMin: s.moveMin ?? 60,
+    moveFrom: s.moveFrom ?? 9,
+    moveTo: s.moveTo ?? 20,
+    accent: /^#[0-9a-fA-F]{6}$/.test(accent) ? accent : '#F2B705',
+  });
+}
 
 /** Stride (cm): set by hand, or ~41.5% of height (a common walking estimate), or 70. */
 export function strideCm(s: StepsSettings): number {

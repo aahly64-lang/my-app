@@ -130,6 +130,8 @@ object StepCounter {
       delta = value - lastVal
     }
     if (delta > MAX_JUMP) delta = 0f
+    // 📏 correction from the 100-step calibration (1.41.0); 1 = none
+    delta = (delta * StepsExtras.factor(ctx)).toFloat()
     val days = try {
       JSONObject(p.getString("days", "{}") ?: "{}")
     } catch (_: Exception) {
@@ -157,6 +159,7 @@ object StepCounter {
       .putLong("bootAt", boot)
       .putInt("bootCount", count)
       .apply()
+    StepsExtras.afterRecord(ctx, Math.round(delta))
   }
 
   /** Spreads steps over the hours between from and to, in proportion to the time in each hour. */
@@ -223,6 +226,7 @@ object StepCounter {
     o.put("vehicleOn", VehicleWatch.isOn(ctx))
     o.put("inVehicle", VehicleWatch.current(ctx))
     o.put("lastAt", p.getLong("lastAt", 0L))
+    o.put("raw", p.getFloat("lastVal", -1f).toDouble()) // the chip's own running total (for the calibration)
     o.put("started", p.getFloat("lastVal", -1f) >= 0f)
     o.put("sensor", hasSensor(ctx))
     o.put("permission", hasPermission(ctx))
@@ -315,7 +319,10 @@ class StepReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     val pending = goAsync()
     try {
-      StepCounter.sample(context) { pending.finish() }
+      StepCounter.sample(context) {
+        StepsExtras.checkMove(context)
+        pending.finish()
+      }
     } catch (_: Exception) {
       pending.finish()
     }

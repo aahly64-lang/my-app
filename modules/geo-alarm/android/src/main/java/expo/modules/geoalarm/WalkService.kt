@@ -17,6 +17,12 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.Manifest
+import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import java.io.File
 import androidx.core.app.NotificationCompat
 import org.json.JSONArray
 import org.json.JSONObject
@@ -152,9 +158,32 @@ class WalkService : Service(), SensorEventListener {
     @Volatile var walkingMs = 0L
     private var cadenceSum = 0L
     private var cadenceN = 0L
+    // 1.41.0: 📍 route (GPS, only when asked), 🏃 run mode with a spoken lap every km, 🏢 floors (barometer)
+    @Volatile var useGps = false
+    @Volatile var runMode = false
+    @Volatile var voice = false
+    @Volatile var gpsM = 0.0
+    @Volatile var gpsFix = false
+    @Volatile var floors = 0
+    @Volatile var hasBaro = false
+    val track = ArrayList<DoubleArray>() // lat, lon
+    val splits = ArrayList<Long>() // ms per km
+    @Volatile var lastKmAt = 0L
+    @Volatile var kmDone = 0
 
-    fun start(ctx: Context, stride: Int) {
+    /** opts JSON: {stride, gps, run, voice} */
+    fun start(ctx: Context, json: String) {
+      val o = try {
+        JSONObject(json)
+      } catch (_: Exception) {
+        JSONObject()
+      }
+      val stride = o.optInt("stride", 70)
       strideCm = if (stride in 30..150) stride else 70
+      runMode = o.optBoolean("run")
+      voice = o.optBoolean("voice")
+      useGps = o.optBoolean("gps") &&
+        ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
       val i = Intent(ctx, WalkService::class.java)
       if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)
     }
@@ -164,6 +193,10 @@ class WalkService : Service(), SensorEventListener {
     }
 
     fun steps(): Int = if (hwSteps >= 0) hwSteps else algoSteps
+
+    /** Meters: GPS when it has a route, else steps × stride (a running stride is ~25% longer). */
+    fun distance(): Double =
+      if (useGps && gpsM > 0) gpsM else steps() * strideCm * (if (runMode) 1.25 else 1.0) / 100.0
 
     fun avgCadence(): Int = if (cadenceN > 0) (cadenceSum / cadenceN).toInt() else 0
 
@@ -189,12 +222,36 @@ class WalkService : Service(), SensorEventListener {
         o.put("cadence", cadence)
         o.put("kind", kind(cadence, lastAmp))
         o.put("walkingMs", walkingMs)
-        o.put("distanceM", steps() * strideCm / 100.0)
+        o.put("distanceM", distance())
+        o.put("gps", useGps)
+        o.put("gpsFix", gpsFix)
+        o.put("run", runMode)
+        o.put("floors", if (hasBaro) floors else -1)
+        o.put("splits", JSONArray(splits))
+        synchronized(track) {
+          // the live route, thinned to ≤300 points
+          val step = maxOf(1, track.size / 300)
+          val arr = JSONArray()
+          var i = 0
+          while (i < track.size) {
+            arr.put(JSONArray().put(track[i][0]).put(track[i][1]))
+            i += step
+          }
+          o.put("track", arr)
+        }
       }
       return o.toString()
     }
 
     @Volatile private var lastAmp = 0.0
+
+    /** The saved route of one walk: [[lat, lon], …] or [] */
+    fun trackOf(ctx: Context, start: Long): String =
+      try {
+        File(File(ctx.filesDir, "walks"), "$start.json").readText()
+      } catch (_: Exception) {
+        "[]"
+      }
 
     fun history(ctx: Context): String =
       ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("walks", "[]") ?: "[]"
@@ -211,6 +268,9 @@ class WalkService : Service(), SensorEventListener {
         val w = arr.optJSONObject(i) ?: continue
         if (w.optLong("start") != start) out.put(w)
       }
+      try {
+        File(File(ctx.filesDir, "walks"), "$start.json").delete()
+      } catch (_: Exception) {}
       p.edit().putString("walks", out.toString()).apply()
     }
 
@@ -249,6 +309,54 @@ class WalkService : Service(), SensorEventListener {
   private var wake: PowerManager.WakeLock? = null
   private val handler = Handler(Looper.getMainLooper())
   private var lastWalkTick = 0L
+  private var lastLoc: Location? = null
+  private var altBase = Float.NaN // lowest smoothed altitude since the last floor
+  private var alt = Float.NaN
+  // all methods spelled out: on Android 10 and older the extra ones aren't default methods yet
+  private val locListener = object : LocationListener {
+    override fun onLocationChanged(location: Location) = onLocation(location)
+    override fun onProviderEnabled(provider: String) {}
+    override fun onProviderDisabled(provider: String) {}
+    @Deprecated("old API")
+    override fun onStatusChanged(provider: String?, status: Int, extras: android.os.Bundle?) {}
+  }
+
+  private fun onLocation(loc: Location) {
+    if (!running) return
+    if (loc.hasAccuracy() && loc.accuracy > 25f) return // too rough for a route
+    gpsFix = true
+    val prev = lastLoc
+    if (prev != null) {
+      val d = prev.distanceTo(loc)
+      if (d < 2f) return // standing: GPS jitter
+      if (d > 200f) {
+        lastLoc = loc // a jump: start again from here
+        return
+      }
+      gpsM += d
+    }
+    lastLoc = loc
+    synchronized(track) { track.add(doubleArrayOf(loc.latitude, loc.longitude)) }
+    checkKm()
+  }
+
+  /** A lap at every whole km: its time, and (run mode with voice) the spoken split. */
+  private fun checkKm() {
+    val km = (distance() / 1000.0).toInt()
+    if (km <= kmDone) return
+    val now = System.currentTimeMillis()
+    val lap = now - (if (lastKmAt > 0) lastKmAt else startedAt)
+    kmDone = km
+    lastKmAt = now
+    splits.add(lap)
+    if (voice) {
+      val sec = lap / 1000
+      val text = "קילומטר $km. קצב ${sec / 60} דקות ו-${sec % 60} שניות."
+      try {
+        RestTimer.speak(this, text, false, 1f)
+      } catch (_: Exception) {}
+    }
+  }
 
   override fun onBind(intent: Intent?): IBinder? = null
 
@@ -270,7 +378,30 @@ class WalkService : Service(), SensorEventListener {
     cadenceN = 0L
     hwBase = -1f
     detector = StepDetector()
+    gpsM = 0.0
+    gpsFix = false
+    floors = 0
+    kmDone = 0
+    lastKmAt = 0L
+    lastLoc = null
+    altBase = Float.NaN
+    alt = Float.NaN
+    synchronized(track) { track.clear() }
+    splits.clear()
     val sm = getSystemService(Context.SENSOR_SERVICE) as SensorManager
+    val baro = sm.getDefaultSensor(Sensor.TYPE_PRESSURE)
+    hasBaro = baro != null
+    baro?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL, 0, handler) }
+    if (useGps) {
+      try {
+        (getSystemService(Context.LOCATION_SERVICE) as LocationManager)
+          .requestLocationUpdates(LocationManager.GPS_PROVIDER, 2000L, 3f, locListener, Looper.getMainLooper())
+      } catch (_: SecurityException) {
+        useGps = false
+      } catch (_: Exception) {
+        useGps = false
+      }
+    }
     sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME, 0, handler) }
     sm.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)?.let {
       hwSteps = 0
@@ -292,6 +423,7 @@ class WalkService : Service(), SensorEventListener {
         finishWalk()
         return
       }
+      if (!useGps) checkKm()
       updateNotification()
       handler.postDelayed(this, 5000)
     }
@@ -300,6 +432,16 @@ class WalkService : Service(), SensorEventListener {
   override fun onSensorChanged(e: SensorEvent) {
     if (!running) return
     when (e.sensor.type) {
+      Sensor.TYPE_PRESSURE -> {
+        // 🏢 floors: the smoothed height rises ~3 m above the lowest point since the last floor
+        val a = SensorManager.getAltitude(SensorManager.PRESSURE_STANDARD_ATMOSPHERE, e.values[0])
+        alt = if (alt.isNaN()) a else alt + 0.1f * (a - alt)
+        if (altBase.isNaN() || alt < altBase) altBase = alt
+        if (alt - altBase >= 3f) {
+          floors++
+          altBase = alt
+        }
+      }
       Sensor.TYPE_STEP_COUNTER -> {
         if (hwBase < 0f) hwBase = e.values[0]
         hwSteps = maxOf(0, Math.round(e.values[0] - hwBase))
@@ -348,10 +490,10 @@ class WalkService : Service(), SensorEventListener {
       PendingIntent.getActivity(this, 2, it, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
     val mins = ((System.currentTimeMillis() - startedAt) / 60000L).toInt()
-    val km = steps() * strideCm / 100000.0
+    val km = distance() / 1000.0
     return NotificationCompat.Builder(this, CHANNEL)
       .setSmallIcon(applicationInfo.icon)
-      .setContentTitle("🚶 מצב הליכה · ${String.format(java.util.Locale.US, "%,d", steps())} צעדים")
+      .setContentTitle("${if (runMode) "🏃 ריצה" else "🚶 מצב הליכה"} · ${String.format(java.util.Locale.US, "%,d", steps())} צעדים")
       .setContentText("$mins דק' · ${String.format(java.util.Locale.US, "%.2f", km)} ק\"מ" + if (cadence > 0) " · $cadence צעדים לדקה" else "")
       .setOngoing(true)
       .setOnlyAlertOnce(true)
@@ -365,7 +507,12 @@ class WalkService : Service(), SensorEventListener {
 
   private fun goForeground() {
     val n = buildNotification()
-    if (Build.VERSION.SDK_INT >= 34) startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH)
+    if (Build.VERSION.SDK_INT >= 34)
+      startForeground(
+        NOTIF_ID, n,
+        ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH or (if (useGps) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0)
+      )
+    else if (Build.VERSION.SDK_INT >= 29 && useGps) startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
     else startForeground(NOTIF_ID, n)
   }
 
@@ -397,9 +544,29 @@ class WalkService : Service(), SensorEventListener {
             .put("cadence", avgCadence())
             .put("maxCadence", maxCadence)
             .put("walkingMs", walkingMs)
-            .put("distanceM", n * strideCm / 100.0)
+            .put("distanceM", distance())
             .put("kind", kind(avgCadence(), lastAmp))
+            .put("run", runMode)
+            .put("gps", useGps && gpsM > 0)
+            .put("floors", if (hasBaro) floors else -1)
+            .put("splits", JSONArray(splits))
         )
+        // the route in its own file (can be long)
+        synchronized(track) {
+          if (track.size >= 2) {
+            try {
+              val dir = File(filesDir, "walks").apply { mkdirs() }
+              val step = maxOf(1, track.size / 600)
+              val arr = JSONArray()
+              var i = 0
+              while (i < track.size) {
+                arr.put(JSONArray().put(track[i][0]).put(track[i][1]))
+                i += step
+              }
+              File(dir, "$startedAt.json").writeText(arr.toString())
+            } catch (_: Exception) {}
+          }
+        }
         p.edit().putString("walks", trim(arr).toString()).apply()
       }
       // the step chip's reading for the day's hours
@@ -409,6 +576,9 @@ class WalkService : Service(), SensorEventListener {
     }
     try {
       (getSystemService(Context.SENSOR_SERVICE) as SensorManager).unregisterListener(this)
+    } catch (_: Exception) {}
+    try {
+      (getSystemService(Context.LOCATION_SERVICE) as LocationManager).removeUpdates(locListener)
     } catch (_: Exception) {}
     try {
       wake?.let { if (it.isHeld) it.release() }
