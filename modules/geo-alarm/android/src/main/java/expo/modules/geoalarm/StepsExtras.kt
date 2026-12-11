@@ -108,6 +108,11 @@ object StepsExtras {
       val to = c.optInt("moveTo", 20)
       if (h < from || h >= to) return
       if (WalkService.running || VehicleWatch.current(ctx).isNotEmpty()) return
+      if (c.optBoolean("saver", true)) {
+        val bm = ctx.getSystemService(Context.BATTERY_SERVICE) as android.os.BatteryManager
+        val lvl = bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        if (lvl in 1..15 && !bm.isCharging) return
+      }
       val mins = c.optInt("moveMin", 60).coerceIn(30, 240)
       val active = p.getLong("activeAt", now)
       val last = p.getLong("moveAt", 0L)

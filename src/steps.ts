@@ -29,6 +29,14 @@ export interface StepsSettings {
   moveTo?: number;
   walkGps?: boolean; // 📍 route on the map in walk mode (default off)
   runVoice?: boolean; // 🔊 spoken split every km in run mode (default on)
+  // 1.43.0
+  walkTargetMin?: number; // 🎯 walk-mode goal in minutes (0 = none)
+  walkTargetM?: number; // 🎯 or in meters
+  walkInterval?: number; // ⏱ fast / slow intervals, seconds each (0 = none)
+  saver?: boolean; // 🔋 battery saver at low battery (default on)
+  weather?: boolean; // 🌤 weather comparison (default off: sends a rough location to Open-Meteo)
+  routes?: import('./StepsPro').SavedRoute[]; // 🛣 saved routes
+  walkRoute?: Record<string, string>; // walk start → route id (named by hand)
 }
 
 export const STEPS_SETTINGS_KEY = '@avi_steps_settings_v1';
@@ -84,6 +92,7 @@ export function pushStepsConfig(s: StepsSettings, todayGoal: number, accent: str
     moveFrom: s.moveFrom ?? 9,
     moveTo: s.moveTo ?? 20,
     accent: /^#[0-9a-fA-F]{6}$/.test(accent) ? accent : '#F2B705',
+    saver: s.saver !== false,
   });
 }
 

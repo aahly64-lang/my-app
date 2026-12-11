@@ -7,6 +7,7 @@ import { AiAnswerPopup } from './AiUI';
 import { AiPlanDay, aiProgress, aiWorkoutPlan } from './aiTools';
 import RestCard, { useRestState } from './RestCard';
 import StepsCard from './StepsCard';
+import { GeoAlarm } from '../modules/geo-alarm';
 import {
   GOAL_REST,
   RestMeta,
@@ -766,6 +767,10 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
     const rows: (number | null)[][] = [];
     for (let i = 0; i < cells.length; i += 7) rows.push(cells.slice(i, i + 7));
     const today = localDateString();
+    // 👣 steps of each day under the number (1.43.0); nothing when the step counter was never used
+    const stepDays = GeoAlarm.available ? GeoAlarm.stepsState()?.days ?? {} : {};
+    const stepsOf = (ymd: string) => (stepDays[ymd] ?? []).reduce((a, b) => a + (b || 0), 0);
+    const hasSteps = Object.keys(stepDays).some((k) => k.startsWith(monthPrefix));
     return (
       <View style={styles.card}>
         <View style={s.monthRow}>
@@ -799,6 +804,11 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
                   <View style={[s.dayDot, planned && s.dayPlanned, sel && s.daySelected, trained && s.dayTrained]}>
                     <Text style={[s.dayText, trained && s.dayTextTrained, ymd === today && s.dayToday]}>{d}</Text>
                   </View>
+                  {hasSteps ? (
+                    <Text style={s.daySteps} numberOfLines={1}>
+                      {stepsOf(ymd) ? (stepsOf(ymd) >= 1000 ? `${(stepsOf(ymd) / 1000).toFixed(1)}k` : stepsOf(ymd)) : ' '}
+                    </Text>
+                  ) : null}
                 </TouchableOpacity>
               );
             })}
@@ -810,6 +820,7 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
         {plans.some((p) => p.schedule) ? (
           <Text style={[styles.itemSub, { marginTop: 2, textAlign: 'center' }]}>צבוע = התאמנת · עיגול = אימון מתוכנן</Text>
         ) : null}
+        {hasSteps ? <Text style={[styles.itemSub, { marginTop: 2, textAlign: 'center' }]}>המספר הקטן = צעדים באותו יום 👣</Text> : null}
       </View>
     );
   };
@@ -1827,6 +1838,7 @@ function makeStyles(c: ReturnType<typeof useTheme>) {
     weekRow: { flexDirection: 'row' },
     weekLetter: { flex: 1, textAlign: 'center', color: c.muted, fontWeight: '700', fontSize: 12.5, paddingVertical: 4 },
     cell: { flex: 1, alignItems: 'center', paddingVertical: 2 },
+    daySteps: { fontSize: 9.5, color: c.muted, marginTop: -1 },
     dayDot: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: 'transparent' },
     dayTrained: { backgroundColor: c.accent },
     dayPlanned: { borderColor: c.accent },

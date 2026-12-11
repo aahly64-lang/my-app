@@ -23,6 +23,10 @@ import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import java.io.File
+import android.content.IntentFilter
+import android.media.AudioManager
+import android.media.ToneGenerator
+import android.os.BatteryManager
 import androidx.core.app.NotificationCompat
 import org.json.JSONArray
 import org.json.JSONObject
@@ -170,6 +174,24 @@ class WalkService : Service(), SensorEventListener {
     val splits = ArrayList<Long>() // ms per km
     @Volatile var lastKmAt = 0L
     @Volatile var kmDone = 0
+    // 1.43.0: 🎯 goal walk (minutes or meters), ⏱ intervals (fast / slow), 🔋 battery saver, ⚡ brisk minutes
+    @Volatile var targetMin = 0
+    @Volatile var targetM = 0
+    @Volatile var intervalSec = 0
+    @Volatile var saver = true
+    @Volatile var lowBattery = false
+    @Volatile var briskMs = 0L
+    @Volatile var fastPhase = true
+    @Volatile var halfSaid = false
+    @Volatile var doneSaid = false
+
+    /** 0..1 of the goal (0 when no goal). */
+    fun targetProgress(): Double =
+      when {
+        targetMin > 0 -> (System.currentTimeMillis() - startedAt) / (targetMin * 60_000.0)
+        targetM > 0 -> distance() / targetM
+        else -> 0.0
+      }
 
     /** opts JSON: {stride, gps, run, voice} */
     fun start(ctx: Context, json: String) {
@@ -181,6 +203,10 @@ class WalkService : Service(), SensorEventListener {
       val stride = o.optInt("stride", 70)
       strideCm = if (stride in 30..150) stride else 70
       runMode = o.optBoolean("run")
+      targetMin = o.optInt("targetMin", 0).coerceIn(0, 240)
+      targetM = o.optInt("targetM", 0).coerceIn(0, 50000)
+      intervalSec = o.optInt("intervalSec", 0).coerceIn(0, 600)
+      saver = o.optBoolean("saver", true)
       voice = o.optBoolean("voice")
       useGps = o.optBoolean("gps") &&
         ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -228,6 +254,13 @@ class WalkService : Service(), SensorEventListener {
         o.put("run", runMode)
         o.put("floors", if (hasBaro) floors else -1)
         o.put("splits", JSONArray(splits))
+        o.put("briskMs", briskMs)
+        o.put("lowBattery", lowBattery)
+        o.put("targetMin", targetMin)
+        o.put("targetM", targetM)
+        o.put("targetProgress", targetProgress())
+        o.put("intervalSec", intervalSec)
+        o.put("fastPhase", fastPhase)
         synchronized(track) {
           // the live route, thinned to ≤300 points
           val step = maxOf(1, track.size / 300)
@@ -388,6 +421,11 @@ class WalkService : Service(), SensorEventListener {
     alt = Float.NaN
     synchronized(track) { track.clear() }
     splits.clear()
+    briskMs = 0L
+    lowBattery = false
+    fastPhase = true
+    halfSaid = false
+    doneSaid = false
     val sm = getSystemService(Context.SENSOR_SERVICE) as SensorManager
     val baro = sm.getDefaultSensor(Sensor.TYPE_PRESSURE)
     hasBaro = baro != null
@@ -413,6 +451,10 @@ class WalkService : Service(), SensorEventListener {
         .apply { acquire(MAX_MS + 60_000L) }
     } catch (_: Exception) {}
     handler.postDelayed(tick, 5000)
+    if (intervalSec > 0 || targetMin > 0 || targetM > 0) {
+      if (intervalSec > 0) say("מהר", true)
+      handler.postDelayed(secTick, 1000)
+    }
     return START_NOT_STICKY
   }
 
@@ -424,9 +466,86 @@ class WalkService : Service(), SensorEventListener {
         return
       }
       if (!useGps) checkKm()
+      checkBattery()
       updateNotification()
       handler.postDelayed(this, 5000)
     }
+  }
+
+  /** Every second: interval switches and the goal's half-way / done announcements. */
+  private val secTick = object : Runnable {
+    override fun run() {
+      if (!running) return
+      val now = System.currentTimeMillis()
+      if (intervalSec > 0) {
+        val fast = ((now - startedAt) / 1000L / intervalSec) % 2L == 0L
+        if (fast != fastPhase) {
+          fastPhase = fast
+          say(if (fast) "מהר" else "לאט", true)
+          updateNotification()
+        }
+      }
+      val p = targetProgress()
+      if ((targetMin > 0 || targetM > 0) && p >= 0.5 && !halfSaid) {
+        halfSaid = true
+        say("עברת חצי מהיעד", true)
+      }
+      if ((targetMin > 0 || targetM > 0) && p >= 1.0 && !doneSaid) {
+        doneSaid = true
+        say("הגעת ליעד. כל הכבוד!", true)
+        updateNotification()
+      }
+      handler.postDelayed(this, 1000)
+    }
+  }
+
+  private var tone: ToneGenerator? = null
+
+  /** A short beep and (if possible) a spoken word. */
+  private fun say(text: String, beep: Boolean) {
+    if (beep) {
+      try {
+        if (tone == null) tone = ToneGenerator(AudioManager.STREAM_MUSIC, 80)
+        tone?.startTone(ToneGenerator.TONE_PROP_BEEP2, 250)
+      } catch (_: Exception) {}
+    }
+    try {
+      RestTimer.speak(this, text, false, 1f)
+    } catch (_: Exception) {}
+  }
+
+  /** 🔋 below 20% (not charging): slower motion sensor and GPS; back to normal above 25% or when charging. */
+  private fun checkBattery() {
+    if (!saver) return
+    val b = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return
+    val level = b.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+    val scale = b.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+    val plugged = b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
+    if (level < 0 || scale <= 0) return
+    val pct = level * 100 / scale
+    val low = !plugged && pct <= 20
+    val high = plugged || pct >= 25
+    if (low && !lowBattery) applySaver(true) else if (high && lowBattery) applySaver(false)
+  }
+
+  private fun applySaver(on: Boolean) {
+    lowBattery = on
+    try {
+      val sm = getSystemService(Context.SENSOR_SERVICE) as SensorManager
+      sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
+        sm.unregisterListener(this, it)
+        sm.registerListener(this, it, if (on) SensorManager.SENSOR_DELAY_UI else SensorManager.SENSOR_DELAY_GAME, 0, handler)
+      }
+    } catch (_: Exception) {}
+    if (useGps) {
+      try {
+        val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        lm.removeUpdates(locListener)
+        lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, if (on) 10000L else 2000L, if (on) 10f else 3f, locListener, Looper.getMainLooper())
+      } catch (_: SecurityException) {
+      } catch (_: Exception) {}
+    }
+    updateNotification()
   }
 
   override fun onSensorChanged(e: SensorEvent) {
@@ -452,7 +571,11 @@ class WalkService : Service(), SensorEventListener {
         lastAmp = detector.lastAmp
         val c = detector.cadence(now)
         if (detector.isWalking()) {
-          if (lastWalkTick > 0) walkingMs += minOf(200L, now - lastWalkTick)
+          if (lastWalkTick > 0) {
+            val d = minOf(200L, now - lastWalkTick)
+            walkingMs += d
+            if (cadence >= 100) briskMs += d // ⚡ brisk: about 100+ steps a minute
+          }
           lastWalkTick = now
         } else lastWalkTick = 0L
         if (c != cadence) {
@@ -494,7 +617,13 @@ class WalkService : Service(), SensorEventListener {
     return NotificationCompat.Builder(this, CHANNEL)
       .setSmallIcon(applicationInfo.icon)
       .setContentTitle("${if (runMode) "🏃 ריצה" else "🚶 מצב הליכה"} · ${String.format(java.util.Locale.US, "%,d", steps())} צעדים")
-      .setContentText("$mins דק' · ${String.format(java.util.Locale.US, "%.2f", km)} ק\"מ" + if (cadence > 0) " · $cadence צעדים לדקה" else "")
+      .setContentText(
+        "$mins דק' · ${String.format(java.util.Locale.US, "%.2f", km)} ק\"מ" +
+          (if (cadence > 0) " · $cadence צעדים לדקה" else "") +
+          (if (intervalSec > 0) (if (fastPhase) " · ⏩ מהר" else " · 🐢 לאט") else "") +
+          (if (targetMin > 0 || targetM > 0) " · 🎯 ${minOf(100, (targetProgress() * 100).toInt())}%" else "") +
+          (if (lowBattery) " · 🔋 חיסכון" else "")
+      )
       .setOngoing(true)
       .setOnlyAlertOnce(true)
       .setSilent(true)
@@ -550,6 +679,11 @@ class WalkService : Service(), SensorEventListener {
             .put("gps", useGps && gpsM > 0)
             .put("floors", if (hasBaro) floors else -1)
             .put("splits", JSONArray(splits))
+            .put("briskMs", briskMs)
+            .put("targetMin", targetMin)
+            .put("targetM", targetM)
+            .put("targetDone", targetProgress() >= 1.0)
+            .put("intervalSec", intervalSec)
         )
         // the route in its own file (can be long)
         synchronized(track) {
@@ -585,6 +719,11 @@ class WalkService : Service(), SensorEventListener {
     } catch (_: Exception) {}
     wake = null
     handler.removeCallbacks(tick)
+    handler.removeCallbacks(secTick)
+    try {
+      tone?.release()
+    } catch (_: Exception) {}
+    tone = null
     stopForeground(STOP_FOREGROUND_REMOVE)
     stopSelf()
   }

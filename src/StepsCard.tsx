@@ -30,6 +30,7 @@ import {
 import { Palette, useTheme } from './theme';
 import { useScreenFrame } from './ui';
 import { setupStepsBackground } from './stepsTask';
+import { ActivityCard, CalorieBalance, NameRoutePopup, RouteLine, SavedRoutes, WalkOptions, WeatherInsights, exportCsv } from './StepsPro';
 import { Badges, Calibration, HeatMap, Insights, MonthCalendar, RouteMap, SuggestedGoal, WeeklyChallenge, shareDay } from './StepsMore';
 
 const DAY_NAMES = ['ראשון', 'שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת'];
@@ -156,6 +157,7 @@ function StepsScreen({
   const training = useTrainingDays();
   const goalOf = (d: string) => goalFor(settings, training.isTraining(d));
   const [route, setRoute] = useState<{ track: [number, number][]; title: string } | null>(null);
+  const [naming, setNaming] = useState<WalkRecord | null>(null);
   const { state } = useSteps(true, 4000);
   const { live, history, reloadHistory } = useWalk(true);
   const today = localDateString();
@@ -199,7 +201,16 @@ function StepsScreen({
       onEnable();
       return;
     }
-    GeoAlarm.walkStart({ stride: strideCm(settings), gps: !!settings.walkGps, run: walkRun, voice: walkRun && settings.runVoice !== false });
+    GeoAlarm.walkStart({
+      stride: strideCm(settings),
+      gps: !!settings.walkGps,
+      run: walkRun,
+      voice: walkRun && settings.runVoice !== false,
+      targetMin: settings.walkTargetMin || 0,
+      targetM: settings.walkTargetM || 0,
+      intervalSec: settings.walkInterval || 0,
+      saver: settings.saver !== false,
+    });
   };
   const deleteWalk = (w: WalkRecord) =>
     Alert.alert('למחוק את ההליכה?', `${new Date(w.start).toLocaleDateString('he-IL')} · ${fmtSteps(w.steps)} צעדים`, [
@@ -301,6 +312,9 @@ function StepsScreen({
             ) : null}
           </View>
 
+          <ActivityCard day={day} days={days} walks={history} goal={dayGoal} trained={(d) => training.dates.has(d)} />
+          {day === today ? <CalorieBalance steps={steps} settings={settings} /> : null}
+
           {/* ---- 🚶 walk mode ---- */}
           <View style={styles.card}>
             <Text style={styles.subTitle}>🚶 מצב הליכה</Text>
@@ -312,6 +326,24 @@ function StepsScreen({
                   <Text style={styles.itemSub}>{((live.distanceM ?? 0) / 1000).toFixed(2)} ק"מ</Text>
                   <Text style={styles.itemSub}>{live.cadence ? `${live.cadence} צעדים לדקה` : 'עומד'}</Text>
                 </View>
+                {live.targetMin || live.targetM ? (
+                  <>
+                    <Text style={[styles.itemSub, { marginTop: 4 }]}>
+                      🎯 מטרה: {live.targetMin ? `${live.targetMin} דק'` : `${((live.targetM ?? 0) / 1000).toFixed(1)} ק"מ`} ·{' '}
+                      {(live.targetProgress ?? 0) >= 1 ? '✓ הושגה!' : `${Math.round((live.targetProgress ?? 0) * 100)}%`}
+                    </Text>
+                    <View style={[s.track, { height: 6, marginVertical: 3 }]}>
+                      <View style={[s.fill, { width: `${Math.min(100, Math.round((live.targetProgress ?? 0) * 100))}%` }]} />
+                    </View>
+                  </>
+                ) : null}
+                {live.intervalSec ? (
+                  <Text style={[styles.grayBtnText, { marginTop: 2 }]}>
+                    {live.fastPhase ? '⚡ עכשיו: מהר' : '🐢 עכשיו: לאט'} (כל {live.intervalSec >= 60 ? `${live.intervalSec / 60} דק'` : `${live.intervalSec} שנ'`})
+                  </Text>
+                ) : null}
+                {live.briskMs ? <Text style={styles.itemSub}>⚡ זמן בקצב מהיר: {durText(live.briskMs)}</Text> : null}
+                {live.lowBattery ? <Text style={styles.itemSub}>🔋 סוללה נמוכה – חיסכון פעיל (מדידה קצת פחות צפופה)</Text> : null}
                 {live.kind ? <Text style={styles.itemSub}>כנראה: {KIND_LABEL[live.kind]}</Text> : null}
                 {paceText(live.walkingMs ?? 0, live.distanceM ?? 0) ? (
                   <Text style={styles.itemSub}>קצב: {paceText(live.walkingMs ?? 0, live.distanceM ?? 0)} דק' לק"מ</Text>
@@ -362,6 +394,7 @@ function StepsScreen({
                     <Text style={[styles.grayBtnText, styles.flex1]}>🔊 להגיד בקול את הקצב בכל קילומטר</Text>
                   </TouchableOpacity>
                 ) : null}
+                <WalkOptions settings={settings} onSettings={onSettings} />
                 <TouchableOpacity style={[styles.darkBtn, { marginTop: 8 }]} onPress={startWalk}>
                   <Text style={styles.whiteBtnTextBig}>{walkRun ? '▶️ התחל ריצה' : '▶️ התחל הליכה'}</Text>
                 </TouchableOpacity>
@@ -371,13 +404,20 @@ function StepsScreen({
               <View style={{ marginTop: 10 }}>
                 <Text style={styles.label}>{day === today ? 'ההליכות של היום' : 'ההליכות של היום הזה'}</Text>
                 {dayWalks.map((w) => (
-                  <WalkRow key={w.start} w={w} onLongPress={() => deleteWalk(w)} onMap={openRoute} />
+                  <WalkRow
+                    key={w.start}
+                    w={w}
+                    onLongPress={() => deleteWalk(w)}
+                    onMap={openRoute}
+                    extra={<RouteLine w={w} walks={history} settings={settings} onName={setNaming} />}
+                  />
                 ))}
               </View>
             ) : null}
           </View>
 
           <Insights days={days} goalOf={goalOf} isTraining={training.isTraining} settings={settings} />
+          <WeatherInsights days={days} settings={settings} onSettings={onSettings} />
           <WeeklyChallenge days={days} settings={settings} goalOf={goalOf} />
 
           {/* ---- by hour: 0:00 on the left ---- */}
@@ -480,11 +520,20 @@ function StepsScreen({
                   .reverse()
                   .slice(0, 15)
                   .map((w) => (
-                    <WalkRow key={w.start} w={w} withDate onLongPress={() => deleteWalk(w)} onMap={openRoute} />
+                    <WalkRow
+                      key={w.start}
+                      w={w}
+                      withDate
+                      onLongPress={() => deleteWalk(w)}
+                      onMap={openRoute}
+                      extra={<RouteLine w={w} walks={history} settings={settings} onName={setNaming} />}
+                    />
                   ))}
               </View>
             </>
           ) : null}
+
+          <SavedRoutes walks={history} settings={settings} onSettings={onSettings} />
 
           {/* ---- settings ---- */}
           {showSettings ? (
@@ -585,6 +634,19 @@ function StepsScreen({
                 </>
               ) : null}
 
+              <Text style={[styles.label, { marginTop: 14 }]}>🔋 חיסכון בסוללה</Text>
+              <TouchableOpacity style={[styles.row, { marginBottom: 2 }]} onPress={() => onSettings({ ...settings, saver: settings.saver === false })}>
+                <Text style={{ fontSize: 18 }}>{settings.saver === false ? '☐' : '☑'}</Text>
+                <Text style={[styles.grayBtnText, styles.flex1]}>כשהסוללה נמוכה: מצב הליכה מודד פחות צפוף, ובלי תזכורת לזוז</Text>
+              </TouchableOpacity>
+              <Text style={styles.itemSub}>מתחת ל-20% (ובלי מטען) במצב הליכה, ומתחת ל-15% לתזכורת. ספירת הצעדים עצמה לא נפגעת.</Text>
+
+              <Text style={[styles.label, { marginTop: 14 }]}>📊 ייצוא</Text>
+              <TouchableOpacity style={[styles.grayBtn, { marginTop: 4 }]} onPress={() => exportCsv(days, state?.unsure, history, settings)}>
+                <Text style={[styles.grayBtnText, styles.centerText]}>📊 ייצא לאקסל (כל הימים)</Text>
+              </TouchableOpacity>
+              <Text style={styles.itemSub}>קובץ CSV שנפתח באקסל / Google Sheets: יום, צעדים, ק"מ, קלוריות, דקות פעילות, נסיעה, וצעדים לכל שעה.</Text>
+
               <Text style={[styles.label, { marginTop: 14 }]}>📱 ווידג'ט למסך הבית</Text>
               <Text style={styles.itemSub}>
                 לחיצה ארוכה על מקום ריק במסך הבית ← ווידג'טים ← "יומן ושולחן עבודה" ← "👣 צעדים". מתעדכן בערך כל רבע שעה ובכל פתיחה של
@@ -666,6 +728,7 @@ function StepsScreen({
         </ScrollView>
       </View>
       {route ? <RouteMap track={route.track} title={route.title} onClose={() => setRoute(null)} /> : null}
+      <NameRoutePopup w={naming} settings={settings} onSettings={onSettings} onClose={() => setNaming(null)} />
     </Modal>
   );
 }
@@ -675,11 +738,13 @@ function WalkRow({
   withDate,
   onLongPress,
   onMap,
+  extra,
 }: {
   w: WalkRecord;
   withDate?: boolean;
   onLongPress: () => void;
   onMap: (w: WalkRecord) => void;
+  extra?: React.ReactNode;
 }) {
   const styles = useAppStyles();
   const start = new Date(w.start);
@@ -697,12 +762,15 @@ function WalkRow({
         {w.cadence ? ` · ${w.cadence} צעדים לדקה` : ''}
         {pace ? ` · ${pace} דק' לק"מ` : ''}
         {w.floors && w.floors > 0 ? ` · 🏢 ${w.floors} קומות` : ''}
+        {w.targetMin || w.targetM ? (w.targetDone ? ' · 🎯 ✓' : ' · 🎯 לא הושגה') : ''}
+        {w.intervalSec ? ' · ⏱ אינטרוולים' : ''}
       </Text>
       {w.gps ? (
         <TouchableOpacity onPress={() => onMap(w)} hitSlop={6}>
           <Text style={[styles.itemSub, { textDecorationLine: 'underline' }]}>🗺 מסלול על המפה</Text>
         </TouchableOpacity>
       ) : null}
+      {extra}
     </TouchableOpacity>
   );
 }

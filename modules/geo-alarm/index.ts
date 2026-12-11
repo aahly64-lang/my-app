@@ -178,6 +178,13 @@ export interface WalkLive {
   floors?: number; // -1 = no barometer
   splits?: number[]; // ms per km
   track?: [number, number][];
+  briskMs?: number; // time at a brisk pace (1.43.0)
+  lowBattery?: boolean; // 🔋 saver is on now
+  targetMin?: number;
+  targetM?: number;
+  targetProgress?: number; // 0..1
+  intervalSec?: number;
+  fastPhase?: boolean;
 }
 export interface StepsNativeConfig {
   goal: number;
@@ -188,6 +195,7 @@ export interface StepsNativeConfig {
   moveFrom: number;
   moveTo: number;
   accent: string;
+  saver?: boolean;
 }
 export interface WalkRecord {
   start: number;
@@ -204,6 +212,11 @@ export interface WalkRecord {
   gps?: boolean; // has a saved route
   floors?: number;
   splits?: number[];
+  briskMs?: number;
+  targetMin?: number;
+  targetM?: number;
+  targetDone?: boolean;
+  intervalSec?: number;
 }
 
 type GeoAlarmNative = {
@@ -348,7 +361,7 @@ export const GeoAlarm = {
   stepsSchedule: () => safe(() => native!.stepsSchedule(), undefined),
   stepsMerge: (days: Record<string, number[]>) => safe(() => native!.stepsMerge(JSON.stringify(days)), undefined),
   stepsSetVehicle: (on: boolean) => safe(() => native!.stepsSetVehicle(on), undefined),
-  walkStart: (opts: { stride: number; gps?: boolean; run?: boolean; voice?: boolean }) =>
+  walkStart: (opts: { stride: number; gps?: boolean; run?: boolean; voice?: boolean; targetMin?: number; targetM?: number; intervalSec?: number; saver?: boolean }) =>
     safe(() => native!.walkStart(JSON.stringify({ ...opts, stride: Math.round(opts.stride) })), undefined),
   walkTrack: (start: number): [number, number][] => safe(() => JSON.parse(native!.walkTrack(start)), []),
   /** Goal / calibration factor / opt-in notifications / widget color, for the native side (1.41.0). */
