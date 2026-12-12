@@ -30,6 +30,28 @@ function whenText(at: number): string {
   return `${d.getDate()}/${d.getMonth() + 1}`;
 }
 
+/** Ask for the camera; if the phone holds the answer back (see start()), check again after 2.5 s. */
+async function askCamera(): Promise<ImagePicker.PermissionResponse> {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (r: ImagePicker.PermissionResponse) => {
+      if (done) return;
+      done = true;
+      resolve(r);
+    };
+    ImagePicker.requestCameraPermissionsAsync().then(finish, () => ImagePicker.getCameraPermissionsAsync().then(finish));
+    const poll = (n: number) =>
+      setTimeout(() => {
+        if (done) return;
+        ImagePicker.getCameraPermissionsAsync().then((r) => {
+          if (r.granted || n >= 60) finish(r);
+          else poll(n + 1);
+        });
+      }, n === 0 ? 2500 : 1000);
+    poll(0);
+  });
+}
+
 export default function CoachPane({ active, dataVersion, onLogChanged }: { active: boolean; dataVersion: number; onLogChanged: () => void }) {
   const styles = useAppStyles();
   const s = useThemedStyles(makeStyles);
@@ -70,7 +92,10 @@ export default function CoachPane({ active, dataVersion, onLogChanged }: { activ
       Alert.alert('🎯 מאמן', 'צריך להתקין את הגרסה החדשה של האפליקציה כדי להשתמש במצלמה.');
       return;
     }
-    const perm = await ImagePicker.requestCameraPermissionsAsync();
+    // 1.44.6: only check when it was already allowed. Asking again every time made some phones (HONOR)
+    // hold the answer until the app was left and reopened – that was the "camera opens only after leaving".
+    let perm = await ImagePicker.getCameraPermissionsAsync();
+    if (!perm.granted) perm = await askCamera();
     if (!perm.granted) {
       Alert.alert('🎯 מאמן', 'בלי הרשאת מצלמה אי אפשר לנתח את התנועה. אפשר לאשר בהגדרות הטלפון.', [
         { text: 'סגור', style: 'cancel' },
