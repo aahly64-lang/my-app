@@ -28,7 +28,7 @@ object PoseEngine {
     private set
   @Volatile var model = ""
     private set
-  @Volatile var delegate = "CPU"
+  @Volatile var delegate = "GPU"
     private set
   @Volatile var loadMs = 0L // reading the model file
     private set
@@ -97,12 +97,14 @@ object PoseEngine {
   private fun create(ctx: Context): PoseLandmarker? {
     val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     model = prefs.getString("model", "full") ?: "full"
-    // 1.44.2: always the CPU. On some phones (Avi's HONOR) getting the GPU ready took over a minute;
-    // on the CPU the model is ready in about a second on any phone.
-    val tries = listOf("CPU")
+    // GPU first (faster while exercising), the CPU when it failed or crashed before (1.44.3).
+    // A GPU that crashes natively can't be caught: remember the attempt and use the CPU next time.
+    val gpuBroken = prefs.getBoolean("gpu2_trying", false) && !prefs.getBoolean("gpu2_ok", false)
+    val tries = if (gpuBroken || prefs.getBoolean("gpu2_failed", false)) listOf("CPU") else listOf("GPU", "CPU")
     loadMs = 0
     for (d in tries) {
       try {
+        if (d == "GPU") prefs.edit().putBoolean("gpu2_trying", true).commit()
         val buf = modelBuffer(ctx, model)
         val t0 = SystemClock.uptimeMillis()
         val base = BaseOptions.builder()
@@ -122,8 +124,11 @@ object PoseEngine {
         val l = PoseLandmarker.createFromOptions(ctx, opts)
         createMs = SystemClock.uptimeMillis() - t0
         delegate = d
+        // a GPU that needs very long to get ready: the CPU next time (ready in about a second)
+        if (d == "GPU" && createMs > 10000) prefs.edit().putBoolean("gpu2_failed", true).apply()
         return l
       } catch (e: Throwable) {
+        if (d == "GPU") prefs.edit().putBoolean("gpu2_failed", true).putBoolean("gpu2_trying", false).apply()
       }
     }
     return null
@@ -132,6 +137,6 @@ object PoseEngine {
   /** The first GPU frames went through: the GPU works on this phone. */
   fun gpuWorked(ctx: Context) {
     val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    if (!prefs.getBoolean("gpu_ok", false)) prefs.edit().putBoolean("gpu_ok", true).putBoolean("gpu_trying", false).apply()
+    if (!prefs.getBoolean("gpu2_ok", false)) prefs.edit().putBoolean("gpu2_ok", true).putBoolean("gpu2_trying", false).apply()
   }
 }

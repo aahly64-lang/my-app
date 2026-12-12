@@ -9,6 +9,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Size
+import android.view.Choreographer
 import android.view.OrientationEventListener
 import android.widget.FrameLayout
 import androidx.camera.core.CameraSelector
@@ -109,6 +110,44 @@ class PoseCameraView(context: Context, appContext: AppContext) : ExpoView(contex
     overlay.clear()
   }
 
+  /**
+   * React Native doesn't lay out native child views by itself. The camera's TextureView was left at
+   * size 0 until the app was paused and resumed, so CameraX had no surface and sent no frames
+   * (Avi: "leave the app and come back – it works at once"). While the camera is on, the children
+   * are measured and laid out on every frame (cheap: two views).
+   */
+  private val layoutLoop = object : Choreographer.FrameCallback {
+    override fun doFrame(frameTimeNanos: Long) {
+      layoutChildren()
+      if (active) Choreographer.getInstance().postFrameCallback(this)
+    }
+  }
+
+  private fun layoutChildren() {
+    val w = width
+    val h = height
+    if (w <= 0 || h <= 0) return
+    frame.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
+    frame.layout(0, 0, w, h)
+  }
+
+  override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+    super.onSizeChanged(w, h, oldw, oldh)
+    layoutChildren()
+  }
+
+  private var rebinds = 0
+
+  /** No camera frame 2 s after binding: lay out again and bind once more (at most twice). */
+  private val watchdog = Runnable {
+    if (!active || camMs >= 0 || rebinds >= 2) return@Runnable
+    rebinds++
+    layoutChildren()
+    val owner = appContext.currentActivity as? LifecycleOwner
+    val p = provider
+    if (owner != null && p != null) bind(p, owner)
+  }
+
   init {
     orientation = VERTICAL
     frame.addView(preview, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
@@ -122,9 +161,13 @@ class PoseCameraView(context: Context, appContext: AppContext) : ExpoView(contex
     keepScreenOn = on
     if (on) {
       if (orient.canDetectOrientation()) orient.enable()
+      Choreographer.getInstance().removeFrameCallback(layoutLoop)
+      Choreographer.getInstance().postFrameCallback(layoutLoop)
       start()
     } else {
       orient.disable()
+      Choreographer.getInstance().removeFrameCallback(layoutLoop)
+      main.removeCallbacks(watchdog)
       stop()
     }
   }
@@ -144,6 +187,8 @@ class PoseCameraView(context: Context, appContext: AppContext) : ExpoView(contex
     active = false
     keepScreenOn = false
     orient.disable()
+    Choreographer.getInstance().removeFrameCallback(layoutLoop)
+    main.removeCallbacks(watchdog)
     stop()
   }
 
@@ -171,11 +216,23 @@ class PoseCameraView(context: Context, appContext: AppContext) : ExpoView(contex
         if (!active) return@addListener
         val p = future.get()
         provider = p
-        bind(p, owner)
+        rebinds = 0
+        bindWhenSized(p, owner, 0)
       } catch (e: Exception) {
         status("error", "לא ניתן לפתוח את המצלמה")
       }
     }, ContextCompat.getMainExecutor(context))
+  }
+
+  /** Bind only once the view has its real size (up to ~2 s of waiting, then bind anyway). */
+  private fun bindWhenSized(p: ProcessCameraProvider, owner: LifecycleOwner, tries: Int) {
+    if (!active) return
+    if ((width <= 0 || height <= 0) && tries < 40) {
+      main.postDelayed({ bindWhenSized(p, owner, tries + 1) }, 50)
+      return
+    }
+    layoutChildren()
+    bind(p, owner)
   }
 
   private fun bind(p: ProcessCameraProvider, owner: LifecycleOwner) {
@@ -204,6 +261,8 @@ class PoseCameraView(context: Context, appContext: AppContext) : ExpoView(contex
       fpsSince = startedAt
       frames = 0
       status("camera", "")
+      main.removeCallbacks(watchdog)
+      main.postDelayed(watchdog, 2000)
     } catch (e: Exception) {
       // no front camera (or it is busy): try the other one once
       if (front) {

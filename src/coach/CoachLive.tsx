@@ -151,11 +151,15 @@ export default function CoachLive({
           <TouchableOpacity style={st.chip} onPress={close} hitSlop={10}>
             <Text style={st.chipText}>✕</Text>
           </TouchableOpacity>
-          <View style={st.chip}>
-            <Text style={st.chipText}>{prof.he}</Text>
-          </View>
-          <View style={[st.chip, { backgroundColor: seen ? 'rgba(31,122,58,0.85)' : 'rgba(200,40,30,0.85)' }]}>
-            <Text style={st.chipText}>{seen ? '✓ רואה אותך' : '⚠️ לא רואה'}</Text>
+          <View style={st.topMid}>
+            <View style={[st.chip, st.nameChip]}>
+              <Text style={st.chipText} numberOfLines={1} ellipsizeMode="tail">
+                {prof.he}
+              </Text>
+            </View>
+            <View style={[st.statusChip, { backgroundColor: seen ? 'rgba(31,122,58,0.85)' : 'rgba(200,40,30,0.85)' }]}>
+              <Text style={st.statusText}>{seen ? '✓ רואה אותך' : '⚠️ לא רואה'}</Text>
+            </View>
           </View>
           <TouchableOpacity style={st.chip} onPress={() => onPrefs({ front: !prefs.front })} hitSlop={10}>
             <Text style={st.chipText}>🔄</Text>
@@ -207,13 +211,17 @@ export default function CoachLive({
 // The camera screen is dark in both themes (a picture behind the controls); only the accent follows the theme.
 const st = StyleSheet.create(withFonts({
   root: { flex: 1, backgroundColor: '#000000' },
-  top: { position: 'absolute', top: 44, start: 12, end: 12, flexDirection: 'row', gap: 8, alignItems: 'center' },
+  top: { position: 'absolute', top: 44, start: 12, end: 12, flexDirection: 'row', gap: 8, alignItems: 'flex-start' },
+  topMid: { flex: 1, minWidth: 0, alignItems: 'center', gap: 4 },
+  nameChip: { maxWidth: '100%' },
+  statusChip: { borderRadius: 10, paddingHorizontal: 9, paddingVertical: 3 },
+  statusText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
   chip: { backgroundColor: 'rgba(0,0,0,0.62)', borderRadius: 14, paddingHorizontal: 12, paddingVertical: 8 },
   chipText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
-  counter: { position: 'absolute', top: 100, start: 16, backgroundColor: 'rgba(0,0,0,0.62)', borderRadius: 20, paddingHorizontal: 18, paddingVertical: 8, alignItems: 'center', minWidth: 110 },
+  counter: { position: 'absolute', top: 116, start: 16, backgroundColor: 'rgba(0,0,0,0.62)', borderRadius: 20, paddingHorizontal: 18, paddingVertical: 8, alignItems: 'center', minWidth: 110 },
   count: { fontSize: 64, fontWeight: '800', lineHeight: 72 },
   countSub: { color: '#FFFFFF', fontSize: 12.5 },
-  perfBox: { position: 'absolute', top: 104, end: 16, start: 140, alignItems: 'flex-end', backgroundColor: 'rgba(0,0,0,0.45)', borderRadius: 8, paddingHorizontal: 6, paddingVertical: 3 },
+  perfBox: { position: 'absolute', top: 120, end: 16, start: 140, alignItems: 'flex-end', backgroundColor: 'rgba(0,0,0,0.45)', borderRadius: 8, paddingHorizontal: 6, paddingVertical: 3 },
   perf: { color: 'rgba(255,255,255,0.8)', fontSize: 11, textAlign: 'left' },
   banner: { position: 'absolute', bottom: 128, start: 16, end: 16, borderRadius: 16, paddingVertical: 13, paddingHorizontal: 14 },
   bannerText: { fontSize: 19, fontWeight: '800', textAlign: 'center' },
