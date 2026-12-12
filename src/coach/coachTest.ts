@@ -10,7 +10,8 @@ import { workoutSteps } from './workout';
 import { OneEuro } from './filter';
 import { angle } from './geometry';
 import { PROFILES, profileOf } from './profiles';
-import { searchProfiles } from './catalog';
+import { COACH_GROUPS, searchProfiles } from './catalog';
+import { COMMON, howTo } from './howto';
 import { profileForName } from './workout';
 import { LM, PoseFrame, Pt } from './types';
 
@@ -389,6 +390,8 @@ function raiseFrame(t: number, aL: number, aR: number, lean = 0): PoseFrame {
   expect('match: diamond push-ups', profileForName('שכיבות סמיכה יהלום')?.id, 'pushup_diamond');
   expect('match: pushdown on the cable', profileForName('פשיטת מרפקים בפולי עליון')?.id, 'pushdown');
   expect('match: leg curl ≠ biceps curl', profileForName('כפיפת ברכיים בגומייה')?.id, 'leg_curl_band');
+  expect('howto: every exercise has an explanation', PROFILES.filter((p) => !howTo(p.id)).map((p) => p.id), []);
+  expect('common: every group shows 5–8 first', COACH_GROUPS.map((g) => PROFILES.filter((p) => p.group === g && COMMON.has(p.id)).length).every((n) => n >= 5 && n <= 8), true);
   expect('search: "פולי"', searchProfiles(PROFILES, 'פולי').slice(0, 1).map((p) => p.id), ['pulldown']);
   expect('search: "כבל יד אחורית" finds pushdowns', searchProfiles(PROFILES, 'כבל יד אחורית').some((p) => p.id === 'pushdown'), true);
 }

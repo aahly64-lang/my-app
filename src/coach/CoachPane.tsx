@@ -20,6 +20,7 @@ import { CustomEx, customProfile, learnCustom } from './custom';
 import { CoachLevel, VoiceMode } from './feedback';
 import { analyzeVideo, cancelVideoAnalysis, poseCameraAvailable, poseRelease, poseWarmup, videoAnalysisAvailable } from './PoseCamera';
 import { COACH_GROUPS, MY_GROUP, searchProfiles } from './catalog';
+import { COMMON, howTo, youtubeUrl } from './howto';
 import { ExerciseProfile, allProfiles, profileOf, registerProfiles, withCalib } from './profiles';
 import { amountText, bestSet } from './score';
 import {
@@ -144,6 +145,8 @@ export default function CoachPane({ active, dataVersion, onLogChanged }: { activ
   const [wk, setWk] = useState<{ steps: WorkoutStep[]; i: number } | null>(null);
   const [q, setQ] = useState('');
   const [openG, setOpenG] = useState<string | null>(null);
+  const [more, setMore] = useState<Set<string>>(() => new Set());
+  const [info, setInfo] = useState<string | null>(null);
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
 
@@ -347,29 +350,47 @@ export default function CoachPane({ active, dataVersion, onLogChanged }: { activ
   const found = q.trim() ? searchProfiles(profs, q) : [];
   const exRow = (p: ExerciseProfile, i: number, top = false) => {
     const on = p.id === prefs.ex;
+    const key = (top ? 'top_' : '') + p.id;
+    const how = p.custom ? null : howTo(p.id);
     return (
-      <TouchableOpacity
-        key={(top ? 'top_' : '') + p.id}
-        style={[s.exRow, i > 0 && !on && s.exSep, on && s.exOn]}
-        onPress={() => setP({ ex: p.id })}
-        onLongPress={p.custom ? () => deleteCustom(p.id) : undefined}
-        activeOpacity={0.7}
-      >
-        <View style={s.exIcon}>
-          <Text style={s.exIconText}>{p.icon}</Text>
-        </View>
-        <View style={styles.flex1}>
-          <Text style={s.exName}>{p.he}</Text>
-          <Text style={s.exFocus} numberOfLines={top ? undefined : 1}>
-            {p.focus}
-            {p.equipment ? ` · ${p.equipment}` : ''}
-          </Text>
-        </View>
-        <View style={{ alignItems: 'flex-end', gap: 3 }}>
-          <Text style={s.viewPill}>📷 {p.view === 'side' ? 'מהצד' : 'מלפנים'}</Text>
-          {p.basic || p.custom ? <Text style={s.basicPill}>ספירה</Text> : null}
-        </View>
-      </TouchableOpacity>
+      <View key={key}>
+        <TouchableOpacity
+          style={[s.exRow, i > 0 && !on && s.exSep, on && s.exOn]}
+          onPress={() => setP({ ex: p.id })}
+          onLongPress={p.custom ? () => deleteCustom(p.id) : undefined}
+          activeOpacity={0.7}
+        >
+          <View style={s.exIcon}>
+            <Text style={s.exIconText}>{p.icon}</Text>
+          </View>
+          <View style={styles.flex1}>
+            <Text style={s.exName}>{p.he}</Text>
+            <Text style={s.exFocus} numberOfLines={top ? undefined : 1}>
+              {p.focus}
+              {p.equipment ? ` · ${p.equipment}` : ''}
+            </Text>
+          </View>
+          <View style={{ alignItems: 'flex-end', gap: 3 }}>
+            <Text style={s.viewPill}>📷 {p.view === 'side' ? 'מהצד' : 'מלפנים'}</Text>
+            {p.basic || p.custom ? <Text style={s.basicPill}>ספירה</Text> : null}
+          </View>
+          {how ? (
+            <TouchableOpacity onPress={() => setInfo(info === key ? null : key)} hitSlop={8} style={s.infoBtn} accessibilityLabel="איך עושים">
+              <Text style={s.infoText}>{info === key ? '✕' : 'ℹ️'}</Text>
+            </TouchableOpacity>
+          ) : null}
+        </TouchableOpacity>
+        {how && info === key ? (
+          <View style={s.howBox}>
+            <Text style={s.howTitle}>איך עושים – {p.he}</Text>
+            <Text style={s.howText}>{how}</Text>
+            <Text style={s.howPlace}>📷 {p.placeHint}</Text>
+            <TouchableOpacity style={[styles.grayBtn, { marginTop: 8 }]} onPress={() => Linking.openURL(youtubeUrl(p.en, p.he)).catch(() => {})}>
+              <Text style={[styles.grayBtnText, styles.centerText]}>▶️ סרטון ביוטיוב</Text>
+            </TouchableOpacity>
+          </View>
+        ) : null}
+      </View>
     );
   };
   const calib = prefs.calib[prefs.ex];
@@ -408,8 +429,11 @@ export default function CoachPane({ active, dataVersion, onLogChanged }: { activ
         ) : (
           <View style={{ marginTop: 6 }}>
             {[...COACH_GROUPS, ...(customs.length ? [MY_GROUP] : [])].map((g) => {
-              const list = g === MY_GROUP ? customs : builtIn.filter((p) => p.group === g);
+              const all = g === MY_GROUP ? customs : builtIn.filter((p) => p.group === g);
               const open = openG === g;
+              const common = g === MY_GROUP ? all : all.filter((p) => COMMON.has(p.id));
+              const rest = all.length - common.length;
+              const list = more.has(g) || !common.length ? all : common;
               const here = list.some((p) => p.id === prefs.ex);
               return (
                 <View key={g}>
@@ -418,16 +442,31 @@ export default function CoachPane({ active, dataVersion, onLogChanged }: { activ
                       {g}
                       {here ? ' •' : ''}
                     </Text>
-                    <Text style={s.groupCount}>{list.length}</Text>
+                    <Text style={s.groupCount}>{all.length}</Text>
                     <Text style={s.groupArrow}>{open ? '▴' : '▾'}</Text>
                   </TouchableOpacity>
                   {open ? list.map((p, i) => exRow(p, i)) : null}
+                  {open && rest > 0 ? (
+                    <TouchableOpacity
+                      style={s.moreRow}
+                      onPress={() =>
+                        setMore((m) => {
+                          const n = new Set(m);
+                          if (n.has(g)) n.delete(g);
+                          else n.add(g);
+                          return n;
+                        })
+                      }
+                    >
+                      <Text style={s.moreText}>{more.has(g) ? '▴ רק הנפוצים' : `▾ הצג עוד ${rest} תרגילים`}</Text>
+                    </TouchableOpacity>
+                  ) : null}
                 </View>
               );
             })}
           </View>
         )}
-        <Text style={[styles.hintText, { marginTop: 6 }]}>„ספירה” = רק ספירה, טווח וקצב. בשאר יש גם הערות טכניקה לתרגיל.</Text>
+        <Text style={[styles.hintText, { marginTop: 6 }]}>ℹ️ = איך עושים + סרטון. „ספירה” = רק ספירה, טווח וקצב; בשאר יש גם הערות טכניקה.</Text>
         {teach ? (
           <View style={s.teachBox}>
             <Text style={s.exName}>⭐ תרגיל משלי</Text>
@@ -785,6 +824,14 @@ const makeStyles = (c: Palette) => ({
   groupName: { flex: 1, fontSize: 16, fontWeight: '700' as const, color: c.text },
   groupCount: { fontSize: 13, color: c.muted, backgroundColor: c.subtle, borderRadius: 10, paddingHorizontal: 8, paddingVertical: 2, overflow: 'hidden' as const },
   groupArrow: { fontSize: 16, color: c.muted, width: 18, textAlign: 'center' as const },
+  infoBtn: { width: 34, height: 34, borderRadius: 17, backgroundColor: c.subtle, alignItems: 'center' as const, justifyContent: 'center' as const },
+  infoText: { fontSize: 16, color: c.text },
+  howBox: { backgroundColor: c.subtle, borderRadius: 14, padding: 12, marginTop: 4, marginBottom: 6 },
+  howTitle: { fontSize: 15, fontWeight: '800' as const, color: c.text, marginBottom: 4 },
+  howText: { fontSize: 14.5, lineHeight: 21, color: c.text },
+  howPlace: { fontSize: 13, lineHeight: 18, color: c.text2, marginTop: 8 },
+  moreRow: { paddingVertical: 10, alignItems: 'center' as const },
+  moreText: { fontSize: 14, fontWeight: '700' as const, color: c.accent },
   basicPill: { fontSize: 11, color: c.muted, backgroundColor: c.subtle, borderRadius: 8, paddingHorizontal: 7, paddingVertical: 2, overflow: 'hidden' as const },
   exOn: { borderColor: c.accent },
   exIcon: { width: 44, height: 44, borderRadius: 12, backgroundColor: c.subtle, alignItems: 'center' as const, justifyContent: 'center' as const },
