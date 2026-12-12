@@ -32,6 +32,13 @@
       android:taskAffinity=""
       android:screenOrientation="portrait"
       android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+    <activity
+      android:name="expo.modules.geoalarm.CameraBounceActivity"
+      android:exported="false"
+      android:excludeFromRecents="true"
+      android:noHistory="true"
+      android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
+      android:theme="@android:style/Theme.Black.NoTitleBar" />
     <receiver
       android:name="expo.modules.geoalarm.AlarmStopReceiver"
       android:exported="false" />

@@ -1,9 +1,8 @@
 // Live camera screen of the AI coach: skeleton, angles, rep counter, hints, voice.
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, BackHandler, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { GeoAlarm } from '../../modules/geo-alarm';
-import { RootOverlay } from '../rootOverlay';
 import { newId } from '../storage';
 import { useTheme, withFonts } from '../theme';
 import { CoachSetResult, SetAnalyzer, Snap } from './analyzer';
@@ -64,18 +63,8 @@ export default function CoachLive({
   const [camOn, setCamOn] = useState(false);
   const [shownMs, setShownMs] = useState(-1);
   useEffect(() => {
-    setShownMs(Date.now() - tapAt);
-    const t = setTimeout(() => setCamOn(true), 150);
+    const t = setTimeout(() => setCamOn(true), 350);
     return () => clearTimeout(t);
-  }, [tapAt]);
-  // the phone's back button closes the camera screen (as the pop-up window did)
-  const closeRef = useRef<() => void>(() => {});
-  useEffect(() => {
-    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      closeRef.current();
-      return true;
-    });
-    return () => sub.remove();
   }, []);
 
   useEffect(() => {
@@ -124,8 +113,6 @@ export default function CoachLive({
     else onClose();
   };
 
-  closeRef.current = close;
-
   const togglePause = () => {
     pausedRef.current = !pausedRef.current;
     setPaused(pausedRef.current);
@@ -147,7 +134,7 @@ export default function CoachLive({
 
   const seen = !snap.quality;
   return (
-    <RootOverlay>
+    <Modal visible animationType="slide" statusBarTranslucent onRequestClose={close} onShow={() => setShownMs(Date.now() - tapAt)}>
       <View style={st.root}>
         <PoseCamera
           style={StyleSheet.absoluteFillObject}
@@ -217,24 +204,24 @@ export default function CoachLive({
           </TouchableOpacity>
         </View>
       </View>
-    </RootOverlay>
+    </Modal>
   );
 }
 
 // The camera screen is dark in both themes (a picture behind the controls); only the accent follows the theme.
 const st = StyleSheet.create(withFonts({
   root: { flex: 1, backgroundColor: '#000000' },
-  top: { position: 'absolute', top: 14, start: 12, end: 12, flexDirection: 'row', gap: 8, alignItems: 'flex-start' },
+  top: { position: 'absolute', top: 44, start: 12, end: 12, flexDirection: 'row', gap: 8, alignItems: 'flex-start' },
   topMid: { flex: 1, minWidth: 0, alignItems: 'center', gap: 4 },
   nameChip: { maxWidth: '100%' },
   statusChip: { borderRadius: 10, paddingHorizontal: 9, paddingVertical: 3 },
   statusText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
   chip: { backgroundColor: 'rgba(0,0,0,0.62)', borderRadius: 14, paddingHorizontal: 12, paddingVertical: 8 },
   chipText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
-  counter: { position: 'absolute', top: 86, start: 16, backgroundColor: 'rgba(0,0,0,0.62)', borderRadius: 20, paddingHorizontal: 18, paddingVertical: 8, alignItems: 'center', minWidth: 110 },
+  counter: { position: 'absolute', top: 116, start: 16, backgroundColor: 'rgba(0,0,0,0.62)', borderRadius: 20, paddingHorizontal: 18, paddingVertical: 8, alignItems: 'center', minWidth: 110 },
   count: { fontSize: 64, fontWeight: '800', lineHeight: 72 },
   countSub: { color: '#FFFFFF', fontSize: 12.5 },
-  perfBox: { position: 'absolute', top: 90, end: 16, start: 140, alignItems: 'flex-end', backgroundColor: 'rgba(0,0,0,0.45)', borderRadius: 8, paddingHorizontal: 6, paddingVertical: 3 },
+  perfBox: { position: 'absolute', top: 120, end: 16, start: 140, alignItems: 'flex-end', backgroundColor: 'rgba(0,0,0,0.45)', borderRadius: 8, paddingHorizontal: 6, paddingVertical: 3 },
   perf: { color: 'rgba(255,255,255,0.8)', fontSize: 11, textAlign: 'left' },
   banner: { position: 'absolute', bottom: 128, start: 16, end: 16, borderRadius: 16, paddingVertical: 13, paddingHorizontal: 14 },
   bannerText: { fontSize: 19, fontWeight: '800', textAlign: 'center' },

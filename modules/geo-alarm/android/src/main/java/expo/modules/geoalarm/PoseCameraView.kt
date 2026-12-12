@@ -148,6 +148,26 @@ class PoseCameraView(context: Context, appContext: AppContext) : ExpoView(contex
     if (owner != null && p != null) bind(p, owner)
   }
 
+  /**
+   * 1.44.5: still no camera frame 1 s after binding: do once what fixed it for Avi by hand –
+   * leave the app and come back (a blank screen opens and closes itself; CameraX follows the app).
+   */
+  private var bounced = false
+  private val bounce = Runnable {
+    if (!active || camMs >= 0 || bounced) return@Runnable
+    val act = appContext.currentActivity ?: return@Runnable
+    bounced = true
+    try {
+      act.startActivity(android.content.Intent(act, CameraBounceActivity::class.java))
+      @Suppress("DEPRECATION")
+      act.overridePendingTransition(0, 0)
+      // give the watchdog time after the return
+      main.removeCallbacks(watchdog)
+      main.postDelayed(watchdog, 3000)
+    } catch (e: Exception) {
+    }
+  }
+
   init {
     orientation = VERTICAL
     frame.addView(preview, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
@@ -168,6 +188,8 @@ class PoseCameraView(context: Context, appContext: AppContext) : ExpoView(contex
       orient.disable()
       Choreographer.getInstance().removeFrameCallback(layoutLoop)
       main.removeCallbacks(watchdog)
+      main.removeCallbacks(bounce)
+      bounced = false
       stop()
     }
   }
@@ -189,6 +211,8 @@ class PoseCameraView(context: Context, appContext: AppContext) : ExpoView(contex
     orient.disable()
     Choreographer.getInstance().removeFrameCallback(layoutLoop)
     main.removeCallbacks(watchdog)
+    main.removeCallbacks(bounce)
+    bounced = false
     stop()
   }
 
@@ -263,6 +287,8 @@ class PoseCameraView(context: Context, appContext: AppContext) : ExpoView(contex
       status("camera", "")
       main.removeCallbacks(watchdog)
       main.postDelayed(watchdog, 2000)
+      main.removeCallbacks(bounce)
+      if (!bounced) main.postDelayed(bounce, 1000)
     } catch (e: Exception) {
       // no front camera (or it is busy): try the other one once
       if (front) {
