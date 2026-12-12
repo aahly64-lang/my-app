@@ -2,7 +2,6 @@ package expo.modules.geoalarm
 
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
-import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.ModuleDefinition
 
 /**
