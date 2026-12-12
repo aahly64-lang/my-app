@@ -11,6 +11,16 @@ class PoseCameraModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("PoseCamera")
 
+    // prepare the model and the camera in the background when the coach tab opens (1.44.1)
+    Function("warmup") {
+      appContext.reactContext?.let { PoseEngine.warmup(it) }
+      Unit
+    }
+    Function("release") {
+      PoseEngine.release()
+      Unit
+    }
+
     View(PoseCameraView::class) {
       Events("onPose", "onStatus")
       // camera + model run only while active (the screen is open and not paused by the app)

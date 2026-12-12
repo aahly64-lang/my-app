@@ -24,16 +24,10 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.framework.image.MPImage
-import com.google.mediapipe.tasks.core.BaseOptions
-import com.google.mediapipe.tasks.core.Delegate
-import com.google.mediapipe.tasks.vision.core.RunningMode
-import com.google.mediapipe.tasks.vision.poselandmarker.PoseLandmarker
 import com.google.mediapipe.tasks.vision.poselandmarker.PoseLandmarkerResult
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -61,7 +55,6 @@ class PoseCameraView(context: Context, appContext: AppContext) : ExpoView(contex
 
   /** One camera run: its analysis thread and the model that lives on it. */
   private class Run(val exec: ExecutorService) {
-    @Volatile var lm: PoseLandmarker? = null
     val busy = AtomicBoolean(false)
     @Volatile var closed = false
   }
@@ -74,8 +67,12 @@ class PoseCameraView(context: Context, appContext: AppContext) : ExpoView(contex
   private var bound = false
 
   @Volatile private var lastTs = 0L
-  @Volatile private var model = "full"
-  @Volatile private var delegate = "GPU"
+  // timings shown on the screen (ms from opening): camera's first frame, model ready, first body found
+  @Volatile private var openedAt = 0L
+  @Volatile private var camMs = -1L
+  @Volatile private var modelMs = -1L
+  @Volatile private var firstMs = -1L
+  @Volatile private var warm = false
   @Volatile private var lastLum = 128.0
   private var frames = 0
   private var fpsSince = 0L
@@ -159,6 +156,15 @@ class PoseCameraView(context: Context, appContext: AppContext) : ExpoView(contex
       return
     }
     if (run == null) run = Run(Executors.newSingleThreadExecutor())
+    openedAt = SystemClock.uptimeMillis()
+    camMs = -1
+    modelMs = -1
+    firstMs = -1
+    warm = PoseEngine.lm != null
+    val r0 = run!!
+    PoseEngine.sink = { res, img -> onResult(r0, res, img) }
+    PoseEngine.errSink = { r0.busy.set(false) }
+    PoseEngine.warmup(context) // no-op when it is ready already
     val future = ProcessCameraProvider.getInstance(context)
     future.addListener({
       try {
@@ -231,14 +237,8 @@ class PoseCameraView(context: Context, appContext: AppContext) : ExpoView(contex
     run = null
     if (r != null) {
       r.closed = true
-      // close the model on its own thread, after the last frame
-      r.exec.execute {
-        try {
-          r.lm?.close()
-        } catch (e: Exception) {
-        }
-        r.lm = null
-      }
+      PoseEngine.sink = null // the model itself stays ready for the next set
+      PoseEngine.errSink = null
       r.exec.shutdown()
     }
     main.post { overlay.clear() }
@@ -246,67 +246,34 @@ class PoseCameraView(context: Context, appContext: AppContext) : ExpoView(contex
 
   // ------------------------------------------------------------------ model
 
-  private fun createLandmarker(r: Run): PoseLandmarker? {
-    val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    // A GPU that crashes natively can't be caught: remember the attempt and use the CPU next time.
-    val gpuBroken = prefs.getBoolean("gpu_trying", false) && !prefs.getBoolean("gpu_ok", false)
-    val tries = if (gpuBroken || prefs.getBoolean("gpu_failed", false)) listOf("CPU") else listOf("GPU", "CPU")
-    for (d in tries) {
-      try {
-        if (d == "GPU") prefs.edit().putBoolean("gpu_trying", true).commit()
-        val buf = modelBuffer(context, model)
-        val base = BaseOptions.builder()
-          .setModelAssetBuffer(buf)
-          .setDelegate(if (d == "GPU") Delegate.GPU else Delegate.CPU)
-          .build()
-        val opts = PoseLandmarker.PoseLandmarkerOptions.builder()
-          .setBaseOptions(base)
-          .setRunningMode(RunningMode.LIVE_STREAM)
-          .setNumPoses(1)
-          .setMinPoseDetectionConfidence(0.5f)
-          .setMinPosePresenceConfidence(0.5f)
-          .setMinTrackingConfidence(0.5f)
-          .setResultListener { res: PoseLandmarkerResult, img: MPImage -> onResult(r, res, img) }
-          .setErrorListener { _: RuntimeException -> r.busy.set(false) }
-          .build()
-        val lm = PoseLandmarker.createFromOptions(context, opts)
-        delegate = d
-        return lm
-      } catch (e: Throwable) {
-        if (d == "GPU") prefs.edit().putBoolean("gpu_failed", true).putBoolean("gpu_trying", false).apply()
-      }
-    }
-    return null
-  }
-
   private fun analyze(proxy: ImageProxy, r: Run) {
     try {
       if (!active || r.closed) return
       val now = SystemClock.uptimeMillis()
       // a hot phone: fewer frames (≈8 a second)
       if (hot && now - lastFrameAt < 120) return
+      if (camMs < 0) {
+        camMs = now - openedAt
+        status("timing", "")
+      }
       if (r.busy.get()) return
-      if (r.lm == null) {
-        r.lm = createLandmarker(r)
-        if (r.lm == null) {
-          status("error", "זיהוי הגוף לא נתמך בטלפון הזה")
-          return
-        }
-        status("model", "")
+      val lm = PoseEngine.ensure(context)
+      if (lm == null) {
+        status("error", "זיהוי הגוף לא נתמך בטלפון הזה")
+        return
+      }
+      if (modelMs < 0) {
+        modelMs = SystemClock.uptimeMillis() - openedAt
+        status("timing", "")
       }
       // a slow phone: switch once to the light model
-      if (model == "full" && now - startedAt > 5000 && fps in 0.1..8.5) {
-        model = "lite"
-        try {
-          r.lm?.close()
-        } catch (e: Exception) {
-        }
-        r.lm = createLandmarker(r)
+      var use = lm
+      if (PoseEngine.model == "full" && firstMs >= 0 && now - startedAt > 5000 && fps in 0.1..8.5) {
+        use = PoseEngine.switchToLite(context) ?: return
         startedAt = now
         fpsSince = now
         frames = 0
         status("model", "")
-        if (r.lm == null) return
       }
       val src = proxy.toBitmap()
       val m = Matrix()
@@ -323,7 +290,7 @@ class PoseCameraView(context: Context, appContext: AppContext) : ExpoView(contex
       lastTs = ts
       lastFrameAt = now
       r.busy.set(true)
-      r.lm?.detectAsync(BitmapImageBuilder(bmp).build(), ts)
+      use.detectAsync(BitmapImageBuilder(bmp).build(), ts)
     } catch (e: Throwable) {
       r.busy.set(false)
     } finally {
@@ -346,9 +313,11 @@ class PoseCameraView(context: Context, appContext: AppContext) : ExpoView(contex
       status("fps", "")
     }
     // the first GPU frames went through: the GPU works on this phone
-    if (delegate == "GPU" && frames == 1) {
-      val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-      if (!prefs.getBoolean("gpu_ok", false)) prefs.edit().putBoolean("gpu_ok", true).putBoolean("gpu_trying", false).apply()
+    if (PoseEngine.delegate == "GPU" && frames == 1) PoseEngine.gpuWorked(context)
+    if (firstMs < 0 && r.landmarks().isNotEmpty()) {
+      firstMs = now - openedAt
+      startedAt = now // the speed check starts from here
+      status("timing", "")
     }
     val list = r.landmarks()
     val pts = FloatArray(33 * 4)
@@ -384,8 +353,14 @@ class PoseCameraView(context: Context, appContext: AppContext) : ExpoView(contex
     val payload = mapOf(
       "state" to state,
       "msg" to msg,
-      "delegate" to delegate,
-      "model" to model,
+      "delegate" to PoseEngine.delegate,
+      "model" to (PoseEngine.model.ifEmpty { "full" }),
+      "camMs" to camMs.toDouble(),
+      "modelMs" to modelMs.toDouble(),
+      "firstMs" to firstMs.toDouble(),
+      "loadMs" to PoseEngine.loadMs.toDouble(),
+      "createMs" to PoseEngine.createMs.toDouble(),
+      "warm" to warm,
       "fps" to Math.round(fps * 10.0) / 10.0,
       "hot" to hot,
       "front" to front
@@ -423,22 +398,4 @@ class PoseCameraView(context: Context, appContext: AppContext) : ExpoView(contex
     return if (n == 0) 128.0 else sum / n
   }
 
-  companion object {
-    private const val PREFS = "geo_alarm_pose_v1"
-    private val cache = HashMap<String, ByteBuffer>()
-
-    @Synchronized
-    fun modelBuffer(ctx: Context, model: String): ByteBuffer {
-      cache[model]?.let {
-        it.rewind()
-        return it
-      }
-      val bytes = ctx.assets.open("pose_landmarker_$model.task").use { it.readBytes() }
-      val buf = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder())
-      buf.put(bytes)
-      buf.rewind()
-      cache[model] = buf
-      return buf
-    }
-  }
 }

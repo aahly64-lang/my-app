@@ -16,6 +16,14 @@ const VOICE_NEXT: Record<VoiceMode, VoiceMode> = { rep: 'end', end: 'off', off: 
 const VOICE_ICON: Record<VoiceMode, string> = { rep: '🔊', end: '🔉', off: '🔇' };
 const VOICE_LABEL: Record<VoiceMode, string> = { rep: 'בכל חזרה', end: 'בסוף הסט', off: 'כבוי' };
 
+const secs = (ms: number) => (ms < 0 ? '…' : (ms / 1000).toFixed(1));
+/** How long each step of opening took – to find what is slow on this phone. */
+function timingText(shownMs: number, s: PoseStatus): string {
+  let t = `מסך ${secs(shownMs)} · מצלמה ${secs(s.camMs)} · זיהוי ${s.warm ? 'מוכן מראש' : secs(s.modelMs)} · גוף ${secs(s.firstMs)}`;
+  if (!s.warm && s.createMs > 0) t += ` (טעינה ${secs(s.loadMs)}, הכנה ${secs(s.createMs)})`;
+  return t;
+}
+
 function toFrame(e: PoseEvent): PoseFrame {
   let pts: Pt[] | null = null;
   if (e.lm && e.lm.length >= 33 * 4) {
@@ -28,12 +36,14 @@ function toFrame(e: PoseEvent): PoseFrame {
 export default function CoachLive({
   prof,
   prefs,
+  tapAt,
   onPrefs,
   onClose,
   onDone,
 }: {
   prof: ExerciseProfile;
   prefs: CoachPrefs;
+  tapAt: number;
   onPrefs: (p: Partial<CoachPrefs>) => void;
   onClose: () => void;
   onDone: (r: CoachSetResult) => void;
@@ -49,6 +59,13 @@ export default function CoachLive({
   const lastUi = useRef(0);
   const pausedRef = useRef(false);
   const doneRef = useRef(false);
+  // The screen opens first; the camera starts right after (so a tap always gets an answer at once).
+  const [camOn, setCamOn] = useState(false);
+  const [shownMs, setShownMs] = useState(-1);
+  useEffect(() => {
+    const t = setTimeout(() => setCamOn(true), 350);
+    return () => clearTimeout(t);
+  }, []);
 
   useEffect(() => {
     voice.mode = prefs.voice;
@@ -103,6 +120,8 @@ export default function CoachLive({
 
   const banner = useMemo(() => {
     if (status?.state === 'error') return { text: status.msg, warn: true };
+    if (!status || status.camMs < 0) return { text: '⏳ פותח את המצלמה…', warn: true };
+    if (status.modelMs < 0) return { text: '⏳ מכין את זיהוי הגוף…', warn: true };
     if (paused) return { text: '⏸ מושהה – הספירה עוצרת', warn: false };
     if (snap.quality) return { text: snap.quality, warn: true };
     if (snap.posture) return { text: snap.posture, warn: true };
@@ -115,11 +134,11 @@ export default function CoachLive({
 
   const seen = !snap.quality;
   return (
-    <Modal visible animationType="slide" statusBarTranslucent onRequestClose={close}>
+    <Modal visible animationType="slide" statusBarTranslucent onRequestClose={close} onShow={() => setShownMs(Date.now() - tapAt)}>
       <View style={st.root}>
         <PoseCamera
           style={StyleSheet.absoluteFillObject}
-          active={!doneRef.current}
+          active={camOn && !doneRef.current}
           front={prefs.front}
           color={c.accent}
           labels={labels}
@@ -154,9 +173,12 @@ export default function CoachLive({
         </View>
 
         {status && status.state !== 'error' ? (
-          <Text style={st.perf}>
-            {status.delegate} · {status.model === 'full' ? 'מודל מלא' : 'מודל מהיר'} · {Math.round(status.fps)} FPS{status.hot ? ' · 🌡️ חם' : ''}
-          </Text>
+          <View style={st.perfBox}>
+            <Text style={st.perf}>
+              {status.delegate} · {status.model === 'full' ? 'מודל מלא' : 'מודל מהיר'} · {Math.round(status.fps)} FPS{status.hot ? ' · 🌡️ חם' : ''}
+            </Text>
+            <Text style={st.perf}>{timingText(shownMs, status)}</Text>
+          </View>
         ) : null}
 
         {banner ? (
@@ -191,7 +213,8 @@ const st = StyleSheet.create(withFonts({
   counter: { position: 'absolute', top: 100, start: 16, backgroundColor: 'rgba(0,0,0,0.62)', borderRadius: 20, paddingHorizontal: 18, paddingVertical: 8, alignItems: 'center', minWidth: 110 },
   count: { fontSize: 64, fontWeight: '800', lineHeight: 72 },
   countSub: { color: '#FFFFFF', fontSize: 12.5 },
-  perf: { position: 'absolute', top: 104, end: 16, color: 'rgba(255,255,255,0.7)', fontSize: 11, backgroundColor: 'rgba(0,0,0,0.45)', borderRadius: 8, paddingHorizontal: 6, paddingVertical: 2 },
+  perfBox: { position: 'absolute', top: 104, end: 16, start: 140, alignItems: 'flex-end', backgroundColor: 'rgba(0,0,0,0.45)', borderRadius: 8, paddingHorizontal: 6, paddingVertical: 3 },
+  perf: { color: 'rgba(255,255,255,0.8)', fontSize: 11, textAlign: 'left' },
   banner: { position: 'absolute', bottom: 128, start: 16, end: 16, borderRadius: 16, paddingVertical: 13, paddingHorizontal: 14 },
   bannerText: { fontSize: 19, fontWeight: '800', textAlign: 'center' },
   bar: { position: 'absolute', bottom: 36, start: 12, end: 12, flexDirection: 'row', gap: 8 },

@@ -10,7 +10,7 @@ import { CoachSetResult } from './analyzer';
 import CoachLive from './CoachLive';
 import CoachSummary from './CoachSummary';
 import { VoiceMode } from './feedback';
-import { poseCameraAvailable } from './PoseCamera';
+import { poseCameraAvailable, poseRelease, poseWarmup } from './PoseCamera';
 import { PROFILES, profileOf } from './profiles';
 import { CoachPrefs, DEFAULT_COACH_PREFS, deleteCoachSet, loadCoachPrefs, loadCoachSets, saveCoachPrefs } from './store';
 
@@ -37,6 +37,18 @@ export default function CoachPane({ active, dataVersion, onLogChanged }: { activ
   const [sets, setSets] = useState<CoachSetResult[]>([]);
   const [live, setLive] = useState(false);
   const [shown, setShown] = useState<CoachSetResult | null>(null);
+  const [tapAt, setTapAt] = useState(0);
+
+  // The body model takes a few seconds to get ready: prepare it as soon as this tab is shown,
+  // and free its memory a minute after leaving the tab.
+  useEffect(() => {
+    if (active) {
+      poseWarmup();
+      return;
+    }
+    const t = setTimeout(poseRelease, 60000);
+    return () => clearTimeout(t);
+  }, [active]);
 
   const reload = useCallback(() => {
     loadCoachSets().then(setSets);
@@ -53,6 +65,7 @@ export default function CoachPane({ active, dataVersion, onLogChanged }: { activ
   };
 
   const start = async () => {
+    const t0 = Date.now();
     if (!poseCameraAvailable) {
       Alert.alert('🎯 מאמן', 'צריך להתקין את הגרסה החדשה של האפליקציה כדי להשתמש במצלמה.');
       return;
@@ -65,6 +78,7 @@ export default function CoachPane({ active, dataVersion, onLogChanged }: { activ
       ]);
       return;
     }
+    setTapAt(t0);
     setLive(true);
   };
 
@@ -140,6 +154,7 @@ export default function CoachPane({ active, dataVersion, onLogChanged }: { activ
         <CoachLive
           prof={prof}
           prefs={prefs}
+          tapAt={tapAt}
           onPrefs={setP}
           onClose={() => setLive(false)}
           onDone={(r) => {
