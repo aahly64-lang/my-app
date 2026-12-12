@@ -370,9 +370,10 @@ export function SuggestedGoal({ days, settings, onSet }: { days: Days; settings:
 
 // ---------------------------------------------------------------- 100-step calibration
 
-export function Calibration({ settings, onSettings }: { settings: StepsSettings; onSettings: (s: StepsSettings) => void }) {
+export function Calibration({ settings, onSettings, big }: { settings: StepsSettings; onSettings: (s: StepsSettings) => void; big?: boolean }) {
   const styles = useAppStyles();
   const [phase, setPhase] = useState<'idle' | 'walking' | 'done'>('idle');
+  const [open, setOpen] = useState(!big); // big: one large button first (settings screen, 1.43.1)
   const [base, setBase] = useState(0);
   const [counted, setCounted] = useState(0);
   const start = async () => {
@@ -398,9 +399,15 @@ export function Calibration({ settings, onSettings }: { settings: StepsSettings;
     setPhase('done');
   };
   const f = counted ? 100 / counted : 1;
+  if (big && !open)
+    return (
+      <TouchableOpacity style={[styles.darkBtn, { marginVertical: 8 }]} onPress={() => setOpen(true)}>
+        <Text style={styles.whiteBtnTextBig}>📏 כיול 100 צעדים</Text>
+      </TouchableOpacity>
+    );
   return (
-    <View>
-      <Text style={[styles.label, { marginTop: 14 }]}>📏 כיול 100 צעדים</Text>
+    <View style={big ? [styles.card, { marginTop: 8 }] : undefined}>
+      <Text style={[styles.label, { marginTop: big ? 0 : 14 }]}>📏 כיול 100 צעדים</Text>
       {phase === 'idle' ? (
         <>
           <Text style={styles.itemSub}>

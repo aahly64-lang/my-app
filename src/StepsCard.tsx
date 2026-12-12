@@ -248,7 +248,7 @@ function StepsScreen({
     <Modal visible animationType="slide" onRequestClose={onClose}>
       <View style={[s.root, frame.root]}>
         <View style={[styles.row, { alignItems: 'center' }]}>
-          <TouchableOpacity onPress={() => setShowSettings((v) => !v)} hitSlop={12}>
+          <TouchableOpacity onPress={() => setShowSettings(true)} hitSlop={12}>
             <Text style={{ fontSize: 20 }}>⚙️</Text>
           </TouchableOpacity>
           <TouchableOpacity
@@ -535,192 +535,6 @@ function StepsScreen({
 
           <SavedRoutes walks={history} settings={settings} onSettings={onSettings} />
 
-          {/* ---- settings ---- */}
-          {showSettings ? (
-            <View style={[styles.card, { marginTop: 14 }]}>
-              <Text style={styles.subTitle}>⚙️ הגדרות מד צעדים</Text>
-              <Text style={styles.label}>יעד יומי (צעדים)</Text>
-              <View style={[styles.row, { flexWrap: 'wrap' }]}>
-                {[5000, 6000, 8000, 10000, 12000].map((g) => (
-                  <TouchableOpacity
-                    key={g}
-                    style={[styles.segment, { flex: 0, paddingHorizontal: 12 }, settings.goal === g && styles.segmentOn]}
-                    onPress={() => onSettings({ ...settings, goal: g })}
-                  >
-                    <Text style={[styles.segmentText, settings.goal === g && styles.segmentTextOn]}>{fmtSteps(g)}</Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-              <NumField key={`g${settings.goal}`} label="יעד משלי" value={settings.goal} onChange={(v) => v >= 100 && onSettings({ ...settings, goal: v })} />
-              <SuggestedGoal days={days} settings={settings} onSet={(g) => onSettings({ ...settings, goal: g })} />
-              <NumField
-                label="יעד בימי אימון (ריק = כמו היעד היומי)"
-                value={settings.goalTraining ?? 0}
-                onChange={(v) => onSettings({ ...settings, goalTraining: v })}
-                parse={num}
-              />
-              <NumField
-                label="יעד בימים בלי אימון (ריק = כמו היעד היומי)"
-                value={settings.goalRest ?? 0}
-                onChange={(v) => onSettings({ ...settings, goalRest: v })}
-                parse={num}
-              />
-              <Text style={styles.itemSub}>יום אימון = יש רישום ביומן האימונים, או שהוא מתוכנן בלוח של תוכנית.</Text>
-              <NumField
-                label="🏁 אתגר שבועי (ריק = סכום היעדים של השבוע)"
-                value={settings.weeklyTarget ?? 0}
-                onChange={(v) => onSettings({ ...settings, weeklyTarget: v })}
-                parse={num}
-              />
-              <NumField label='גובה (ס"מ)' value={settings.heightCm} onChange={(v) => onSettings({ ...settings, heightCm: v })} parse={num} />
-              <NumField
-                label={`אורך צעד (ס"מ) – ריק = לפי הגובה (עכשיו ${strideCm(settings)})`}
-                value={settings.strideCm}
-                onChange={(v) => onSettings({ ...settings, strideCm: v })}
-                parse={num}
-              />
-              <NumField label='משקל (ק"ג) – לחישוב קלוריות' value={settings.weightKg} onChange={(v) => onSettings({ ...settings, weightKg: v })} parse={num} />
-              <Text style={[styles.itemSub, { marginTop: 4 }]}>
-                💡 לאורך צעד מדויק: לך 10 צעדים רגילים, מדוד את המרחק בס"מ וחלק ב-10.
-              </Text>
-
-              <Calibration settings={settings} onSettings={onSettings} />
-
-              <Text style={[styles.label, { marginTop: 14 }]}>🔔 התראות (כבויות עד שמדליקים)</Text>
-              <TouchableOpacity style={[styles.row, { marginBottom: 2 }]} onPress={() => onSettings({ ...settings, goalNotify: !settings.goalNotify })}>
-                <Text style={{ fontSize: 18 }}>{settings.goalNotify ? '☑' : '☐'}</Text>
-                <Text style={[styles.grayBtnText, styles.flex1]}>🎉 התראה כשמגיעים ליעד היומי</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={[styles.row, { marginBottom: 2 }]} onPress={() => onSettings({ ...settings, moveOn: !settings.moveOn })}>
-                <Text style={{ fontSize: 18 }}>{settings.moveOn ? '☑' : '☐'}</Text>
-                <Text style={[styles.grayBtnText, styles.flex1]}>🚶 תזכורת לקום ולזוז אחרי זמן ארוך בלי צעדים</Text>
-              </TouchableOpacity>
-              {settings.moveOn ? (
-                <>
-                  <Text style={styles.itemSub}>אחרי כמה זמן בלי צעדים:</Text>
-                  <View style={[styles.row, { flexWrap: 'wrap' }]}>
-                    {[45, 60, 90, 120].map((m) => (
-                      <TouchableOpacity
-                        key={m}
-                        style={[styles.segment, { flex: 0, paddingHorizontal: 12 }, (settings.moveMin ?? 60) === m && styles.segmentOn]}
-                        onPress={() => onSettings({ ...settings, moveMin: m })}
-                      >
-                        <Text style={[styles.segmentText, (settings.moveMin ?? 60) === m && styles.segmentTextOn]}>{m} דק'</Text>
-                      </TouchableOpacity>
-                    ))}
-                  </View>
-                  <Text style={styles.itemSub}>רק בין השעות:</Text>
-                  <View style={[styles.row, { flexWrap: 'wrap' }]}>
-                    {[
-                      [8, 18],
-                      [9, 20],
-                      [10, 22],
-                    ].map(([a, b]) => {
-                      const on = (settings.moveFrom ?? 9) === a && (settings.moveTo ?? 20) === b;
-                      return (
-                        <TouchableOpacity
-                          key={a}
-                          style={[styles.segment, { flex: 0, paddingHorizontal: 12 }, on && styles.segmentOn]}
-                          onPress={() => onSettings({ ...settings, moveFrom: a, moveTo: b })}
-                        >
-                          <Text style={[styles.segmentText, on && styles.segmentTextOn]}>
-                            {a}:00–{b}:00
-                          </Text>
-                        </TouchableOpacity>
-                      );
-                    })}
-                  </View>
-                  <Text style={styles.itemSub}>נבדק בערך כל רבע שעה. לא מזכיר בזמן מצב הליכה או נסיעה.</Text>
-                </>
-              ) : null}
-
-              <Text style={[styles.label, { marginTop: 14 }]}>🔋 חיסכון בסוללה</Text>
-              <TouchableOpacity style={[styles.row, { marginBottom: 2 }]} onPress={() => onSettings({ ...settings, saver: settings.saver === false })}>
-                <Text style={{ fontSize: 18 }}>{settings.saver === false ? '☐' : '☑'}</Text>
-                <Text style={[styles.grayBtnText, styles.flex1]}>כשהסוללה נמוכה: מצב הליכה מודד פחות צפוף, ובלי תזכורת לזוז</Text>
-              </TouchableOpacity>
-              <Text style={styles.itemSub}>מתחת ל-20% (ובלי מטען) במצב הליכה, ומתחת ל-15% לתזכורת. ספירת הצעדים עצמה לא נפגעת.</Text>
-
-              <Text style={[styles.label, { marginTop: 14 }]}>📊 ייצוא</Text>
-              <TouchableOpacity style={[styles.grayBtn, { marginTop: 4 }]} onPress={() => exportCsv(days, state?.unsure, history, settings)}>
-                <Text style={[styles.grayBtnText, styles.centerText]}>📊 ייצא לאקסל (כל הימים)</Text>
-              </TouchableOpacity>
-              <Text style={styles.itemSub}>קובץ CSV שנפתח באקסל / Google Sheets: יום, צעדים, ק"מ, קלוריות, דקות פעילות, נסיעה, וצעדים לכל שעה.</Text>
-
-              <Text style={[styles.label, { marginTop: 14 }]}>📱 ווידג'ט למסך הבית</Text>
-              <Text style={styles.itemSub}>
-                לחיצה ארוכה על מקום ריק במסך הבית ← ווידג'טים ← "יומן ושולחן עבודה" ← "👣 צעדים". מתעדכן בערך כל רבע שעה ובכל פתיחה של
-                האפליקציה.
-              </Text>
-
-              <Text style={[styles.label, { marginTop: 14 }]}>🚗 נסיעות</Text>
-              <TouchableOpacity
-                style={[styles.row, { marginBottom: 0 }]}
-                onPress={() => {
-                  const on = settings.vehicle === false;
-                  GeoAlarm.stepsSetVehicle(on);
-                  onSettings({ ...settings, vehicle: on });
-                }}
-              >
-                <Text style={{ fontSize: 18 }}>{settings.vehicle === false ? '☐' : '☑'}</Text>
-                <Text style={[styles.grayBtnText, styles.flex1]}>סמן צעדים בזמן נסיעה ברכב או באופניים כ"לא בטוח"</Text>
-              </TouchableOpacity>
-              <Text style={styles.itemSub}>
-                זיהוי הנסיעה של גוגל (כמעט בלי סוללה). הצעדים לא נמחקים – רק מסומנים, כי גם בנסיעה הולכים קצת.
-              </Text>
-
-              <Text style={[styles.label, { marginTop: 14 }]}>❤️ Health Connect</Text>
-              {settings.healthConnect ? (
-                <>
-                  <Text style={styles.itemSub}>מחובר: ליד כל יום מופיע גם המספר של מערכת הבריאות של הטלפון, להשוואה.</Text>
-                  <TouchableOpacity style={[styles.grayBtn, { marginTop: 6 }]} onPress={() => onSettings({ ...settings, healthConnect: false })}>
-                    <Text style={[styles.grayBtnText, styles.centerText]}>הפסק להציג</Text>
-                  </TouchableOpacity>
-                </>
-              ) : (
-                <>
-                  <Text style={styles.itemSub}>
-                    קריאה בלבד: מציג את מספר הצעדים ש-Health Connect שומר (מ-HONOR Health, שעון וכו') ליד המספר שלנו.
-                    {hcState === 'none' ? ' (לא נמצא בטלפון הזה)' : ''}
-                  </Text>
-                  <TouchableOpacity style={[styles.grayBtn, { marginTop: 6 }]} onPress={connectHealth}>
-                    <Text style={[styles.grayBtnText, styles.centerText]}>חבר ל-Health Connect</Text>
-                  </TouchableOpacity>
-                </>
-              )}
-
-              <Text style={[styles.label, { marginTop: 14 }]}>ב-HONOR: שהספירה תמשיך ברקע</Text>
-              <Text style={styles.itemSub}>
-                החיישן סופר גם כשהאפליקציה סגורה. כדי שהצעדים יישמרו לפי שעות, כדאי לאשר לאפליקציה לפעול ברקע: הגדרות ←
-                סוללה ← ניהול הפעלת אפליקציות ← "יומן ושולחן עבודה" ← ידני, ולהדליק את שלושת המתגים.
-              </Text>
-              <TouchableOpacity style={[styles.grayBtn, { marginTop: 8 }]} onPress={() => GeoAlarm.openAutoStartSettings() || Linking.openSettings()}>
-                <Text style={[styles.grayBtnText, styles.centerText]}>פתח את ההגדרה</Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity style={[styles.grayBtn, { marginTop: 8 }]} onPress={() => setInfo(GeoAlarm.stepsSensorInfo())}>
-                <Text style={[styles.grayBtnText, styles.centerText]}>🔧 בדיקת חיישנים</Text>
-              </TouchableOpacity>
-              {info ? (
-                <View style={{ marginTop: 8 }}>
-                  <Text style={styles.itemSub}>
-                    {info.model} · Android {info.android}
-                  </Text>
-                  {info.sensors.map((x) => (
-                    <Text key={x.type} style={styles.itemSub}>
-                      {x.present ? '✓' : '✗'} {SENSOR_NAMES[x.type] ?? x.type}
-                      {x.present && x.name ? ` – ${x.name}${x.wakeUp ? ' (wake-up)' : ''}` : ''}
-                    </Text>
-                  ))}
-                  <Text style={styles.itemSub}>
-                    קריאה אחרונה: {lastAt ? `${lastAt.toLocaleDateString('he-IL')} ${lastAt.toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' })}` : 'עדיין לא'}
-                  </Text>
-                  <Text style={styles.itemSub}>הרשאת פעילות גופנית: {state?.permission ? '✓ יש' : '✗ אין'}</Text>
-                </View>
-              ) : null}
-            </View>
-          ) : null}
-
           <Text style={[styles.itemSub, { marginTop: 14 }]}>
             הצעדים נספרים בחיישן של הטלפון, גם כשהאפליקציה סגורה, ונשמרים כאן לפי שעות. אחרי כיבוי והדלקה של הטלפון עלולים ללכת
             לאיבוד צעדים מהרבע שעה האחרונה לפני הכיבוי. ק"מ, קלוריות ודקות הם הערכה.
@@ -728,6 +542,214 @@ function StepsScreen({
         </ScrollView>
       </View>
       {route ? <RouteMap track={route.track} title={route.title} onClose={() => setRoute(null)} /> : null}
+      <Modal visible={showSettings} animationType="slide" onRequestClose={() => setShowSettings(false)}>
+        <View style={[s.root, frame.root]}>
+          <View style={[styles.row, { alignItems: 'center' }]}>
+            <Text style={[styles.subTitle, styles.flex1, styles.centerText, { marginBottom: 0 }]}>⚙️ הגדרות מד צעדים</Text>
+            <TouchableOpacity onPress={() => setShowSettings(false)} hitSlop={12}>
+              <Text style={styles.closeX}>✕</Text>
+            </TouchableOpacity>
+          </View>
+          <ScrollView contentContainerStyle={{ paddingBottom: frame.bottomSpace }} keyboardShouldPersistTaps="handled">
+            <Calibration settings={settings} onSettings={onSettings} big />
+            <Section title="🎯 יעדים" summary={`יעד יומי ${fmtSteps(settings.goal)} · ימי אימון · אתגר שבועי`} startOpen>
+          <Text style={styles.label}>יעד יומי (צעדים)</Text>
+          <View style={[styles.row, { flexWrap: 'wrap' }]}>
+            {[5000, 6000, 8000, 10000, 12000].map((g) => (
+              <TouchableOpacity
+                key={g}
+                style={[styles.segment, { flex: 0, paddingHorizontal: 12 }, settings.goal === g && styles.segmentOn]}
+                onPress={() => onSettings({ ...settings, goal: g })}
+              >
+                <Text style={[styles.segmentText, settings.goal === g && styles.segmentTextOn]}>{fmtSteps(g)}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+          <NumField key={`g${settings.goal}`} label="יעד משלי" value={settings.goal} onChange={(v) => v >= 100 && onSettings({ ...settings, goal: v })} />
+          <SuggestedGoal days={days} settings={settings} onSet={(g) => onSettings({ ...settings, goal: g })} />
+          <NumField
+            label="יעד בימי אימון (ריק = כמו היעד היומי)"
+            value={settings.goalTraining ?? 0}
+            onChange={(v) => onSettings({ ...settings, goalTraining: v })}
+            parse={num}
+          />
+          <NumField
+            label="יעד בימים בלי אימון (ריק = כמו היעד היומי)"
+            value={settings.goalRest ?? 0}
+            onChange={(v) => onSettings({ ...settings, goalRest: v })}
+            parse={num}
+          />
+          <Text style={styles.itemSub}>יום אימון = יש רישום ביומן האימונים, או שהוא מתוכנן בלוח של תוכנית.</Text>
+          <NumField
+            label="🏁 אתגר שבועי (ריק = סכום היעדים של השבוע)"
+            value={settings.weeklyTarget ?? 0}
+            onChange={(v) => onSettings({ ...settings, weeklyTarget: v })}
+            parse={num}
+          />
+            </Section>
+            <Section
+              title="📐 גובה, צעד ומשקל"
+              summary={[settings.heightCm ? `גובה ${settings.heightCm}` : '', `צעד ${strideCm(settings)} ס"מ`, settings.weightKg ? `משקל ${settings.weightKg}` : '']
+                .filter(Boolean)
+                .join(' · ')}
+            >
+          <NumField label='גובה (ס"מ)' value={settings.heightCm} onChange={(v) => onSettings({ ...settings, heightCm: v })} parse={num} />
+          <NumField
+            label={`אורך צעד (ס"מ) – ריק = לפי הגובה (עכשיו ${strideCm(settings)})`}
+            value={settings.strideCm}
+            onChange={(v) => onSettings({ ...settings, strideCm: v })}
+            parse={num}
+          />
+          <NumField label='משקל (ק"ג) – לחישוב קלוריות' value={settings.weightKg} onChange={(v) => onSettings({ ...settings, weightKg: v })} parse={num} />
+          <Text style={[styles.itemSub, { marginTop: 4 }]}>
+            💡 לאורך צעד מדויק: לך 10 צעדים רגילים, מדוד את המרחק בס"מ וחלק ב-10.
+          </Text>
+
+            </Section>
+            <Section
+              title="🔔 התראות"
+              summary={settings.goalNotify || settings.moveOn ? [settings.goalNotify ? 'יעד הושג' : '', settings.moveOn ? 'תזכורת לזוז' : ''].filter(Boolean).join(' · ') + ' (דלוק)' : 'יעד הושג · תזכורת לזוז (כבויות)'}
+            >
+          <Text style={[styles.label, { marginTop: 0 }]}>🔔 התראות (כבויות עד שמדליקים)</Text>
+          <TouchableOpacity style={[styles.row, { marginBottom: 2 }]} onPress={() => onSettings({ ...settings, goalNotify: !settings.goalNotify })}>
+            <Text style={{ fontSize: 18 }}>{settings.goalNotify ? '☑' : '☐'}</Text>
+            <Text style={[styles.grayBtnText, styles.flex1]}>🎉 התראה כשמגיעים ליעד היומי</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={[styles.row, { marginBottom: 2 }]} onPress={() => onSettings({ ...settings, moveOn: !settings.moveOn })}>
+            <Text style={{ fontSize: 18 }}>{settings.moveOn ? '☑' : '☐'}</Text>
+            <Text style={[styles.grayBtnText, styles.flex1]}>🚶 תזכורת לקום ולזוז אחרי זמן ארוך בלי צעדים</Text>
+          </TouchableOpacity>
+          {settings.moveOn ? (
+            <>
+              <Text style={styles.itemSub}>אחרי כמה זמן בלי צעדים:</Text>
+              <View style={[styles.row, { flexWrap: 'wrap' }]}>
+                {[45, 60, 90, 120].map((m) => (
+                  <TouchableOpacity
+                    key={m}
+                    style={[styles.segment, { flex: 0, paddingHorizontal: 12 }, (settings.moveMin ?? 60) === m && styles.segmentOn]}
+                    onPress={() => onSettings({ ...settings, moveMin: m })}
+                  >
+                    <Text style={[styles.segmentText, (settings.moveMin ?? 60) === m && styles.segmentTextOn]}>{m} דק'</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+              <Text style={styles.itemSub}>רק בין השעות:</Text>
+              <View style={[styles.row, { flexWrap: 'wrap' }]}>
+                {[
+                  [8, 18],
+                  [9, 20],
+                  [10, 22],
+                ].map(([a, b]) => {
+                  const on = (settings.moveFrom ?? 9) === a && (settings.moveTo ?? 20) === b;
+                  return (
+                    <TouchableOpacity
+                      key={a}
+                      style={[styles.segment, { flex: 0, paddingHorizontal: 12 }, on && styles.segmentOn]}
+                      onPress={() => onSettings({ ...settings, moveFrom: a, moveTo: b })}
+                    >
+                      <Text style={[styles.segmentText, on && styles.segmentTextOn]}>
+                        {a}:00–{b}:00
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+              <Text style={styles.itemSub}>נבדק בערך כל רבע שעה. לא מזכיר בזמן מצב הליכה או נסיעה.</Text>
+            </>
+          ) : null}
+
+            </Section>
+            <Section title="🔋 סוללה ונסיעות" summary="חיסכון בסוללה · סימון נסיעות · HONOR ברקע">
+          <Text style={[styles.label, { marginTop: 0 }]}>🔋 חיסכון בסוללה</Text>
+          <TouchableOpacity style={[styles.row, { marginBottom: 2 }]} onPress={() => onSettings({ ...settings, saver: settings.saver === false })}>
+            <Text style={{ fontSize: 18 }}>{settings.saver === false ? '☐' : '☑'}</Text>
+            <Text style={[styles.grayBtnText, styles.flex1]}>כשהסוללה נמוכה: מצב הליכה מודד פחות צפוף, ובלי תזכורת לזוז</Text>
+          </TouchableOpacity>
+          <Text style={styles.itemSub}>מתחת ל-20% (ובלי מטען) במצב הליכה, ומתחת ל-15% לתזכורת. ספירת הצעדים עצמה לא נפגעת.</Text>
+
+          <Text style={[styles.label, { marginTop: 14 }]}>🚗 נסיעות</Text>
+          <TouchableOpacity
+            style={[styles.row, { marginBottom: 0 }]}
+            onPress={() => {
+              const on = settings.vehicle === false;
+              GeoAlarm.stepsSetVehicle(on);
+              onSettings({ ...settings, vehicle: on });
+            }}
+          >
+            <Text style={{ fontSize: 18 }}>{settings.vehicle === false ? '☐' : '☑'}</Text>
+            <Text style={[styles.grayBtnText, styles.flex1]}>סמן צעדים בזמן נסיעה ברכב או באופניים כ"לא בטוח"</Text>
+          </TouchableOpacity>
+          <Text style={styles.itemSub}>
+            זיהוי הנסיעה של גוגל (כמעט בלי סוללה). הצעדים לא נמחקים – רק מסומנים, כי גם בנסיעה הולכים קצת.
+          </Text>
+
+          <Text style={[styles.label, { marginTop: 14 }]}>ב-HONOR: שהספירה תמשיך ברקע</Text>
+          <Text style={styles.itemSub}>
+            החיישן סופר גם כשהאפליקציה סגורה. כדי שהצעדים יישמרו לפי שעות, כדאי לאשר לאפליקציה לפעול ברקע: הגדרות ←
+            סוללה ← ניהול הפעלת אפליקציות ← "יומן ושולחן עבודה" ← ידני, ולהדליק את שלושת המתגים.
+          </Text>
+          <TouchableOpacity style={[styles.grayBtn, { marginTop: 8 }]} onPress={() => GeoAlarm.openAutoStartSettings() || Linking.openSettings()}>
+            <Text style={[styles.grayBtnText, styles.centerText]}>פתח את ההגדרה</Text>
+          </TouchableOpacity>
+
+            </Section>
+            <Section title="🔗 חיבורים וכלים" summary="Health Connect · ייצוא לאקסל · ווידג'ט · בדיקת חיישנים">
+          <Text style={[styles.label, { marginTop: 0 }]}>❤️ Health Connect</Text>
+          {settings.healthConnect ? (
+            <>
+              <Text style={styles.itemSub}>מחובר: ליד כל יום מופיע גם המספר של מערכת הבריאות של הטלפון, להשוואה.</Text>
+              <TouchableOpacity style={[styles.grayBtn, { marginTop: 6 }]} onPress={() => onSettings({ ...settings, healthConnect: false })}>
+                <Text style={[styles.grayBtnText, styles.centerText]}>הפסק להציג</Text>
+              </TouchableOpacity>
+            </>
+          ) : (
+            <>
+              <Text style={styles.itemSub}>
+                קריאה בלבד: מציג את מספר הצעדים ש-Health Connect שומר (מ-HONOR Health, שעון וכו') ליד המספר שלנו.
+                {hcState === 'none' ? ' (לא נמצא בטלפון הזה)' : ''}
+              </Text>
+              <TouchableOpacity style={[styles.grayBtn, { marginTop: 6 }]} onPress={connectHealth}>
+                <Text style={[styles.grayBtnText, styles.centerText]}>חבר ל-Health Connect</Text>
+              </TouchableOpacity>
+            </>
+          )}
+
+          <Text style={[styles.label, { marginTop: 14 }]}>📊 ייצוא</Text>
+          <TouchableOpacity style={[styles.grayBtn, { marginTop: 4 }]} onPress={() => exportCsv(days, state?.unsure, history, settings)}>
+            <Text style={[styles.grayBtnText, styles.centerText]}>📊 ייצא לאקסל (כל הימים)</Text>
+          </TouchableOpacity>
+          <Text style={styles.itemSub}>קובץ CSV שנפתח באקסל / Google Sheets: יום, צעדים, ק"מ, קלוריות, דקות פעילות, נסיעה, וצעדים לכל שעה.</Text>
+
+          <Text style={[styles.label, { marginTop: 14 }]}>📱 ווידג'ט למסך הבית</Text>
+          <Text style={styles.itemSub}>
+            לחיצה ארוכה על מקום ריק במסך הבית ← ווידג'טים ← "יומן ושולחן עבודה" ← "👣 צעדים". מתעדכן בערך כל רבע שעה ובכל פתיחה של
+            האפליקציה.
+          </Text>
+
+          <TouchableOpacity style={[styles.grayBtn, { marginTop: 8 }]} onPress={() => setInfo(GeoAlarm.stepsSensorInfo())}>
+            <Text style={[styles.grayBtnText, styles.centerText]}>🔧 בדיקת חיישנים</Text>
+          </TouchableOpacity>
+          {info ? (
+            <View style={{ marginTop: 8 }}>
+              <Text style={styles.itemSub}>
+                {info.model} · Android {info.android}
+              </Text>
+              {info.sensors.map((x) => (
+                <Text key={x.type} style={styles.itemSub}>
+                  {x.present ? '✓' : '✗'} {SENSOR_NAMES[x.type] ?? x.type}
+                  {x.present && x.name ? ` – ${x.name}${x.wakeUp ? ' (wake-up)' : ''}` : ''}
+                </Text>
+              ))}
+              <Text style={styles.itemSub}>
+                קריאה אחרונה: {lastAt ? `${lastAt.toLocaleDateString('he-IL')} ${lastAt.toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' })}` : 'עדיין לא'}
+              </Text>
+              <Text style={styles.itemSub}>הרשאת פעילות גופנית: {state?.permission ? '✓ יש' : '✗ אין'}</Text>
+            </View>
+          ) : null}
+            </Section>
+          </ScrollView>
+        </View>
+      </Modal>
       <NameRoutePopup w={naming} settings={settings} onSettings={onSettings} onClose={() => setNaming(null)} />
     </Modal>
   );
@@ -772,6 +794,24 @@ function WalkRow({
       ) : null}
       {extra}
     </TouchableOpacity>
+  );
+}
+
+/** A settings part: title + one-line summary; tap the title to open / close (1.43.1). */
+function Section({ title, summary, startOpen, children }: { title: string; summary: string; startOpen?: boolean; children: React.ReactNode }) {
+  const styles = useAppStyles();
+  const [open, setOpen] = useState(!!startOpen);
+  return (
+    <View style={styles.card}>
+      <TouchableOpacity onPress={() => setOpen((v) => !v)} activeOpacity={0.7}>
+        <View style={[styles.row, { marginBottom: 0 }]}>
+          <Text style={[styles.subTitle, styles.flex1, { marginBottom: 0 }]}>{title}</Text>
+          <Text style={[styles.subTitle, { marginBottom: 0 }]}>{open ? '▾' : '‹'}</Text>
+        </View>
+        <Text style={styles.itemSub}>{summary}</Text>
+      </TouchableOpacity>
+      {open ? <View style={{ marginTop: 8 }}>{children}</View> : null}
+    </View>
   );
 }
 
