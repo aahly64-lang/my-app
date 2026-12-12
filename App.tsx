@@ -100,6 +100,7 @@ async function gatherBackup(): Promise<BackupData> {
     coachSets: await loadCoachSets(),
   };
 }
+import { RootOverlayHost } from './src/rootOverlay';
 import { loadCoachSets, saveCoachSets } from './src/coach/store';
 import { useAppStyles } from './src/appStyles';
 import { loadPlans, savePlans } from './src/workoutPlan';
@@ -422,6 +423,7 @@ export default function App() {
           bg={bg}
           setBg={setBg}
         />
+        <RootOverlayHost />
       </ThemeContext.Provider>
     </GestureHandlerRootView>
   );
