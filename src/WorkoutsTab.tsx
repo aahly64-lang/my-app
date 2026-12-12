@@ -7,6 +7,10 @@ import { PopupShell, confirm } from './ui';
 import TrainingPane from './TrainingPane';
 import NutritionPane from './NutritionPane';
 import CoachPane from './coach/CoachPane';
+import { customProfile } from './coach/custom';
+import { registerProfiles } from './coach/profiles';
+import { loadCoachPrefs, onCoachRequest, requestCoach } from './coach/store';
+import { profileForName } from './coach/workout';
 import {
   WorkoutGroup,
   WorkoutLink,
@@ -473,6 +477,11 @@ function VideosPane({ dataVersion, shared, onSharedUsed, active = true }: Props)
             </View>
           </TouchableOpacity>
           <View>
+            {profileForName(item.title) ? (
+              <TouchableOpacity style={styles.iconBtn} onPress={() => requestCoach(profileForName(item.title)!.id)} hitSlop={6} accessibilityLabel="מאמן AI">
+                <Text style={styles.iconBtnText}>🎯</Text>
+              </TouchableOpacity>
+            ) : null}
             <TouchableOpacity style={styles.iconBtn} onPress={() => toggleFav(item)} hitSlop={6}>
               <Text style={[styles.iconBtnText, !item.fav && { opacity: 0.35 }]}>{item.fav ? '⭐' : '☆'}</Text>
             </TouchableOpacity>
@@ -826,6 +835,12 @@ function WorkoutsTab(props: Props) {
   useEffect(() => {
     if (shared) setMode('videos');
   }, [shared]);
+  // 🎯 on a plan exercise / a video card (1.45.0): open the coach with that exercise
+  useEffect(() => onCoachRequest(() => setMode('coach')), []);
+  // custom coach exercises are known to the plan's 🎯 buttons before the coach tab is opened
+  useEffect(() => {
+    loadCoachPrefs().then((p) => registerProfiles(p.custom.map(customProfile)));
+  }, []);
   const tabs: [Mode, string][] = [
     ['train', '🏋️ אימונים'],
     ['videos', '🎬 סרטונים'],

@@ -39,8 +39,40 @@ interface Props {
 }
 
 // The native part exists only in builds from 1.44.0 on.
-const mod = requireOptionalNativeModule<{ warmup(): void; release(): void }>('PoseCamera');
+const mod = requireOptionalNativeModule<{
+  warmup(): void;
+  release(): void;
+  analyzeVideo?(uri: string, fps: number, maxSec: number): Promise<string>;
+  cancelVideo?(): void;
+  addListener?(name: string, fn: (e: { p: number }) => void): { remove(): void };
+}>('PoseCamera');
 export const poseCameraAvailable = !!mod;
+export const videoAnalysisAvailable = !!mod?.analyzeVideo;
+
+export interface VideoPoses {
+  w: number;
+  h: number;
+  durMs: number;
+  cancelled: boolean;
+  frames: { t: number; lm: number[] }[];
+}
+
+/** 1.45.0: body landmarks of a gallery video (on the phone). onProgress gets 0..1. */
+export async function analyzeVideo(uri: string, onProgress: (p: number) => void, fps = 8, maxSec = 90): Promise<VideoPoses> {
+  if (!mod?.analyzeVideo) throw new Error('צריך להתקין את הגרסה החדשה של האפליקציה.');
+  const sub = mod.addListener?.('onVideoProgress', (e) => onProgress(e.p));
+  try {
+    const j = JSON.parse(await mod.analyzeVideo(uri, fps, maxSec));
+    return { w: j.w, h: j.h, durMs: j.durMs, cancelled: !!j.cancelled, frames: (j.t as number[]).map((t, i) => ({ t, lm: j.lm[i] ?? [] })) };
+  } finally {
+    sub?.remove();
+  }
+}
+export function cancelVideoAnalysis() {
+  try {
+    mod?.cancelVideo?.();
+  } catch {}
+}
 
 /** Prepare the body model + camera in the background (the coach tab was opened). */
 export function poseWarmup() {

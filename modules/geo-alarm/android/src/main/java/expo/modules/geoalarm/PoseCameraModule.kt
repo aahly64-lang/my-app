@@ -1,6 +1,8 @@
 package expo.modules.geoalarm
 
+import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
+import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.ModuleDefinition
 
 /**
@@ -18,6 +20,28 @@ class PoseCameraModule : Module() {
     }
     Function("release") {
       PoseEngine.release()
+      Unit
+    }
+
+    // 1.45.0: analyse a video from the gallery (runs on its own thread; progress 0..1 as events)
+    Events("onVideoProgress")
+    AsyncFunction("analyzeVideo") { uri: String, fps: Double, maxSec: Double, promise: Promise ->
+      val ctx = appContext.reactContext
+      if (ctx == null) {
+        promise.reject("ERR_VIDEO", "no context", null)
+        return@AsyncFunction
+      }
+      Thread {
+        try {
+          val json = VideoPose.analyze(ctx, uri, fps, maxSec) { p -> sendEvent("onVideoProgress", mapOf("p" to p)) }
+          promise.resolve(json)
+        } catch (e: Throwable) {
+          promise.reject("ERR_VIDEO", e.message ?: "video", e)
+        }
+      }.start()
+    }
+    Function("cancelVideo") {
+      VideoPose.cancel = true
       Unit
     }
 

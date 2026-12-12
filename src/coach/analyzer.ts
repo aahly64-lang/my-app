@@ -3,6 +3,7 @@
 
 import { OneEuro } from './filter';
 import { ExerciseProfile, Measure, RepData } from './profiles';
+import { setScore } from './score';
 import { assessQuality } from './quality';
 import { RepCounter } from './reps';
 import { ENGINE_VERSION, PoseFrame, Side, upright } from './types';
@@ -20,7 +21,22 @@ export interface RepResult {
   issues: string[]; // rule ids
   unsure: string[]; // rule ids that couldn't be judged for this rep
   at: number; // ms since the set started
+  restA?: number; // main angle at the start position (1.45.0)
 }
+
+/** A timed hold (plank) – 1.45.0 */
+export interface HoldResult {
+  ms: number; // time in position
+  goodMs: number; // …of it in good form
+  issues: { id: string; label: string; ms: number }[];
+}
+
+/** The skeleton of the set for the slow-motion replay (1.45.0): 13 points, ~12 frames a second. */
+export interface SetTrace {
+  t: number[]; // ms since the set started
+  p: number[]; // per frame 13 × (x, y), rounded, upright; -1 = not seen
+}
+export const TRACE_POINTS = [0, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
 
 export interface CoachSetResult {
   id: string;
@@ -41,6 +57,13 @@ export interface CoachSetResult {
   cannot: string[];
   weight?: number;
   entryId?: string; // saved in the workout log
+  // 1.45.0
+  name?: string; // the exercise name (custom exercises keep it even if deleted)
+  hold?: HoldResult;
+  score?: number | null; // technique 0..100
+  source?: 'live' | 'video';
+  goal?: string; // "10 חזרות" / "40 שנ'"
+  calibrated?: boolean;
 }
 
 export interface Snap {
@@ -57,6 +80,8 @@ export interface Snap {
   cue: string | null; // last form hint (shown on screen)
   cueAt: number;
   stalled: boolean;
+  holdMs: number; // hold exercises: time in position
+  goodMs: number;
 }
 
 export type RepEvent = { rep: RepResult; cues: string[] };
@@ -85,7 +110,16 @@ export class SetAnalyzer {
     cue: null,
     cueAt: 0,
     stalled: false,
+    holdMs: 0,
+    goodMs: 0,
   };
+  // hold exercises
+  private holdLast = 0;
+  private holdIssues = new Map<string, number>();
+  private holdBad: string | null = null;
+  // replay
+  private trace: SetTrace = { t: [], p: [] };
+  private traceLast = -1e9;
 
   constructor(public prof: ExerciseProfile) {
     this.counter = new RepCounter({ start: prof.rep.start, target: prof.rep.target, minRepMs: prof.rep.minRepMs });
@@ -94,6 +128,7 @@ export class SetAnalyzer {
   /** Feed one frame. Returns a rep event when a rep was just completed. */
   push(f: PoseFrame): RepEvent | null {
     if (!this.t0) this.t0 = f.t;
+    this.record(f);
     const q = assessQuality(f, this.prof, this.side);
     const s = this.snap;
     s.quality = q.msg;
@@ -103,6 +138,7 @@ export class SetAnalyzer {
       s.bad = [];
       s.labels = [];
       s.angle = null;
+      this.holdLast = 0;
       return null;
     }
     if (q.side !== this.side) {
@@ -128,6 +164,7 @@ export class SetAnalyzer {
       s.ready = false;
       s.bad = [];
       s.labels = [];
+      this.holdLast = 0;
       return null;
     }
     this.confSum += q.conf;
@@ -136,6 +173,7 @@ export class SetAnalyzer {
     s.bad = live?.bad ?? [];
     s.labels = [{ i: this.prof.primaryJoint(q.side), t: `${Math.round(m.primary)}°`, bad: false }];
     if (live?.label) s.labels.push(live.label);
+    if (this.prof.kind === 'hold') return this.holdFrame(f.t, m, q.side);
     const rep = this.counter.push(f.t, m.primary, m.aux, q.conf);
     s.ready = this.counter.state !== 'wait';
     s.stalled = this.counter.stalled;
@@ -167,6 +205,7 @@ export class SetAnalyzer {
       issues,
       unsure,
       at: rep.start - this.t0,
+      restA: Math.round(rep.restA),
     };
     this.reps.push(res);
     this.repData.push(rep);
@@ -175,6 +214,46 @@ export class SetAnalyzer {
       s.cueAt = f.t;
     }
     return { rep: res, cues };
+  }
+
+  /** Hold exercises: the clock runs only in position; time in bad form is kept per problem. */
+  private holdFrame(t: number, m: Measure, side: Side): RepEvent | null {
+    const s = this.snap;
+    s.ready = true;
+    const dt = this.holdLast ? Math.min(500, t - this.holdLast) : 0;
+    this.holdLast = t;
+    const bad = (this.prof.holdChecks ?? []).find((c) => c.bad(m));
+    s.holdMs += dt;
+    if (bad) this.holdIssues.set(bad.id, (this.holdIssues.get(bad.id) ?? 0) + dt);
+    else s.goodMs += dt;
+    if (bad && bad.id !== this.holdBad) {
+      s.cue = bad.cue;
+      s.cueAt = t;
+    }
+    this.holdBad = bad?.id ?? null;
+    if (bad) s.bad = bad.joints(side);
+    return null;
+  }
+
+  /** the current form problem of a hold (for the voice) */
+  get holdCue(): string | null {
+    return (this.prof.holdChecks ?? []).find((c) => c.id === this.holdBad)?.cue ?? null;
+  }
+
+  private record(f: PoseFrame) {
+    if (f.t - this.traceLast < 80 || this.trace.t.length > 2400) return;
+    this.traceLast = f.t;
+    const pts = f.pts ? upright(f.pts, f.rot) : null;
+    this.trace.t.push(f.t - this.t0);
+    for (const i of TRACE_POINTS) {
+      const p = pts?.[i];
+      if (p && p.v >= 0.5) this.trace.p.push(Math.round(p.x), Math.round(p.y));
+      else this.trace.p.push(-1, -1);
+    }
+  }
+
+  getTrace(): SetTrace {
+    return this.trace;
   }
 
   finish(id: string, at: number): CoachSetResult {
@@ -200,7 +279,25 @@ export class SetAnalyzer {
     }
     if (reps.some((r) => r.holdMs >= 700)) notes.push('היו עצירות באמצע חזרה');
     const unsure = this.prof.rules.filter((r) => reps.length > 0 && reps.every((x) => x.unsure.includes(r.id))).map((r) => r.label);
-    return {
+    const hold: HoldResult | undefined =
+      this.prof.kind === 'hold'
+        ? {
+            ms: Math.round(this.snap.holdMs),
+            goodMs: Math.round(this.snap.goodMs),
+            issues: (this.prof.holdChecks ?? [])
+              .map((c) => ({ id: c.id, label: c.label, ms: Math.round(this.holdIssues.get(c.id) ?? 0) }))
+              .filter((x) => x.ms >= 1000),
+          }
+        : undefined;
+    if (hold && hold.ms >= 20000) {
+      // form in the last third vs the first two thirds is not tracked per time; a simple note
+      if (hold.goodMs / hold.ms < 0.7) notes.push('חלק גדול מהזמן הגוף לא היה בקו ישר');
+    }
+    const res: CoachSetResult = {
+      name: this.prof.he,
+      hold,
+      source: 'live',
+      calibrated: undefined,
       id,
       at,
       ex: this.prof.id,
@@ -218,5 +315,7 @@ export class SetAnalyzer {
       notes,
       cannot: [...this.prof.cannot, ...unsure.map((l) => `${l} (הזיהוי לא היה בטוח מספיק)`)],
     };
+    res.score = setScore(res);
+    return res;
   }
 }

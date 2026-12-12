@@ -372,7 +372,27 @@ object RestTimer {
   private var tts: TextToSpeech? = null
   private var ttsReady = false
   private var ttsFailed = false
-  private val ttsQueue = ArrayList<Triple<String, Boolean, Float>>()
+  private class Say(val text: String, val hp: Boolean, val volume: Float, val rate: Float, val pitch: Float, val voice: String?)
+  private val ttsQueue = ArrayList<Say>()
+  private var defaultVoice: android.speech.tts.Voice? = null
+
+  /** Hebrew voices installed on the phone (names), for the AI coach (1.45.0). Empty until the engine is ready. */
+  fun hebrewVoices(ctx: Context): List<String> {
+    val engine = tts
+    if (engine == null || !ttsReady) {
+      speak(ctx, "", false, 0f) // starts the engine
+      return emptyList()
+    }
+    return try {
+      engine.voices
+        ?.filter { (it.locale.language == "he" || it.locale.language == "iw") && !it.isNetworkConnectionRequired }
+        ?.map { it.name }
+        ?.sorted()
+        ?: emptyList()
+    } catch (e: Exception) {
+      emptyList()
+    }
+  }
 
   /** Speaks if the voice is on (and, when asked, only with headphones). Returns true if it will speak. */
   fun speakIfAllowed(ctx: Context, st: JSONObject, text: String): Boolean {
@@ -384,15 +404,15 @@ object RestTimer {
     return true
   }
 
-  fun speak(ctx: Context, text: String, hp: Boolean, volume: Float) {
+  fun speak(ctx: Context, text: String, hp: Boolean, volume: Float, rate: Float = 1f, pitch: Float = 1f, voice: String? = null) {
     if (ttsFailed) return
     val app = ctx.applicationContext
     main.post {
       if (ttsReady) {
-        speakNow(app, text, hp, volume)
+        if (text.isNotEmpty()) speakNow(app, Say(text, hp, volume, rate, pitch, voice))
         return@post
       }
-      ttsQueue.add(Triple(text, hp, volume))
+      if (text.isNotEmpty()) ttsQueue.add(Say(text, hp, volume, rate, pitch, voice))
       if (tts == null) {
         tts = TextToSpeech(app) { status ->
           main.post {
@@ -410,17 +430,30 @@ object RestTimer {
               return@post
             }
             ttsReady = true
+            defaultVoice = try { engine.voice } catch (e: Exception) { null }
             val q = ArrayList(ttsQueue)
             ttsQueue.clear()
-            for ((t, h, v) in q) speakNow(app, t, h, v)
+            for (x in q) speakNow(app, x)
           }
         }
       }
     }
   }
 
-  private fun speakNow(ctx: Context, text: String, hp: Boolean, volume: Float) {
+  private fun speakNow(ctx: Context, x: Say) {
+    val text = x.text
+    val hp = x.hp
+    val volume = x.volume
     val engine = tts ?: return
+    // the coach may ask for its own speed / pitch / voice; everything else uses the defaults
+    try {
+      engine.setSpeechRate(x.rate)
+      engine.setPitch(x.pitch)
+      val want = x.voice
+      val v = if (!want.isNullOrEmpty()) engine.voices?.firstOrNull { it.name == want } else null
+      if (v != null) engine.setVoice(v) else if (defaultVoice != null && engine.voice != defaultVoice) engine.setVoice(defaultVoice)
+    } catch (e: Exception) {
+    }
     try {
       engine.setAudioAttributes(
         AudioAttributes.Builder()

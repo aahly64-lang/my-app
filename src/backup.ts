@@ -49,6 +49,7 @@ export interface BackupData {
   walks?: import('../modules/geo-alarm').WalkRecord[]; // 🚶 walk mode (1.40.0)
   workoutPlans?: import('./workoutPlan').WorkoutPlan[]; // 1.38.0
   coachSets?: import('./coach/analyzer').CoachSetResult[]; // 1.44.0 (numbers only, no video)
+  coachPrefs?: import('./coach/store').CoachPrefs; // 1.45.0: my own exercises, calibration, voice
 }
 
 const BACKUP_APP_ID = 'avi-personal-board';
@@ -122,6 +123,7 @@ export function parseBackup(raw: string): BackupData | null {
       stepsSettings: parsed.stepsSettings && typeof parsed.stepsSettings === 'object' ? parsed.stepsSettings : undefined,
       workoutPlans: Array.isArray(parsed.workoutPlans) ? parsed.workoutPlans : undefined,
       coachSets: Array.isArray(parsed.coachSets) ? parsed.coachSets : undefined,
+      coachPrefs: parsed.coachPrefs && typeof parsed.coachPrefs === 'object' ? parsed.coachPrefs : undefined,
       walks: Array.isArray(parsed.walks) ? parsed.walks : undefined,
     };
   } catch {

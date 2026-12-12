@@ -250,6 +250,8 @@ type GeoAlarmNative = {
   restState(): string;
   restPreview(optsJson: string): void;
   restSpeak(text: string, volume: number, headphonesOnly: boolean): void;
+  coachSpeak?(text: string, volume: number, rate: number, pitch: number, voice: string): void;
+  coachVoices?(): string[];
   keepScreenOn(on: boolean): void;
   quietNotifications(taskName: string): void;
   cancelRing(id: string): void;
@@ -399,6 +401,9 @@ export const GeoAlarm = {
     }, null),
   restPreview: (opts: RestOpts) => safe(() => native!.restPreview(JSON.stringify(opts)), undefined),
   restSpeak: (text: string, volume: number, headphonesOnly: boolean) => safe(() => native!.restSpeak(text, volume, headphonesOnly), undefined),
+  coachSpeak: (text: string, volume: number, rate: number, pitch: number, voice: string) =>
+    safe(() => (native!.coachSpeak ? native!.coachSpeak(text, volume, rate, pitch, voice) : native!.restSpeak(text, volume, false)), undefined),
+  coachVoices: (): string[] => safe(() => (native!.coachVoices ? native!.coachVoices() : []), []),
   keepScreenOn: (on: boolean) => safe(() => native!.keepScreenOn(on), undefined),
   scheduleRing: (spec: RingSpec) => safe(() => native!.scheduleRing(JSON.stringify(spec)), undefined),
   cancelRing: (id: string) => safe(() => native!.cancelRing(id), undefined),

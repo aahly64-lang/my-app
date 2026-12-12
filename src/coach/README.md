@@ -18,10 +18,16 @@
 | `store.ts` | הגדרות, היסטוריה, שמירה ביומן האימונים |
 | `CoachPane.tsx` / `CoachLive.tsx` / `CoachSummary.tsx` | המסכים |
 | `coachTest.ts` | בדיקות על תנועות מדומות |
+| `score.ts` (1.45.0) | ציון טכניקה 0–100, שיא לתרגיל |
+| `calib.ts` | כיול אישי מסט (נקודת התחלה ועומק משלך, לא פחות מ-70% מהטווח) |
+| `custom.ts` | "תרגיל משלי": לומד מפרק, התחלה ויעד מ-3 חזרות; רק ספירה/טווח/קצב |
+| `workout.ts` | אימון שלם מיום בתוכנית (התאמת שמות לפרופילים, חזרות/שניות) |
+| `video.ts` + `VideoPose.kt` | ניתוח סרטון מהגלריה (MediaMetadataRetriever + MediaPipe VIDEO, CPU) |
+| `SkeletonReplay.tsx` | צפייה חוזרת בהילוך איטי – השלד בלבד (13 נקודות, ~12 פריימים לשנייה), 8 סטים אחרונים |
 
 ## בדיקות
 ```
-npx tsc --outDir /tmp/coach-test --module commonjs --target es2019 --skipLibCheck --strict src/coach/coachTest.ts && node /tmp/coach-test/coachTest.js
+rm -rf /tmp/coach-test && npx tsc --outDir /tmp/coach-test --module commonjs --target es2019 --skipLibCheck --strict --resolveJsonModule --esModuleInterop src/coach/coachTest.ts && node /tmp/coach-test/coach/coachTest.js
 ```
 
 ## איך מוסיפים תרגיל
@@ -41,4 +47,5 @@ npx tsc --outDir /tmp/coach-test --module commonjs --target es2019 --skipLibChec
 - מצלמה אחת: אין עומק אמיתי; זוויות נמדדות במישור התמונה, לכן זווית הצילום חשובה.
 - אדם אחד בתמונה (numPoses=1). מכשירים שמסתירים את הגוף מקשים על הזיהוי.
 - מהצד רואים יד אחת – אין סימטריה בכפיפת מרפקים ובשכיבות סמיכה; מלפנים אין תנועה קדימה/אחורה בהרחקה.
-- הספים הם ברירת מחדל מקצועית, עוד לא מותאמים אישית (כיול – שלב הבא).
+- הספים הם ברירת מחדל מקצועית; מ-1.45.0 אפשר כיול אישי מסט (📐 בסיכום).
+- תרגילים ב-1.45.0: שכיבות סמיכה, כפיפת מרפקים, הרחקת כתפיים, מכרעים, לחיצת כתפיים, חתירה, מתח, מקבילים, הרמה קדמית, כפיפות בטן, פלאנק (החזקה). אין סקוואט – אבי לא עושה.

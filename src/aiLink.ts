@@ -39,6 +39,8 @@ import { doneThisTime, hasRepeat, nextRepeatDue, repeatSummary, scheduleTaskRemi
 import { WorkoutPlan, loadPlans, saveActivePlanId, savePlans } from './workoutPlan';
 import { refreshMorning } from './morning';
 import { daySum, loadStepsSettings } from './steps';
+import { loadCoachSets } from './coach/store';
+import { profileOf } from './coach/profiles';
 
 export const AI_LINK_BASE = 'https://nuceplkxlbtezwslhumj.supabase.co/functions/v1/board';
 const CFG_KEY = '@avi_ailink_v1';
@@ -241,7 +243,26 @@ async function snapshot() {
       floors: w.floors && w.floors > 0 ? w.floors : undefined,
       km_splits_sec: w.splits?.length ? w.splits.map((ms) => Math.round(ms / 1000)) : undefined,
     }));
-  return { task: tasks, list: lists.map((l) => ({ id: l.id, name: l.name })), note: notes, alarm: alarms, exercise, workout, plan, step, walk };
+  // 🎯 AI coach (1.45.0): analysed sets – numbers only (reps, score, what was found), never pictures
+  const coach = (await loadCoachSets()).slice(0, 300).map((x) => ({
+    id: x.id,
+    date: localDateString(new Date(x.at)),
+    time: localStamp(x.at),
+    exercise: x.name || profileOf(x.ex).he,
+    source: x.source === 'video' ? 'gallery video' : 'live camera',
+    reps: x.hold ? undefined : x.reps.length,
+    full_reps: x.hold ? undefined : x.full,
+    partial_reps: x.hold ? undefined : x.partial || undefined,
+    hold_sec: x.hold ? Math.round(x.hold.ms / 1000) : undefined,
+    hold_good_form_sec: x.hold ? Math.round(x.hold.goodMs / 1000) : undefined,
+    technique_score: x.score ?? undefined,
+    goal: x.goal || undefined,
+    avg_rep_sec: x.hold ? undefined : Math.round(x.avgRepMs / 100) / 10,
+    found: [...x.issues.map((i) => `${i.label} (reps ${i.reps.join(',')})`), ...(x.hold?.issues ?? []).map((i) => `${i.label} (${Math.round(i.ms / 1000)} s)`), ...x.notes],
+    weight: x.weight,
+    saved_in_log: !!x.entryId,
+  }));
+  return { task: tasks, list: lists.map((l) => ({ id: l.id, name: l.name })), note: notes, alarm: alarms, exercise, workout, plan, step, walk, coach };
 }
 
 // ------------------------------------------------------------------ documents (1.35.0)

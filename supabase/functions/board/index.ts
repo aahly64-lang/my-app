@@ -72,7 +72,7 @@ interface SyncBody {
   results?: Array<{ id: number; result: string }>;
   reset?: boolean; // "🔄 החלף מפתח": forget everything of this key
 }
-const KINDS = ['task', 'list', 'note', 'alarm', 'exercise', 'workout', 'plan', 'doc', 'step', 'walk']; // steps from 1.40.0 // fitness from 1.34.0, documents from 1.35.0
+const KINDS = ['task', 'list', 'note', 'alarm', 'exercise', 'workout', 'plan', 'doc', 'step', 'walk', 'coach']; // AI coach sets from 1.45.0 // steps from 1.40.0 // fitness from 1.34.0, documents from 1.35.0
 
 async function appSync(req: Request): Promise<Response> {
   const key = req.headers.get('x-board-key');
@@ -335,6 +335,21 @@ const TOOLS = [
       },
     },
     annotations: { readOnlyHint: true, title: 'צעדים' },
+  },
+  {
+    name: 'get_coach_sets',
+    description:
+      'Fitness tab → "🎯 מאמן" (AI coach): sets the phone camera analysed (live or from a gallery video): exercise, reps (full / partial), hold seconds for planks, technique score 0-100 (each rep starts at 100: partial −30, every other problem −12), what was found (e.g. hips sagging in reps 3,4), average rep time, the set goal. Use it to give technique advice and to compare with earlier sets. Default: the last 30 days.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        range: { type: 'string', description: 'today | this_week | last_7_days | last_30_days | this_month | last_90_days | all', default: 'last_30_days' },
+        from: { type: 'string', description: 'optional YYYY-MM-DD, instead of range' },
+        to: { type: 'string', description: 'optional YYYY-MM-DD (inclusive), with from' },
+        exercise: { type: 'string', description: 'only this exercise (name)' },
+      },
+    },
+    annotations: { readOnlyHint: true, title: 'מאמן AI' },
   },
   {
     name: 'get_workout_plan',
@@ -740,6 +755,27 @@ async function callTool(dev: Device, name: string, a: Args, source: string) {
         streak_days: streak,
         best_day_ever: best ? { date: best.date, steps: best.steps } : null,
         walks,
+      });
+    }
+    case 'get_coach_sets': {
+      const all = await items(dev.owner, 'coach');
+      if (!all.length) return text('No coach sets yet: the AI coach is in the app\'s fitness tab (🎯 מאמן), app version 1.45.0+.');
+      const [from, to] = logRange(a, today);
+      let list = all.filter((x) => x.date >= from && x.date <= to);
+      if (a.exercise) {
+        const q = norm(a.exercise);
+        list = list.filter((x) => norm(x.exercise).includes(q));
+      }
+      list.sort((x, y) => String(y.time).localeCompare(String(x.time)));
+      const best = new Map<string, any>();
+      for (const x of all) if (x.technique_score != null && (!best.has(x.exercise) || x.technique_score > best.get(x.exercise).technique_score)) best.set(x.exercise, x);
+      return text({
+        now,
+        from,
+        to,
+        note: 'Camera-based estimates (one phone camera, no depth). Not a medical assessment.',
+        sets: list.map(({ id: _id, ...x }) => x),
+        best_score_per_exercise: [...best.values()].map((x) => ({ exercise: x.exercise, score: x.technique_score, date: x.date, reps: x.reps, hold_sec: x.hold_sec })),
       });
     }
     case 'get_workout_log': {

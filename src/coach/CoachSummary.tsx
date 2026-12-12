@@ -1,13 +1,22 @@
 // Set summary: reps, depth per rep, tempo, what was found, what couldn't be judged, save to the workout log.
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Modal, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { useAppStyles } from '../appStyles';
 import { Palette, useThemedStyles } from '../theme';
 import { useScreenFrame } from '../ui';
-import { CoachSetResult } from './analyzer';
+import { CoachSetResult, SetTrace } from './analyzer';
 import { profileOf } from './profiles';
-import { saveToJournal, updateCoachSet } from './store';
+import { amountText, bestSet, scoreWord } from './score';
+import SkeletonReplay from './SkeletonReplay';
+import { calibFrom } from './calib';
+import { CoachCalib, loadTrace, saveToJournal, updateCoachSet } from './store';
+
+const dayText = (at: number) => {
+  const d = new Date(at);
+  return `${d.getDate()}/${d.getMonth() + 1}`;
+};
+
 
 const sec = (ms: number) => (ms / 1000).toFixed(1);
 
@@ -17,6 +26,11 @@ export default function CoachSummary({
   onChanged,
   onLogChanged,
   onAgain,
+  allSets,
+  calib,
+  onCalibrate,
+  next,
+  restNote,
 }: {
   set: CoachSetResult;
   onClose: () => void;
@@ -24,6 +38,12 @@ export default function CoachSummary({
   onLogChanged: () => void;
   onAgain: () => void;
   active: boolean;
+  allSets: CoachSetResult[];
+  calib?: CoachCalib;
+  onCalibrate: (c: CoachCalib | null) => void;
+  /** full workout: the next set / exercise */
+  next?: { label: string; onPress: () => void } | null;
+  restNote?: string | null;
 }) {
   const styles = useAppStyles();
   const s = useThemedStyles(makeStyles);
@@ -32,6 +52,17 @@ export default function CoachSummary({
   const [weight, setWeight] = useState(set.weight ? String(set.weight) : '');
   const [saved, setSaved] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [trace, setTrace] = useState<SetTrace | null>(null);
+  const [replay, setReplay] = useState(false);
+  const [calibMsg, setCalibMsg] = useState<string | null>(null);
+  useEffect(() => {
+    loadTrace(set.id).then(setTrace);
+  }, [set.id]);
+  const hold = set.hold;
+  const best = bestSet(allSets, set.ex, set.id);
+  const isRecord = set.score != null && (!best || set.score > best.score! || (set.score === best.score && !hold && set.full > best.full));
+  const newCalib = calibFrom(set);
+  const title = set.name || prof.he;
 
   const save = async () => {
     if (busy) return;
@@ -58,13 +89,54 @@ export default function CoachSummary({
       <View style={[s.root, frame.root]}>
         <View style={s.header}>
           <Text style={s.title} numberOfLines={1}>
-            סיכום – {prof.he}
+            סיכום – {title}
           </Text>
           <TouchableOpacity onPress={onClose} hitSlop={12}>
             <Text style={s.close}>✕</Text>
           </TouchableOpacity>
         </View>
         <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: frame.bottomSpace }} keyboardShouldPersistTaps="handled">
+          {restNote ? <Text style={s.restNote}>{restNote}</Text> : null}
+          {set.score != null ? (
+            <View style={[styles.card, s.scoreCard]}>
+              <View style={s.scoreCircle}>
+                <Text style={s.scoreNum}>{set.score}</Text>
+              </View>
+              <View style={styles.flex1}>
+                <Text style={s.scoreTitle}>
+                  ⭐ ציון טכניקה – {scoreWord(set.score)}
+                  {isRecord ? '  🏆 שיא!' : ''}
+                </Text>
+                {best ? (
+                  <Text style={s.line}>
+                    השיא שלך: ציון {best.score} · {amountText(best)} ({dayText(best.at)})
+                    {!hold && set.score != null ? (set.score > best.score! ? ' – עקפת אותו!' : set.score === best.score ? ' – השווית' : ` – חסרים ${best.score! - set.score} נק'`) : ''}
+                  </Text>
+                ) : (
+                  <Text style={s.line}>הסט הראשון שנמדד בתרגיל הזה – מכאן משווים.</Text>
+                )}
+                <Text style={styles.hintText}>{hold ? 'הציון = כמה מהזמן הגוף היה בקו ישר.' : 'כל חזרה מתחילה ב-100: חלקית −30, כל הערה אחרת −12.'}</Text>
+              </View>
+            </View>
+          ) : null}
+          {set.goal || set.source === 'video' || set.calibrated ? (
+            <Text style={s.tags}>
+              {[set.goal ? `🎯 מטרה: ${set.goal}` : '', set.source === 'video' ? '🎞 מסרטון' : '', set.calibrated ? '📐 מכויל אישית' : ''].filter(Boolean).join('  ·  ')}
+            </Text>
+          ) : null}
+          {hold ? (
+            <View style={[styles.card, s.stats]}>
+              <View style={s.stat}>
+                <Text style={s.statNum}>{Math.round(hold.ms / 1000)}</Text>
+                <Text style={s.statLabel}>שניות</Text>
+              </View>
+              <View style={s.stat}>
+                <Text style={s.statNum}>{Math.round(hold.goodMs / 1000)}</Text>
+                <Text style={s.statLabel}>בקו ישר</Text>
+              </View>
+            </View>
+          ) : null}
+          {hold ? null : (<>
           <View style={[styles.card, s.stats]}>
             <View style={s.stat}>
               <Text style={s.statNum}>{set.reps.length}</Text>
@@ -105,10 +177,17 @@ export default function CoachSummary({
             <Text style={s.line}>משך הסט: {Math.round(set.durationMs / 1000)} שנ'</Text>
             <Text style={styles.hintText}>זה זמן התנועה כפי שהמצלמה רואה. מאמץ השריר עצמו לא נמדד.</Text>
           </View>
+          </>)}
 
           <View style={styles.card}>
             <Text style={styles.subTitle}>מה זוהה</Text>
-            {set.issues.length === 0 && set.notes.length === 0 ? <Text style={s.line}>לא זוהו בעיות ✓</Text> : null}
+            {set.issues.length === 0 && set.notes.length === 0 && !hold?.issues.length ? <Text style={s.line}>לא זוהו בעיות ✓</Text> : null}
+            {hold?.issues.map((i) => (
+              <View key={i.id} style={s.row}>
+                <Text style={s.rowMain}>{i.label}</Text>
+                <Text style={s.rowSide}>{Math.round(i.ms / 1000)} שנ'</Text>
+              </View>
+            ))}
             {set.issues.map((i) => (
               <View key={i.id} style={s.row}>
                 <Text style={s.rowMain}>{i.label}</Text>
@@ -152,11 +231,59 @@ export default function CoachSummary({
               </TouchableOpacity>
             </>
           )}
+          {next ? (
+            <TouchableOpacity style={s.mainBtn} onPress={next.onPress}>
+              <Text style={s.mainText} numberOfLines={1}>
+                ▶️ {next.label}
+              </Text>
+            </TouchableOpacity>
+          ) : null}
+          {trace && trace.t.length > 5 ? (
+            <TouchableOpacity style={[s.secBtn, { marginBottom: 10 }]} onPress={() => setReplay(true)}>
+              <Text style={s.secText}>🎞 צפה שוב בהילוך איטי</Text>
+            </TouchableOpacity>
+          ) : null}
+          {newCalib || calib ? (
+            <View style={[styles.card, { marginBottom: 10 }]}>
+              <Text style={styles.subTitle}>📐 כיול אישי</Text>
+              <Text style={styles.hintText}>
+                {calib
+                  ? `מכויל לפי הגוף שלך: ${calib.start}° → ${calib.target}° (ברירת המחדל ${prof.rep.start}° → ${prof.rep.target}°).`
+                  : `לפי הסט הזה הטווח שלך הוא ${newCalib!.start}° → ${newCalib!.target}° (ברירת המחדל ${prof.rep.start}° → ${prof.rep.target}°). כיול משנה מה נחשב "חזרה מלאה" בשבילך.`}
+              </Text>
+              {calibMsg ? <Text style={s.saved}>{calibMsg}</Text> : null}
+              <View style={[styles.row, { marginTop: 8 }]}>
+                {newCalib ? (
+                  <TouchableOpacity
+                    style={[styles.grayBtn, styles.flex1]}
+                    onPress={() => {
+                      onCalibrate(newCalib);
+                      setCalibMsg('✓ מהסט הבא החזרות נמדדות לפי הטווח שלך');
+                    }}
+                  >
+                    <Text style={[styles.grayBtnText, styles.centerText]}>📐 כייל לפי הסט הזה</Text>
+                  </TouchableOpacity>
+                ) : null}
+                {calib ? (
+                  <TouchableOpacity
+                    style={[styles.grayBtn, styles.flex1]}
+                    onPress={() => {
+                      onCalibrate(null);
+                      setCalibMsg('✓ חזרה לברירת המחדל');
+                    }}
+                  >
+                    <Text style={[styles.grayBtnText, styles.centerText]}>↩ בטל כיול</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+            </View>
+          ) : null}
           <TouchableOpacity style={s.secBtn} onPress={onAgain}>
             <Text style={s.secText}>🔁 סט נוסף</Text>
           </TouchableOpacity>
         </ScrollView>
       </View>
+      {replay && trace ? <SkeletonReplay trace={trace} reps={set.reps} title={title} onClose={() => setReplay(false)} /> : null}
     </Modal>
   );
 }
@@ -186,4 +313,10 @@ const makeStyles = (c: Palette) => ({
   mainText: { color: c.onAccent, fontSize: 18, fontWeight: '800' as const },
   secBtn: { borderWidth: 1, borderColor: c.border, borderRadius: 16, minHeight: 50, alignItems: 'center' as const, justifyContent: 'center' as const },
   secText: { color: c.text, fontSize: 15.5, fontWeight: '700' as const },
+  scoreCard: { flexDirection: 'row' as const, alignItems: 'center' as const, gap: 12 },
+  scoreCircle: { width: 64, height: 64, borderRadius: 32, borderWidth: 4, borderColor: c.accent, alignItems: 'center' as const, justifyContent: 'center' as const },
+  scoreNum: { fontSize: 24, fontWeight: '800' as const, color: c.text },
+  scoreTitle: { fontSize: 16, fontWeight: '800' as const, color: c.text, marginBottom: 2 },
+  tags: { textAlign: 'center' as const, color: c.muted, fontSize: 13, marginBottom: 8 },
+  restNote: { textAlign: 'center' as const, color: c.onAccentSoft, backgroundColor: c.accentSoft, borderRadius: 12, padding: 8, overflow: 'hidden' as const, fontSize: 14, fontWeight: '700' as const, marginBottom: 10 },
 });

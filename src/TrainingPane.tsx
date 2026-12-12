@@ -1,3 +1,5 @@
+import { requestCoach } from './coach/store';
+import { profileForName } from './coach/workout';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Alert, Linking, ScrollView, Share, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { useAppStyles } from './appStyles';
@@ -1527,6 +1529,11 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
                       >
                         <Text style={{ fontSize: 16 }}>{own ? '🎬' : '▶️'}</Text>
                       </TouchableOpacity>
+                      {profileForName(e.name, e.en) ? (
+                        <TouchableOpacity onPress={() => requestCoach(profileForName(e.name, e.en)!.id)} hitSlop={6} style={{ paddingHorizontal: 6, paddingVertical: 4 }} accessibilityLabel="מאמן AI">
+                          <Text style={{ fontSize: 16 }}>🎯</Text>
+                        </TouchableOpacity>
+                      ) : null}
                     </View>
                   );
                 })}
@@ -1586,6 +1593,11 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
                     >
                       <Text style={{ fontSize: 16 }}>{exo?.videoId ? '🎬' : '▶️'}</Text>
                     </TouchableOpacity>
+                    {profileForName(e.name, e.en) ? (
+                      <TouchableOpacity onPress={() => requestCoach(profileForName(e.name, e.en)!.id)} hitSlop={6} style={{ paddingHorizontal: 6, paddingVertical: 4 }} accessibilityLabel="מאמן AI">
+                        <Text style={{ fontSize: 16 }}>🎯</Text>
+                      </TouchableOpacity>
+                    ) : null}
                     {exo ? (
                       <TouchableOpacity onPress={() => openLog(exo.id, date)} hitSlop={6} style={{ paddingHorizontal: 8, paddingVertical: 4 }} accessibilityLabel="רשום">
                         <Text style={{ fontSize: 16 }}>{done ? '✏️' : '➕'}</Text>

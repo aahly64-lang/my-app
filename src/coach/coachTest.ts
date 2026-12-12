@@ -2,7 +2,11 @@
 // Run:  npx tsc --outDir /tmp/coach-test --module commonjs --target es2019 --skipLibCheck src/coach/coachTest.ts && node /tmp/coach-test/coachTest.js
 
 import { SetAnalyzer } from './analyzer';
-import { Voice } from './feedback';
+import { learnCustom, customProfile } from './custom';
+import { Voice, secWord } from './feedback';
+import { setScore } from './score';
+import { calibFrom } from './calib';
+import { workoutSteps } from './workout';
 import { OneEuro } from './filter';
 import { angle } from './geometry';
 import { profileOf } from './profiles';
@@ -271,6 +275,104 @@ function raiseFrame(t: number, aL: number, aR: number, lean = 0): PoseFrame {
   off.onRep(1, ['x'], 0);
   off.onEnd(10, 8, 'רד עוד קצת', 5000);
   expect('voice: end-of-set only', quiet, ['הסט הסתיים. 10 חזרות, 8 מלאות. רד עוד קצת']);
+}
+
+// ---------------------------------------------------------------- 1.45.0: score, plank, new exercises, custom, calibration
+{
+  const s = run('pushup', pushSet());
+  // 10 reps: 7 & 10 partial (−30 each), 9 sag (−12) → (8×100 + 2×70 − 12)/10 = 92.8
+  near('score: push-up set', s.score ?? -1, 93, 1);
+  expect('score: recomputed', setScore(s), s.score);
+}
+{
+  // plank: 20 s straight, then 10 s sagging, then up
+  const frames: PoseFrame[] = [];
+  let t = 0;
+  for (let i = 0; i < 30 * 30; i++) frames.push(pushFrame((t += 33), 165, i > 600 ? 0.16 : 0));
+  const s = run('plank', frames);
+  near('plank: held ≈30 s', (s.hold?.ms ?? 0) / 1000, 30, 1.5);
+  near('plank: good form ≈20 s', (s.hold?.goodMs ?? 0) / 1000, 20, 1.5);
+  expect('plank: sag found', s.hold?.issues.map((i) => i.id), ['sag']);
+  near('plank: score ≈67', s.score ?? -1, 67, 4);
+  expect('plank: no reps', s.reps.length, 0);
+}
+{
+  // lunge (side view): knee 170 → 95
+  const lf = (t: number, k: number, lean = 0): PoseFrame => {
+    const hip: [number, number] = [500, 500];
+    const r = (k * Math.PI) / 180;
+    const knee: [number, number] = [500 + 200 * Math.sin((180 - k) * Math.PI / 360), 700 - 0];
+    // place the ankle so that the hip-knee-ankle angle is k
+    const ux = (hip[0] - knee[0]);
+    const uy = (hip[1] - knee[1]);
+    const l = Math.hypot(ux, uy);
+    const ax = knee[0] + (ux * Math.cos(r) - uy * Math.sin(r)) / l * 200;
+    const ay = knee[1] + (ux * Math.sin(r) + uy * Math.cos(r)) / l * 200;
+    const lr = (lean * Math.PI) / 180;
+    const sh: [number, number] = [hip[0] + Math.sin(lr) * 300, hip[1] - Math.cos(lr) * 300];
+    return { t, pts: side(blank(), { Shoulder: sh, Elbow: [sh[0], sh[1] + 150], Wrist: [sh[0], sh[1] + 280], Hip: hip, Knee: knee, Ankle: [ax, ay] }), w: 1000, h: 1000, lum: 120 };
+  };
+  near('lunge generator: knee angle', angle(lf(0, 100).pts![LM.rHip], lf(0, 100).pts![LM.rKnee], lf(0, 100).pts![LM.rAnkle]), 100, 3);
+  const frames: PoseFrame[] = [];
+  let t = 0;
+  hold(170, 800).forEach((a) => frames.push(lf((t += 33), a)));
+  for (let r = 1; r <= 5; r++) {
+    repPath(170, r === 2 ? 135 : 92, 2200).forEach((a) => frames.push(lf((t += 33), a, r === 4 ? 32 : 0)));
+    hold(170, 300).forEach((a) => frames.push(lf((t += 33), a)));
+  }
+  const s = run('lunge', frames);
+  expect('lunge: count', s.reps.length, 5);
+  expect('lunge: partial = rep 2', s.reps.filter((r) => !r.full).map((r) => r.n), [2]);
+  expect('lunge: lean on rep 4', s.issues.find((i) => i.id === 'lean')?.reps, [4]);
+}
+{
+  // my own exercise: learn from 3 push-ups, then count 6 more with the learned profile
+  const frames = pushSet().slice(0, 30 + 3 * 75);
+  const res = learnCustom(frames, 'שכיבה שלי', 'side', 'custom_t');
+  expect('custom: learned', res.ok, true);
+  expect('custom: joint = elbow', res.ex?.joint, 'elbow');
+  const an = new SetAnalyzer(customProfile(res.ex!));
+  for (const f of pushSet()) an.push(f);
+  expect('custom: counts the set', an.finish('c', 0).reps.length >= 8, true);
+  const still: PoseFrame[] = [];
+  for (let i = 0; i < 200; i++) still.push(pushFrame(i * 33, 160 + rnd() * 3));
+  expect('custom: no movement → not learned', learnCustom(still, 'x', 'side', 'c2').ok, false);
+}
+{
+  // calibration from a set whose start position is 150° and depth ≈100°
+  const frames: PoseFrame[] = [];
+  let t = 0;
+  hold(150, 800).forEach((a) => frames.push(pushFrame((t += 33), a)));
+  for (let r = 0; r < 5; r++) {
+    repPath(150, 100, 2000).forEach((a) => frames.push(pushFrame((t += 33), a)));
+    hold(150, 300).forEach((a) => frames.push(pushFrame((t += 33), a)));
+  }
+  const s = run('pushup', frames);
+  const c = calibFrom(s);
+  near('calib: start', c?.start ?? 0, 150, 5);
+  near('calib: target', c?.target ?? 0, 104, 6);
+}
+{
+  expect('secWord 10', secWord(10), 'עשר שניות');
+  expect('secWord 70', secWord(70), 'דקה ועשר שניות');
+  expect('secWord 120', secWord(120), 'שתי דקות');
+  const w = workoutSteps({ name: 'א', exercises: [
+    { name: 'שכיבות סמיכה', sets: 3, reps: '8-12' },
+    { name: 'פלאנק', sets: 2, reps: '30 שניות' },
+    { name: 'סקוואט', sets: 3, reps: '10' },
+  ] });
+  expect('workout: steps', w.steps.length, 5);
+  expect('workout: reps = upper number', w.steps[0].reps, 12);
+  expect('workout: plank seconds', w.steps[3].sec, 30);
+  expect('workout: squat skipped', w.skipped, ['סקוואט']);
+}
+{
+  const said: string[] = [];
+  const v = new Voice('rep', (x) => said.push(x));
+  v.quietCounts = true;
+  v.onRep(1, [], 0);
+  v.onRep(2, ['רד לאט יותר'], 2000);
+  expect('voice: metronome mode says only hints', said, ['רד לאט יותר']);
 }
 
 console.log(`${passed} passed, ${failed} failed`);

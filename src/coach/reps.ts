@@ -42,6 +42,7 @@ export class RepCounter {
   private confN = 0;
   private moveP = 0;
   private moveT = 0;
+  private restA = NaN;
   /** mid-rep pause longer than 2.5 s (not at the turning point) */
   stalled = false;
 
@@ -73,6 +74,7 @@ export class RepCounter {
         if (t - this.readySince >= HOLD_START_MS) {
           this.state = 'ready';
           this.lastStartT = t;
+          this.restA = a;
         }
       } else this.readySince = 0;
       return null;
@@ -80,6 +82,8 @@ export class RepCounter {
     if (this.state === 'ready') {
       if (p < RETURN) {
         this.lastStartT = t;
+        // the start position = the point furthest from the target while waiting
+        if (!Number.isFinite(this.restA) || p < this.progress(this.restA)) this.restA = a;
         return null;
       }
       if (p > LEAVE) {
@@ -123,6 +127,8 @@ export class RepCounter {
     if (p >= RETURN) return null;
     // back at the start position: the rep is complete
     const start = this.lastStartT;
+    const restA = Number.isFinite(this.restA) ? this.restA : this.cfg.start;
+    this.restA = a;
     this.state = 'ready';
     this.readySince = t;
     this.lastStartT = t;
@@ -144,6 +150,7 @@ export class RepCounter {
       peak: this.peak,
       rom: this.maxA - this.minA,
       conf: this.confN ? this.confSum / this.confN : 0,
+      restA,
       samples: this.samples,
     };
   }

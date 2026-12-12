@@ -683,6 +683,14 @@ class GeoAlarmModule : Module() {
       if (!headphonesOnly || hp) RestTimer.speak(context, text, hp, volume.toFloat())
       Unit
     }
+    // 🎯 AI coach voice (1.45.0): own speed, pitch and voice
+    Function("coachSpeak") { text: String, volume: Double, rate: Double, pitch: Double, voice: String ->
+      RestTimer.speak(context, text, RestTimer.headphones(context), volume.toFloat(), rate.toFloat(), pitch.toFloat(), voice.ifEmpty { null })
+      Unit
+    }
+    Function("coachVoices") {
+      RestTimer.hebrewVoices(context)
+    }
     Function("keepScreenOn") { on: Boolean ->
       val activity = appContext.currentActivity
       activity?.runOnUiThread {
