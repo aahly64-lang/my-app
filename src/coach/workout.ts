@@ -1,7 +1,7 @@
 // 🏋️ Full workout from the plan (1.45.0): the plan day's exercises that the camera can coach, set by set.
 
 import { AiPlanDay } from '../aiTools';
-import { ExerciseProfile, allProfiles } from './profiles';
+import { BASE_PROFILES, ExerciseProfile, allProfiles } from './profiles';
 
 export interface WorkoutStep {
   ex: string; // profile id
@@ -12,13 +12,29 @@ export interface WorkoutStep {
   sec?: number; // timed sets ("30 שניות") / holds
 }
 
-/** The profile that coaches a plan exercise, by its Hebrew or English name. */
+/**
+ * The profile that coaches a plan exercise, by its Hebrew or English name (1.46.0: ~230 exercises).
+ * The user's own exercises win; otherwise the most specific match wins (the longest matched text),
+ * so "לחיצת חזה בשיפוע עליון" finds the incline press and not the flat one; a variation beats the
+ * general exercise it comes from ("שכיבות סמיכה יהלום" → diamond, not push-ups).
+ */
+const VARIANT_BONUS = 40;
 export function profileForName(name: string, en?: string): ExerciseProfile | null {
+  let best: ExerciseProfile | null = null;
+  let bestLen = 0;
   for (const p of allProfiles()) {
-    const fits = (n?: string) => !!n && p.match.test(n) && !(p.exclude && p.exclude.test(n));
-    if (fits(name) || fits(en)) return p;
+    for (const n of [name, en]) {
+      if (!n || (p.exclude && p.exclude.test(n))) continue;
+      const m = n.match(p.match);
+      if (!m) continue;
+      const len = (p.custom ? 1000 : BASE_PROFILES.includes(p) ? 0 : VARIANT_BONUS) + m[0].length;
+      if (len > bestLen) {
+        best = p;
+        bestLen = len;
+      }
+    }
   }
-  return null;
+  return best;
 }
 
 function parseReps(r: string): { reps?: number; sec?: number } {

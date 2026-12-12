@@ -9,7 +9,9 @@ import { calibFrom } from './calib';
 import { workoutSteps } from './workout';
 import { OneEuro } from './filter';
 import { angle } from './geometry';
-import { profileOf } from './profiles';
+import { PROFILES, profileOf } from './profiles';
+import { searchProfiles } from './catalog';
+import { profileForName } from './workout';
 import { LM, PoseFrame, Pt } from './types';
 
 let failed = 0;
@@ -373,6 +375,68 @@ function raiseFrame(t: number, aL: number, aR: number, lean = 0): PoseFrame {
   v.onRep(1, [], 0);
   v.onRep(2, ['רד לאט יותר'], 2000);
   expect('voice: metronome mode says only hints', said, ['רד לאט יותר']);
+}
+
+// ---------------------------------------------------------------- 1.46.0: the catalogue
+{
+  expect('catalogue: 200+ exercises', PROFILES.length >= 200, true);
+  expect('catalogue: unique ids', new Set(PROFILES.map((p) => p.id)).size, PROFILES.length);
+  expect('catalogue: old ids kept', ['pushup', 'db_curl', 'lateral_raise', 'lunge', 'shoulder_press', 'db_row', 'pullup', 'dips', 'front_raise', 'crunch', 'plank'].every((id) => profileOf(id).id === id), true);
+  const lost = PROFILES.filter((p) => profileForName(p.he)?.id !== p.id || profileForName(p.en)?.id !== p.id).map((p) => p.id);
+  expect('catalogue: every name finds its own exercise', lost, []);
+  expect('catalogue: no squats', PROFILES.filter((p) => /squat|סקוואט/i.test(p.he + p.en) && !/split|ספליט|bulgarian|בולגרי/i.test(p.en)).map((p) => p.id), []);
+  expect('match: incline press', profileForName('לחיצת חזה בשיפוע עליון עם משקולות')?.id, 'incline_db');
+  expect('match: diamond push-ups', profileForName('שכיבות סמיכה יהלום')?.id, 'pushup_diamond');
+  expect('match: pushdown on the cable', profileForName('פשיטת מרפקים בפולי עליון')?.id, 'pushdown');
+  expect('match: leg curl ≠ biceps curl', profileForName('כפיפת ברכיים בגומייה')?.id, 'leg_curl_band');
+  expect('search: "פולי"', searchProfiles(PROFILES, 'פולי').slice(0, 1).map((p) => p.id), ['pulldown']);
+  expect('search: "כבל יד אחורית" finds pushdowns', searchProfiles(PROFILES, 'כבל יד אחורית').some((p) => p.id === 'pushdown'), true);
+}
+{
+  // bench press (lying, side view): 6 reps, rep 3 half-way
+  const frame = (t: number, theta: number): PoseFrame => {
+    const sh: [number, number] = [300, 600];
+    const el: [number, number] = [300, 450];
+    const r = (theta * Math.PI) / 180;
+    const pts = side(blank(), { Shoulder: sh, Elbow: el, Wrist: [el[0] + 150 * Math.sin(r), el[1] + 150 * Math.cos(r)], Hip: [600, 610], Knee: [750, 560], Ankle: [900, 610] });
+    return { t, pts, w: 1000, h: 1000, lum: 120 };
+  };
+  near('bench frame angle', angle(frame(0, 120).pts![LM.rShoulder], frame(0, 120).pts![LM.rElbow], frame(0, 120).pts![LM.rWrist]), 120, 4);
+  const frames: PoseFrame[] = [];
+  let t = 0;
+  hold(160, 800).forEach((a) => frames.push(frame((t += 33), a)));
+  for (let k = 1; k <= 6; k++) {
+    repPath(160, k === 3 ? 120 : 80, 2200).forEach((a) => frames.push(frame((t += 33), a)));
+    hold(160, 300).forEach((a) => frames.push(frame((t += 33), a)));
+  }
+  const s = run('bench_db', frames);
+  expect('bench press: count', s.reps.length, 6);
+  expect('bench press: shallow rep 3', s.issues.find((i) => i.id === 'shallow')?.reps, [3]);
+}
+{
+  // jumping jacks (front): 12 fast reps
+  const frames: PoseFrame[] = [];
+  let t = 0;
+  hold(25, 800).forEach((a) => frames.push(raiseFrame((t += 33), a, a)));
+  for (let k = 0; k < 12; k++) repPath(25, 150, 700).forEach((a) => frames.push(raiseFrame((t += 33), a, a)));
+  hold(25, 500).forEach((a) => frames.push(raiseFrame((t += 33), a, a)));
+  expect('jumping jacks: count', run('jumping_jacks', frames).reps.length, 12);
+}
+{
+  // wall sit: 20 s at 90°, then 10 s too high (125°)
+  const frame = (t: number, knee: number): PoseFrame => {
+    const kn: [number, number] = [560, 600];
+    const phi = ((180 - knee) * Math.PI) / 180; // thigh points back to the hip, the shin hangs down
+    const pts = side(blank(), { Shoulder: [400, 300], Hip: [400, 600], Knee: kn, Ankle: [kn[0] + 160 * Math.cos(phi), kn[1] + 160 * Math.sin(phi)] });
+    return { t, pts, w: 1000, h: 1000, lum: 120 };
+  };
+  const frames: PoseFrame[] = [];
+  let t = 0;
+  for (let i = 0; i < 600; i++) frames.push(frame((t += 33), 90));
+  for (let i = 0; i < 300; i++) frames.push(frame((t += 33), 125));
+  const s = run('wall_sit', frames);
+  near('wall sit: held ≈30 s', (s.hold?.ms ?? 0) / 1000, 30, 1.5);
+  near('wall sit: good ≈20 s', (s.hold?.goodMs ?? 0) / 1000, 20, 1.5);
 }
 
 console.log(`${passed} passed, ${failed} failed`);

@@ -24,6 +24,13 @@ const PART: Record<number, string> = {
   [LM.rKnee]: 'הברכיים',
   [LM.lAnkle]: 'הקרסוליים',
   [LM.rAnkle]: 'הקרסוליים',
+  [LM.lFoot]: 'כפות הרגליים',
+  [LM.rFoot]: 'כפות הרגליים',
+  [LM.lEar]: 'הראש',
+  [LM.rEar]: 'הראש',
+  [LM.lIndex]: 'האצבעות',
+  [LM.rIndex]: 'האצבעות',
+  [LM.nose]: 'הראש',
 };
 
 const inFrame = (p: Pt, w: number, h: number) => p.x > w * 0.01 && p.x < w * 0.99 && p.y > h * 0.01 && p.y < h * 0.99;

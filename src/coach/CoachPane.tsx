@@ -19,6 +19,7 @@ import CoachSummary from './CoachSummary';
 import { CustomEx, customProfile, learnCustom } from './custom';
 import { CoachLevel, VoiceMode } from './feedback';
 import { analyzeVideo, cancelVideoAnalysis, poseCameraAvailable, poseRelease, poseWarmup, videoAnalysisAvailable } from './PoseCamera';
+import { COACH_GROUPS, MY_GROUP, searchProfiles } from './catalog';
 import { ExerciseProfile, allProfiles, profileOf, registerProfiles, withCalib } from './profiles';
 import { amountText, bestSet } from './score';
 import {
@@ -141,6 +142,8 @@ export default function CoachPane({ active, dataVersion, onLogChanged }: { activ
   const [planId, setPlanId] = useState<string | null>(null);
   const [dayIdx, setDayIdx] = useState<number | null>(null);
   const [wk, setWk] = useState<{ steps: WorkoutStep[]; i: number } | null>(null);
+  const [q, setQ] = useState('');
+  const [openG, setOpenG] = useState<string | null>(null);
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
 
@@ -339,6 +342,36 @@ export default function CoachPane({ active, dataVersion, onLogChanged }: { activ
 
   // ---------------------------------------------------------------- what is shown
   const profs = allProfiles();
+  const builtIn = profs.filter((p) => !p.custom);
+  const customs = profs.filter((p) => p.custom);
+  const found = q.trim() ? searchProfiles(profs, q) : [];
+  const exRow = (p: ExerciseProfile, i: number, top = false) => {
+    const on = p.id === prefs.ex;
+    return (
+      <TouchableOpacity
+        key={(top ? 'top_' : '') + p.id}
+        style={[s.exRow, i > 0 && !on && s.exSep, on && s.exOn]}
+        onPress={() => setP({ ex: p.id })}
+        onLongPress={p.custom ? () => deleteCustom(p.id) : undefined}
+        activeOpacity={0.7}
+      >
+        <View style={s.exIcon}>
+          <Text style={s.exIconText}>{p.icon}</Text>
+        </View>
+        <View style={styles.flex1}>
+          <Text style={s.exName}>{p.he}</Text>
+          <Text style={s.exFocus} numberOfLines={top ? undefined : 1}>
+            {p.focus}
+            {p.equipment ? ` · ${p.equipment}` : ''}
+          </Text>
+        </View>
+        <View style={{ alignItems: 'flex-end', gap: 3 }}>
+          <Text style={s.viewPill}>📷 {p.view === 'side' ? 'מהצד' : 'מלפנים'}</Text>
+          {p.basic || p.custom ? <Text style={s.basicPill}>ספירה</Text> : null}
+        </View>
+      </TouchableOpacity>
+    );
+  };
   const calib = prefs.calib[prefs.ex];
   const prof = withCalib(profileOf(prefs.ex), calib);
   const recent = sets.slice(0, 8);
@@ -353,27 +386,48 @@ export default function CoachPane({ active, dataVersion, onLogChanged }: { activ
     <ScrollView contentContainerStyle={styles.deskContent} keyboardShouldPersistTaps="handled">
       <View style={styles.card}>
         <Text style={styles.subTitle}>איזה תרגיל?</Text>
-        {profs.map((p, i) => {
-          const on = p.id === prefs.ex;
-          return (
-            <TouchableOpacity
-              key={p.id}
-              style={[s.exRow, i > 0 && !on && s.exSep, on && s.exOn]}
-              onPress={() => setP({ ex: p.id })}
-              onLongPress={p.custom ? () => deleteCustom(p.id) : undefined}
-              activeOpacity={0.7}
-            >
-              <View style={s.exIcon}>
-                <Text style={s.exIconText}>{p.icon}</Text>
-              </View>
-              <View style={styles.flex1}>
-                <Text style={s.exName}>{p.he}</Text>
-                <Text style={s.exFocus}>{p.focus}</Text>
-              </View>
-              <Text style={s.viewPill}>📷 {p.view === 'side' ? 'מהצד' : 'מלפנים'}</Text>
-            </TouchableOpacity>
-          );
-        })}
+        <Text style={s.selLabel}>נבחר:</Text>
+        {exRow(prof, 0, true)}
+        <TextInput
+          style={[styles.input, { marginTop: 10 }]}
+          value={q}
+          onChangeText={setQ}
+          placeholder={`🔍 חפש מתוך ${builtIn.length} תרגילים`}
+          placeholderTextColor={c.muted}
+          returnKeyType="search"
+        />
+        {q.trim() ? (
+          found.length ? (
+            <View style={{ marginTop: 4 }}>
+              {found.slice(0, 40).map((p, i) => exRow(p, i))}
+              {found.length > 40 ? <Text style={styles.hintText}>ועוד {found.length - 40} – כתוב מילה נוספת כדי לצמצם.</Text> : null}
+            </View>
+          ) : (
+            <Text style={[styles.hintText, { marginTop: 8 }]}>לא מצאתי „{q.trim()}”. אפשר ללמד את המאמן תרגיל משלך – „➕ תרגיל משלי” למטה.</Text>
+          )
+        ) : (
+          <View style={{ marginTop: 6 }}>
+            {[...COACH_GROUPS, ...(customs.length ? [MY_GROUP] : [])].map((g) => {
+              const list = g === MY_GROUP ? customs : builtIn.filter((p) => p.group === g);
+              const open = openG === g;
+              const here = list.some((p) => p.id === prefs.ex);
+              return (
+                <View key={g}>
+                  <TouchableOpacity style={s.groupHead} onPress={() => setOpenG(open ? null : g)} activeOpacity={0.7}>
+                    <Text style={s.groupName}>
+                      {g}
+                      {here ? ' •' : ''}
+                    </Text>
+                    <Text style={s.groupCount}>{list.length}</Text>
+                    <Text style={s.groupArrow}>{open ? '▴' : '▾'}</Text>
+                  </TouchableOpacity>
+                  {open ? list.map((p, i) => exRow(p, i)) : null}
+                </View>
+              );
+            })}
+          </View>
+        )}
+        <Text style={[styles.hintText, { marginTop: 6 }]}>„ספירה” = רק ספירה, טווח וקצב. בשאר יש גם הערות טכניקה לתרגיל.</Text>
         {teach ? (
           <View style={s.teachBox}>
             <Text style={s.exName}>⭐ תרגיל משלי</Text>
@@ -726,6 +780,12 @@ export default function CoachPane({ active, dataVersion, onLogChanged }: { activ
 const makeStyles = (c: Palette) => ({
   exRow: { flexDirection: 'row' as const, alignItems: 'center' as const, gap: 10, paddingVertical: 10, paddingHorizontal: 8, marginHorizontal: -8, borderRadius: 14, borderWidth: 2, borderColor: 'transparent' },
   exSep: { borderTopWidth: 1, borderTopColor: c.borderSoft },
+  selLabel: { fontSize: 12.5, color: c.muted, marginBottom: 2 },
+  groupHead: { flexDirection: 'row' as const, alignItems: 'center' as const, gap: 8, paddingVertical: 12, borderTopWidth: 1, borderTopColor: c.borderSoft },
+  groupName: { flex: 1, fontSize: 16, fontWeight: '700' as const, color: c.text },
+  groupCount: { fontSize: 13, color: c.muted, backgroundColor: c.subtle, borderRadius: 10, paddingHorizontal: 8, paddingVertical: 2, overflow: 'hidden' as const },
+  groupArrow: { fontSize: 16, color: c.muted, width: 18, textAlign: 'center' as const },
+  basicPill: { fontSize: 11, color: c.muted, backgroundColor: c.subtle, borderRadius: 8, paddingHorizontal: 7, paddingVertical: 2, overflow: 'hidden' as const },
   exOn: { borderColor: c.accent },
   exIcon: { width: 44, height: 44, borderRadius: 12, backgroundColor: c.subtle, alignItems: 'center' as const, justifyContent: 'center' as const },
   exIconText: { fontSize: 22 },

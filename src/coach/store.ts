@@ -15,6 +15,7 @@ import {
 import { CoachSetResult, SetTrace } from './analyzer';
 import type { CustomEx } from './custom';
 import { CoachLevel, VoiceMode } from './feedback';
+import { journalGroup } from './catalog';
 import { profileOf } from './profiles';
 
 export const COACH_PREFS_KEY = '@avi_coach_prefs_v1';
@@ -138,7 +139,7 @@ export async function saveToJournal(s: CoachSetResult, weight?: number): Promise
   let e: Exercise | undefined = ex.find((x) => x.name.trim() === own) ?? ex.find((x) => fits(x.name)) ?? ex.find((x) => fits(x.en));
   let created = false;
   if (!e) {
-    e = { id: newId(), name: s.name || prof.he, group: prof.group, en: prof.en, createdAt: Date.now() };
+    e = { id: newId(), name: s.name || prof.he, group: journalGroup(prof.group), en: prof.en, createdAt: Date.now() };
     await saveExercises([...ex, e]);
     created = true;
   }
