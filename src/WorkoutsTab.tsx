@@ -6,6 +6,7 @@ import { useTheme } from './theme';
 import { PopupShell, confirm } from './ui';
 import TrainingPane from './TrainingPane';
 import NutritionPane from './NutritionPane';
+import CoachPane from './coach/CoachPane';
 import {
   WorkoutGroup,
   WorkoutLink,
@@ -807,7 +808,7 @@ function VideosPane({ dataVersion, shared, onSharedUsed, active = true }: Props)
   }
 }
 
-type Mode = 'train' | 'videos' | 'food';
+type Mode = 'train' | 'videos' | 'food' | 'coach';
 
 /** Fitness tab: "אימונים" (training log) and "סרטונים" (the video library). Both stay mounted. */
 function WorkoutsTab(props: Props) {
@@ -815,8 +816,11 @@ function WorkoutsTab(props: Props) {
   const { active = true, shared } = props;
   const [mode, setMode] = useState<Mode>('train');
   const [foodSeen, setFoodSeen] = useState(false); // built on first visit
+  const [coachSeen, setCoachSeen] = useState(false);
+  const [logBump, setLogBump] = useState(0); // the coach saved a set: the training log reloads
   useEffect(() => {
     if (mode === 'food') setFoodSeen(true);
+    if (mode === 'coach') setCoachSeen(true);
   }, [mode]);
   // A shared link goes to the video library.
   useEffect(() => {
@@ -826,18 +830,21 @@ function WorkoutsTab(props: Props) {
     ['train', '🏋️ אימונים'],
     ['videos', '🎬 סרטונים'],
     ['food', '🥗 תזונה'],
+    ['coach', '🎯 מאמן'],
   ];
   return (
     <View style={styles.flex1}>
       <View style={[styles.row, { paddingHorizontal: 16, paddingTop: 10, marginBottom: 0 }]}>
         {tabs.map(([m, label]) => (
           <TouchableOpacity key={m} style={[styles.segment, mode === m && styles.segmentOn]} onPress={() => setMode(m)}>
-            <Text style={[styles.segmentText, mode === m && styles.segmentTextOn]}>{label}</Text>
+            <Text style={[styles.segmentText, mode === m && styles.segmentTextOn]} numberOfLines={1} adjustsFontSizeToFit>
+              {label}
+            </Text>
           </TouchableOpacity>
         ))}
       </View>
       <View style={[styles.flex1, mode !== 'train' && { display: 'none' }]}>
-        <TrainingPane active={active && mode === 'train'} dataVersion={props.dataVersion} />
+        <TrainingPane active={active && mode === 'train'} dataVersion={props.dataVersion + logBump} />
       </View>
       <View style={[styles.flex1, mode !== 'videos' && { display: 'none' }]}>
         <VideosPane {...props} active={active && mode === 'videos'} />
@@ -845,6 +852,11 @@ function WorkoutsTab(props: Props) {
       {foodSeen ? (
         <View style={[styles.flex1, mode !== 'food' && { display: 'none' }]}>
           <NutritionPane active={active && mode === 'food'} dataVersion={props.dataVersion} />
+        </View>
+      ) : null}
+      {coachSeen ? (
+        <View style={[styles.flex1, mode !== 'coach' && { display: 'none' }]}>
+          <CoachPane active={active && mode === 'coach'} dataVersion={props.dataVersion} onLogChanged={() => setLogBump((n) => n + 1)} />
         </View>
       ) : null}
     </View>
