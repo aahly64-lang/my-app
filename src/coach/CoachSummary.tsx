@@ -1,7 +1,8 @@
 // Set summary: reps, depth per rep, tempo, what was found, what couldn't be judged, save to the workout log.
 
 import React, { useEffect, useState } from 'react';
-import { Modal, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { PaneModal as Modal } from '../perf';
 import { useAppStyles } from '../appStyles';
 import { Palette, useThemedStyles } from '../theme';
 import { useScreenFrame } from '../ui';

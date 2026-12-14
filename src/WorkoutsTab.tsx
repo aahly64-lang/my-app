@@ -4,6 +4,7 @@ import DraggableFlatList, { RenderItemParams, ScaleDecorator } from 'react-nativ
 import { useAppStyles } from './appStyles';
 import { useTheme } from './theme';
 import { PopupShell, confirm } from './ui';
+import { ShownScope } from './perf';
 import TrainingPane from './TrainingPane';
 import NutritionPane from './NutritionPane';
 import CoachPane from './coach/CoachPane';
@@ -859,19 +860,27 @@ function WorkoutsTab(props: Props) {
         ))}
       </View>
       <View style={[styles.flex1, mode !== 'train' && { display: 'none' }]}>
-        <TrainingPane active={active && mode === 'train'} dataVersion={props.dataVersion + logBump} />
+        <ShownScope shown={mode === 'train'}>
+          <TrainingPane active={active && mode === 'train'} dataVersion={props.dataVersion + logBump} />
+        </ShownScope>
       </View>
       <View style={[styles.flex1, mode !== 'videos' && { display: 'none' }]}>
-        <VideosPane {...props} active={active && mode === 'videos'} />
+        <ShownScope shown={mode === 'videos'}>
+          <VideosPane {...props} active={active && mode === 'videos'} />
+        </ShownScope>
       </View>
       {foodSeen ? (
         <View style={[styles.flex1, mode !== 'food' && { display: 'none' }]}>
-          <NutritionPane active={active && mode === 'food'} dataVersion={props.dataVersion} />
+          <ShownScope shown={mode === 'food'}>
+            <NutritionPane active={active && mode === 'food'} dataVersion={props.dataVersion} />
+          </ShownScope>
         </View>
       ) : null}
       {coachSeen ? (
         <View style={[styles.flex1, mode !== 'coach' && { display: 'none' }]}>
-          <CoachPane active={active && mode === 'coach'} dataVersion={props.dataVersion} onLogChanged={() => setLogBump((n) => n + 1)} />
+          <ShownScope shown={mode === 'coach'}>
+            <CoachPane active={active && mode === 'coach'} dataVersion={props.dataVersion} onLogChanged={() => setLogBump((n) => n + 1)} />
+          </ShownScope>
         </View>
       ) : null}
     </View>

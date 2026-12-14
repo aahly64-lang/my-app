@@ -1,7 +1,8 @@
 // Live camera screen of the AI coach: skeleton, angles, rep counter, hints, voice.
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { PaneModal as Modal } from '../perf';
 import { GeoAlarm } from '../../modules/geo-alarm';
 import { newId } from '../storage';
 import { useTheme, withFonts } from '../theme';

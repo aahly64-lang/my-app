@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, Keyboard, Modal, ScrollView, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
+import { Alert, Keyboard, ScrollView, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
+import { PaneModal as Modal } from './perf';
 import { useAppStyles } from './appStyles';
 import { DAY_LETTERS, displayYMD, hhmm, parseHHMM, pickDate, pickTimeWheels } from './pickers';
 import { localDateString } from './storage';

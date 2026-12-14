@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, FlatList, Modal, SafeAreaView, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Alert, FlatList, SafeAreaView, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { PaneModal as Modal } from './perf';
 import * as FileSystem from 'expo-file-system';
 import { DocEntry, GeoAlarm } from '../modules/geo-alarm';
 import { useAppStyles } from './appStyles';

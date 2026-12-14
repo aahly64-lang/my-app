@@ -2,7 +2,8 @@
 // (no picture is ever saved). Play at ½ or ¼ speed, jump to a rep, loop one rep.
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Modal, ScrollView, Text, TouchableOpacity, View, useWindowDimensions } from 'react-native';
+import { ScrollView, Text, TouchableOpacity, View, useWindowDimensions } from 'react-native';
+import { PaneModal as Modal } from '../perf';
 import { useAppStyles } from '../appStyles';
 import { Palette, useTheme, useThemedStyles } from '../theme';
 import { useScreenFrame } from '../ui';

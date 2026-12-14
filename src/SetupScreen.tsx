@@ -1,10 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { tabTimings } from './perf';
+import { tabTimings, PaneModal as Modal } from './perf';
 
 import {
   Alert,
   AppState,
-  Modal,
   SafeAreaView,
   ScrollView,
   StyleSheet,

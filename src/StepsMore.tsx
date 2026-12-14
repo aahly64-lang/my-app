@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { Alert, Linking, Modal, Share, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, Linking, Share, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { PaneModal as Modal } from './perf';
 import MapView, { Marker, Polyline, PROVIDER_GOOGLE } from 'react-native-maps';
 import { GeoAlarm, WalkRecord } from '../modules/geo-alarm';
 import { useAppStyles } from './appStyles';

@@ -5,13 +5,13 @@ import {
   AppState,
   I18nManager,
   LayoutChangeEvent,
-  Modal,
   Switch,
   Text,
   TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
+import { PaneModal as Modal } from './perf';
 import { useScreenFrame } from './ui';
 import { Gesture, GestureDetector, GestureHandlerRootView, ScrollView } from 'react-native-gesture-handler';
 import * as DocumentPicker from 'expo-document-picker';

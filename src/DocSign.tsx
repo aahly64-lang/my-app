@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Image, Modal, PixelRatio, Text, TouchableOpacity, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, Alert, Image, PixelRatio, Text, TouchableOpacity, View, useWindowDimensions } from 'react-native';
+import { PaneModal as Modal } from './perf';
 import { WebView } from 'react-native-webview';
 import * as FileSystem from 'expo-file-system';
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';

@@ -6,7 +6,6 @@ import {
   Animated,
   AppState,
   Easing,
-  Modal,
   ScrollView,
   StyleSheet,
   Switch,
@@ -16,6 +15,7 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
+import { PaneModal as Modal } from './perf';
 import { Feather } from '@expo/vector-icons';
 import { GeoAlarm, RestNativeState } from '../modules/geo-alarm';
 import { useAppStyles } from './appStyles';

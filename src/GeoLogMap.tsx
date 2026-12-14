@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { PaneModal as Modal } from './perf';
 import { useScreenFrame } from './ui';
 import MapView, { Circle, MapType, Marker, PROVIDER_GOOGLE } from 'react-native-maps';
 import { AlarmArea, GeoLogEntry } from './storage';

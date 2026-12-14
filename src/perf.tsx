@@ -1,6 +1,25 @@
 // Speed helpers for the main screen (1.16.2): keep hidden parts from re-drawing, and measure tab switches.
-import React, { useEffect, useRef } from 'react';
-import { View } from 'react-native';
+import React, { createContext, useContext, useEffect, useRef } from 'react';
+import { Modal, ModalProps, View } from 'react-native';
+
+/**
+ * Is the page this sits in shown? (1.47.1) A popup (RN Modal) inside a hidden tab used to stay on screen
+ * as an empty grey backdrop (its content is laid out under display:none). PaneModal hides it with its tab;
+ * it comes back as it was when the tab is shown again.
+ */
+export const PaneShown = createContext(true);
+
+/** Wraps a page that can be hidden (display:none) – popups inside it hide with it. */
+export function ShownScope({ shown, children }: { shown: boolean; children: React.ReactNode }) {
+  const parent = useContext(PaneShown);
+  return <PaneShown.Provider value={parent && shown}>{children}</PaneShown.Provider>;
+}
+
+/** RN Modal that is shown only while its tab / sub-tab is shown. */
+export function PaneModal(props: ModalProps) {
+  const shown = useContext(PaneShown);
+  return <Modal {...props} visible={(props.visible ?? true) && shown} />;
+}
 
 /**
  * A main tab's page. Built on the first visit, then kept (hidden) in the background.
@@ -16,7 +35,11 @@ export const Pane = React.memo(
       first.current = false;
       requestAnimationFrame(() => recordTabShown(name, wasFirst));
     }, [active]);
-    return <View style={active ? { flex: 1 } : { display: 'none' }}>{children}</View>;
+    return (
+      <View style={active ? { flex: 1 } : { display: 'none' }}>
+        <ShownScope shown={active}>{children}</ShownScope>
+      </View>
+    );
   },
   (a, b) => !a.active && !b.active
 );

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Keyboard, Modal, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Alert, Keyboard, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { PaneModal as Modal } from './perf';
 import { AI_SETUP_MSG, aiAvailable, aiNoteItems, aiNoteText } from './aiTools';
 import { htmlToPlain, plainToHtml } from './richNote';
 import { loadTasks, newId, saveTasks } from './storage';

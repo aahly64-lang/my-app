@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Alert, Linking, Modal, PermissionsAndroid, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { Alert, Linking, PermissionsAndroid, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { PaneModal as Modal } from './perf';
 import { GeoAlarm, StepsSensorInfo, WalkRecord } from '../modules/geo-alarm';
 import { useAppStyles } from './appStyles';
 import { localDateString } from './storage';

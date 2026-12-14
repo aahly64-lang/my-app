@@ -5,7 +5,8 @@
 
 import * as ImagePicker from 'expo-image-picker';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Linking, Modal, ScrollView, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Alert, Linking, ScrollView, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { PaneModal as Modal } from '../perf';
 import { GeoAlarm } from '../../modules/geo-alarm';
 import { useAppStyles } from '../appStyles';
 import { GOAL_REST, loadRestSettings, startRest } from '../restTimer';

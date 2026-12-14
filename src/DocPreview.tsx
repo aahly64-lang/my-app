@@ -4,13 +4,13 @@ import {
   Animated,
   FlatList,
   Image,
-  Modal,
   PixelRatio,
   Text,
   TouchableOpacity,
   View,
   useWindowDimensions,
 } from 'react-native';
+import { PaneModal as Modal } from './perf';
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
 import { DocEntry, GeoAlarm, PreviewPic } from '../modules/geo-alarm';
 import { Palette, useThemedStyles } from './theme';

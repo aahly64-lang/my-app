@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Modal, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Alert, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { PaneModal as Modal } from './perf';
 import { Feather } from '@expo/vector-icons';
 import { useScreenFrame } from './ui';
 import { useAppStyles } from './appStyles';
