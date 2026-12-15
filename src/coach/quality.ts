@@ -67,7 +67,7 @@ export function assessQuality(f: PoseFrame, prof: ExerciseProfile, prevSide: Sid
   const hipMid = { x: (pts[LM.lHip].x + pts[LM.rHip].x) / 2, y: (pts[LM.lHip].y + pts[LM.rHip].y) / 2, z: 0, v: 1 };
   const shMid = { x: (pts[LM.lShoulder].x + pts[LM.rShoulder].x) / 2, y: (pts[LM.lShoulder].y + pts[LM.rShoulder].y) / 2, z: 0, v: 1 };
   const torso = dist(hipMid, shMid);
-  if (torso > 0) {
+  if (torso > 0 && !prof.anyView) {
     const ratio = sh / torso;
     if (prof.view === 'side' && ratio > 0.6) return { ok: false, msg: 'נדרש צילום מהצד – סובב את הגוף או את הטלפון', side, conf };
     if (prof.view === 'front' && ratio < 0.4) return { ok: false, msg: 'עמוד עם הפנים למצלמה', side, conf };

@@ -27,7 +27,9 @@ export function profileForName(name: string, en?: string): ExerciseProfile | nul
       if (!n || (p.exclude && p.exclude.test(n))) continue;
       const m = n.match(p.match);
       if (!m) continue;
-      const len = (p.custom ? 1000 : BASE_PROFILES.includes(p) ? 0 : VARIANT_BONUS) + m[0].length;
+      // 1.48.0: "TRX" in the name → the TRX version, not the gym one with the same movement
+      const trx = /\btrx\b/i.test(n) ? (p.equipment === 'TRX' ? 30 : -30) : 0;
+      const len = (p.custom ? 1000 : BASE_PROFILES.includes(p) ? 0 : VARIANT_BONUS) + m[0].length + trx;
       if (len > bestLen) {
         best = p;
         bestLen = len;

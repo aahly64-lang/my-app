@@ -8,7 +8,8 @@ import { newId } from '../storage';
 import { useTheme, withFonts } from '../theme';
 import { CoachSetResult, SetAnalyzer, Snap } from './analyzer';
 import { Voice, VoiceMode, countWord } from './feedback';
-import PoseCamera, { PoseEvent, PoseStatus } from './PoseCamera';
+import PoseCamera, { PoseEvent, PoseStatus, videoSaveAvailable } from './PoseCamera';
+import { addVideo, discardVideo, plainPath, videoFile } from './videos';
 import { ExerciseProfile, phaseWords } from './profiles';
 import { CoachPrefs, addCoachSet, saveTrace } from './store';
 import { PoseFrame, Pt } from './types';
@@ -72,6 +73,12 @@ export default function CoachLive({
 }) {
   const c = useTheme();
   const an = useRef(new SetAnalyzer(prof)).current;
+  // 🎥 1.48.0: the set's id is known from the start, so the video file has the same name
+  const setId = useRef(newId()).current;
+  const wantVideo = !!prefs.saveVideo && videoSaveAvailable && !learn;
+  an.keepVideo = wantVideo;
+  const [rec, setRec] = useState<'off' | 'on' | 'no'>('off');
+  const recRef = useRef(false);
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
   const speak = useCallback((t: string) => {
@@ -194,8 +201,9 @@ export default function CoachLive({
       onLearned?.(learnFrames.current);
       return;
     }
-    const r = an.finish(newId(), Date.now());
+    const r = an.finish(setId, Date.now());
     if (hold ? !r.hold || r.hold.ms < 2000 : !r.reps.length) {
+      if (recRef.current) discardVideo(setId);
       onClose();
       return;
     }
@@ -205,7 +213,12 @@ export default function CoachLive({
     if (calibrated) r.calibrated = true;
     if (hold) voice.onHoldEnd(Math.round(r.hold!.ms / 1000), Date.now());
     else voice.onEnd(r.reps.length, r.full, r.issues.length ? prof.rules.find((x) => x.id === r.issues[0].id)?.cue ?? null : null, Date.now());
-    Promise.all([addCoachSet(r), saveTrace(r.id, an.getTrace())]).then(() => onDone(r));
+    const lo = Math.min(prof.rep.start, prof.rep.target) - 25;
+    const hi = Math.max(prof.rep.start, prof.rep.target) + 25;
+    const vid = recRef.current
+      ? addVideo({ id: r.id, at: r.at, title: r.name || prof.he, ex: prof.id }, { trace: an.getVideoTrace(), reps: r.reps, hold, lo, hi }).catch(() => {})
+      : Promise.resolve();
+    Promise.all([addCoachSet(r), saveTrace(r.id, an.getTrace()), vid]).then(() => onDone(r));
   };
   const finishRef = useRef(finish);
   finishRef.current = finish;
@@ -214,10 +227,20 @@ export default function CoachLive({
     if (an.snap.count > 0)
       Alert.alert('סיום', 'לשמור את הסט שנספר?', [
         { text: 'המשך', style: 'cancel' },
-        { text: 'בלי לשמור', style: 'destructive', onPress: onClose },
+        {
+          text: 'בלי לשמור',
+          style: 'destructive',
+          onPress: () => {
+            if (recRef.current) discardVideo(setId);
+            onClose();
+          },
+        },
         { text: '✓ שמור', onPress: finish },
       ]);
-    else onClose();
+    else {
+      if (recRef.current) discardVideo(setId);
+      onClose();
+    }
   };
 
   const togglePause = () => {
@@ -258,7 +281,16 @@ export default function CoachLive({
           labels={labels}
           bad={bad}
           onPose={onPose}
-          onStatus={(e) => setStatus(e.nativeEvent)}
+          video={wantVideo}
+          recordTo={wantVideo && camOn && !doneRef.current ? plainPath(videoFile(setId)) : ''}
+          onStatus={(e) => {
+            const st0 = e.nativeEvent;
+            if (st0.state === 'recording') {
+              recRef.current = true;
+              setRec('on');
+            } else if (st0.state === 'novideo') setRec('no');
+            else setStatus(st0);
+          }}
         />
 
         <View style={st.top}>
@@ -271,8 +303,19 @@ export default function CoachLive({
                 {prof.he}
               </Text>
             </View>
-            <View style={[st.statusChip, { backgroundColor: seen ? 'rgba(31,122,58,0.85)' : 'rgba(200,40,30,0.85)' }]}>
-              <Text style={st.statusText}>{seen ? '✓ רואה אותך' : '⚠️ לא רואה'}</Text>
+            <View style={st.statusRow}>
+              <View style={[st.statusChip, { backgroundColor: seen ? 'rgba(31,122,58,0.85)' : 'rgba(200,40,30,0.85)' }]}>
+                <Text style={st.statusText}>{seen ? '✓ רואה אותך' : '⚠️ לא רואה'}</Text>
+              </View>
+              {rec === 'on' ? (
+                <View style={[st.statusChip, { backgroundColor: 'rgba(0,0,0,0.62)' }]}>
+                  <Text style={st.statusText}>🔴 מקליט</Text>
+                </View>
+              ) : rec === 'no' && wantVideo ? (
+                <View style={[st.statusChip, { backgroundColor: 'rgba(0,0,0,0.62)' }]}>
+                  <Text style={st.statusText}>🎥 הטלפון לא מקליט יחד עם הזיהוי – רק שלד</Text>
+                </View>
+              ) : null}
             </View>
           </View>
           <TouchableOpacity style={st.chip} onPress={() => onPrefs({ front: !prefs.front })} hitSlop={10}>
@@ -353,6 +396,7 @@ const st = StyleSheet.create(withFonts({
   top: { position: 'absolute', top: 44, start: 12, end: 12, flexDirection: 'row', gap: 8, alignItems: 'flex-start' },
   topMid: { flex: 1, minWidth: 0, alignItems: 'center', gap: 4 },
   nameChip: { maxWidth: '100%' },
+  statusRow: { flexDirection: 'row', gap: 6, flexWrap: 'wrap', justifyContent: 'center' },
   statusChip: { borderRadius: 10, paddingHorizontal: 9, paddingVertical: 3 },
   statusText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
   chip: { backgroundColor: 'rgba(0,0,0,0.62)', borderRadius: 14, paddingHorizontal: 12, paddingVertical: 8 },

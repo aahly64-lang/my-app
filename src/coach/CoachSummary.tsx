@@ -10,6 +10,8 @@ import { CoachSetResult, SetTrace } from './analyzer';
 import { profileOf } from './profiles';
 import { amountText, bestSet, scoreWord } from './score';
 import SkeletonReplay from './SkeletonReplay';
+import CoachVideo from './CoachVideo';
+import { hasVideo } from './videos';
 import { calibFrom } from './calib';
 import { CoachCalib, loadTrace, saveToJournal, updateCoachSet } from './store';
 
@@ -56,8 +58,11 @@ export default function CoachSummary({
   const [trace, setTrace] = useState<SetTrace | null>(null);
   const [replay, setReplay] = useState(false);
   const [calibMsg, setCalibMsg] = useState<string | null>(null);
+  const [vid, setVid] = useState(false);
+  const [watch, setWatch] = useState(false);
   useEffect(() => {
     loadTrace(set.id).then(setTrace);
+    hasVideo(set.id).then(setVid);
   }, [set.id]);
   const hold = set.hold;
   const best = bestSet(allSets, set.ex, set.id);
@@ -239,6 +244,11 @@ export default function CoachSummary({
               </Text>
             </TouchableOpacity>
           ) : null}
+          {vid ? (
+            <TouchableOpacity style={[s.secBtn, { marginBottom: 10 }]} onPress={() => setWatch(true)}>
+              <Text style={s.secText}>🎥 צפה בסרטון של הסט (עם השלד)</Text>
+            </TouchableOpacity>
+          ) : null}
           {trace && trace.t.length > 5 ? (
             <TouchableOpacity style={[s.secBtn, { marginBottom: 10 }]} onPress={() => setReplay(true)}>
               <Text style={s.secText}>🎞 צפה שוב בהילוך איטי</Text>
@@ -284,6 +294,7 @@ export default function CoachSummary({
           </TouchableOpacity>
         </ScrollView>
       </View>
+      {watch ? <CoachVideo id={set.id} title={title} onClose={() => setWatch(false)} onDeleted={() => setVid(false)} /> : null}
       {replay && trace ? <SkeletonReplay trace={trace} reps={set.reps} title={title} onClose={() => setReplay(false)} /> : null}
     </Modal>
   );

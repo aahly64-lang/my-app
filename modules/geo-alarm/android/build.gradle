@@ -37,6 +37,7 @@ dependencies {
   implementation "androidx.camera:camera-camera2:1.4.0"
   implementation "androidx.camera:camera-lifecycle:1.4.0"
   implementation "androidx.camera:camera-view:1.4.0"
+  implementation "androidx.camera:camera-video:1.4.0" // 1.48.0: save the set as a video
   implementation "com.google.mediapipe:tasks-vision:0.10.26"
   // password-protected PDF when sharing
   // (only password encryption is used: the certificate / signing parts of BouncyCastle are left out)

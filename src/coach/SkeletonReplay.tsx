@@ -2,7 +2,7 @@
 // (no picture is ever saved). Play at ½ or ¼ speed, jump to a rep, loop one rep.
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ScrollView, Text, TouchableOpacity, View, useWindowDimensions } from 'react-native';
+import { I18nManager, ScrollView, Text, TouchableOpacity, View, useWindowDimensions } from 'react-native';
 import { PaneModal as Modal } from '../perf';
 import { useAppStyles } from '../appStyles';
 import { Palette, useTheme, useThemedStyles } from '../theme';
@@ -26,6 +26,8 @@ const BONES: [number, number][] = [
 ];
 const N = TRACE_POINTS.length;
 const SPEEDS = [1, 0.5, 0.25];
+/** 1.48.0: the app is forced RTL, where "left" is the right edge – without this the replay was mirrored */
+const phys = (x: number, w: number, boxW: number) => (I18nManager.isRTL ? boxW - x - w : x);
 
 function frameAt(t: number[], ms: number): number {
   let lo = 0;
@@ -126,7 +128,7 @@ export default function SkeletonReplay({ trace, reps, title, onClose }: { trace:
                   key={i}
                   style={{
                     position: 'absolute',
-                    left: (p.x + q.x) / 2 - len / 2,
+                    left: phys((p.x + q.x) / 2 - len / 2, len, boxW),
                     top: (p.y + q.y) / 2 - 3,
                     width: len,
                     height: 6,
@@ -141,7 +143,7 @@ export default function SkeletonReplay({ trace, reps, title, onClose }: { trace:
               const p = P(j);
               if (!p) return null;
               const r = j === 0 ? 13 : 6;
-              return <View key={'j' + j} style={{ position: 'absolute', left: p.x - r, top: p.y - r, width: r * 2, height: r * 2, borderRadius: r, backgroundColor: j === 0 ? c.subtle2 : '#FFFFFF', borderWidth: 2, borderColor: color }} />;
+              return <View key={'j' + j} style={{ position: 'absolute', left: phys(p.x - r, r * 2, boxW), top: p.y - r, width: r * 2, height: r * 2, borderRadius: r, backgroundColor: j === 0 ? c.subtle2 : '#FFFFFF', borderWidth: 2, borderColor: color }} />;
             })}
             <Text style={s.repTag}>{rep ? `חזרה ${rep.n}${rep.full ? '' : ' (חלקית)'}${bad ? ' ⚠️' : ''}` : ''}</Text>
             <Text style={s.timeTag}>

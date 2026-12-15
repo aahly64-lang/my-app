@@ -38,6 +38,21 @@ export interface SetTrace {
 }
 export const TRACE_POINTS = [0, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
 
+/**
+ * 1.48.0: what is needed to draw over the set's video – the camera's own (not turned) points,
+ * 0..1 of the analysed picture, with the main angle and "a problem now" for every kept frame.
+ */
+export interface VideoTrace {
+  T0: number; // phone clock (uptime ms) of the set's first frame – the video's clock is matched to it
+  w: number; // the analysed picture
+  h: number;
+  t: number[]; // ms since T0
+  xy: number[]; // 13 × (x, y) per frame, 0..1, -1 = not seen
+  a: (number | null)[]; // main angle
+  b: number[]; // 1 = a joint was red
+  r: number[]; // how the phone was held (0/90/180/270)
+}
+
 export interface CoachSetResult {
   id: string;
   at: number; // epoch ms
@@ -120,6 +135,10 @@ export class SetAnalyzer {
   // replay
   private trace: SetTrace = { t: [], p: [] };
   private traceLast = -1e9;
+  /** 1.48.0: keep the video trace too (only while a video is recorded) */
+  keepVideo = false;
+  private vt: VideoTrace = { T0: 0, w: 0, h: 0, t: [], xy: [], a: [], b: [], r: [] };
+  private vtLast = -1e9;
 
   constructor(public prof: ExerciseProfile) {
     this.counter = new RepCounter({ start: prof.rep.start, target: prof.rep.target, minRepMs: prof.rep.minRepMs });
@@ -127,6 +146,37 @@ export class SetAnalyzer {
 
   /** Feed one frame. Returns a rep event when a rep was just completed. */
   push(f: PoseFrame): RepEvent | null {
+    const ev = this.pushFrame(f);
+    if (this.keepVideo) this.recordVideo(f);
+    return ev;
+  }
+
+  private recordVideo(f: PoseFrame) {
+    if (f.t - this.vtLast < 70 || this.vt.t.length > 4000) return;
+    this.vtLast = f.t;
+    const v = this.vt;
+    if (!v.T0) v.T0 = this.t0 || f.t;
+    if (f.w && f.h) {
+      v.w = f.w;
+      v.h = f.h;
+    }
+    v.t.push(f.t - v.T0);
+    for (const i of TRACE_POINTS) {
+      const p = f.pts?.[i];
+      if (p && p.v >= 0.5 && f.w && f.h) v.xy.push(Math.round((p.x / f.w) * 1000) / 1000, Math.round((p.y / f.h) * 1000) / 1000);
+      else v.xy.push(-1, -1);
+    }
+    const s = this.snap;
+    v.a.push(s.quality || s.angle == null ? null : Math.round(s.angle));
+    v.b.push(s.bad.length ? 1 : 0);
+    v.r.push(f.rot ?? 0);
+  }
+
+  getVideoTrace(): VideoTrace {
+    return this.vt;
+  }
+
+  private pushFrame(f: PoseFrame): RepEvent | null {
     if (!this.t0) this.t0 = f.t;
     this.record(f);
     const q = assessQuality(f, this.prof, this.side);

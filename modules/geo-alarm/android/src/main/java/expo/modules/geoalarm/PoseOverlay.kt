@@ -34,6 +34,27 @@ class PoseOverlay(context: Context) : View(context) {
     textAlign = Paint.Align.CENTER
   }
   private val rect = RectF()
+  // 🏆 posing (1.48.0): "my best pose" drawn faintly behind the live skeleton, placed on the live body
+  private var ghost: FloatArray? = null
+  private val ghostLine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    style = Paint.Style.STROKE
+    strokeCap = Paint.Cap.ROUND
+    strokeWidth = 9f * density
+    color = Color.argb(110, 255, 255, 255)
+  }
+
+  /** JSON [x0, y0, x1, y1, …] for 33 points: relative to the middle of the shoulders, in torso lengths; missing = -99. "" = none. */
+  fun setGhost(json: String) {
+    ghost = try {
+      if (json.isEmpty()) null else {
+        val a = JSONArray(json)
+        if (a.length() < 66) null else FloatArray(66) { a.getDouble(it).toFloat() }
+      }
+    } catch (e: Exception) {
+      null
+    }
+    invalidate()
+  }
 
   fun setColor(hex: String) {
     color = try {
@@ -83,6 +104,24 @@ class PoseOverlay(context: Context) : View(context) {
     fun vx(i: Int) = dx + p[i * 4] * s
     fun vy(i: Int) = dy + p[i * 4 + 1] * s
     fun seen(i: Int) = p[i * 4 + 3] >= MIN_VIS
+
+    val g = ghost
+    if (g != null && seen(11) && seen(12) && seen(23) && seen(24)) {
+      val sx = (vx(11) + vx(12)) / 2f
+      val sy = (vy(11) + vy(12)) / 2f
+      val hx = (vx(23) + vx(24)) / 2f
+      val hy = (vy(23) + vy(24)) / 2f
+      val t = Math.hypot((hx - sx).toDouble(), (hy - sy).toDouble()).toFloat()
+      if (t > 10f) {
+        fun gx(i: Int) = sx + g[i * 2] * t
+        fun gy(i: Int) = sy + g[i * 2 + 1] * t
+        fun gs(i: Int) = g[i * 2] > -90f
+        for ((a, b) in BONES) {
+          if (!gs(a) || !gs(b)) continue
+          canvas.drawLine(gx(a), gy(a), gx(b), gy(b), ghostLine)
+        }
+      }
+    }
 
     for ((a, b) in BONES) {
       if (!seen(a) || !seen(b)) continue

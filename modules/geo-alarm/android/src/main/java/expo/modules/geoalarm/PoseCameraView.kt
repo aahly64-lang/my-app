@@ -21,6 +21,19 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.camera.core.AspectRatio
+import androidx.camera.core.MirrorMode
+import androidx.camera.video.FallbackStrategy
+import androidx.camera.video.FileOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
+import android.media.MediaMetadataRetriever
+import java.io.File
+import org.json.JSONObject
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import com.google.mediapipe.framework.image.BitmapImageBuilder
@@ -35,7 +48,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Camera preview + skeleton overlay + MediaPipe pose landmarks (33 points).
- * Frames are analysed in memory and dropped: no picture or video is saved.
+ * Frames are analysed in memory and dropped. 1.48.0: when the user turned "save video" on, the set
+ * is also recorded (no sound) to a file on the phone, with a small .json beside it for the timing.
  * Landmarks go to JS as pixel coordinates of the upright (and, for the front camera, mirrored) frame,
  * so they match what the user sees.
  */
@@ -66,6 +80,13 @@ class PoseCameraView(context: Context, appContext: AppContext) : ExpoView(contex
   private var active = false
   private var front = true
   private var bound = false
+
+  // 🎥 video of the set (1.48.0)
+  private var videoWanted = false
+  private var videoCap: VideoCapture<Recorder>? = null
+  private var recording: Recording? = null
+  private var recordPath = ""
+  private val usedPaths = HashSet<String>()
 
   @Volatile private var lastTs = 0L
   // timings shown on the screen (ms from opening): camera's first frame, model ready, first body found
@@ -254,9 +275,30 @@ class PoseCameraView(context: Context, appContext: AppContext) : ExpoView(contex
     val cam = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
     try {
       p.unbindAll()
-      p.bindToLifecycle(owner, cam, pv, analysis)
-      useCases = arrayOf(pv, analysis)
+      videoCap = null
+      var withVideo = false
+      if (videoWanted) {
+        // some phones can't show, analyse and record at once: then skeleton only
+        try {
+          val vc = makeVideoCapture()
+          p.bindToLifecycle(owner, cam, pv, analysis, vc)
+          useCases = arrayOf(pv, analysis, vc)
+          videoCap = vc
+          withVideo = true
+        } catch (e: Exception) {
+          try {
+            p.unbindAll()
+          } catch (e2: Exception) {
+          }
+          status("novideo", "")
+        }
+      }
+      if (!withVideo) {
+        p.bindToLifecycle(owner, cam, pv, analysis)
+        useCases = arrayOf(pv, analysis)
+      }
       bound = true
+      if (recordPath.isNotEmpty()) startRecording()
       startedAt = SystemClock.uptimeMillis()
       fpsSince = startedAt
       frames = 0
@@ -271,6 +313,7 @@ class PoseCameraView(context: Context, appContext: AppContext) : ExpoView(contex
         try {
           p.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, pv, analysis)
           useCases = arrayOf(pv, analysis)
+          videoCap = null
           bound = true
           startedAt = SystemClock.uptimeMillis()
           status("camera", "back")
@@ -282,7 +325,118 @@ class PoseCameraView(context: Context, appContext: AppContext) : ExpoView(contex
     }
   }
 
+  // ------------------------------------------------------------------ video (1.48.0)
+
+  fun setVideo(on: Boolean) {
+    if (on == videoWanted) return
+    videoWanted = on
+    if (active && bound) {
+      val owner = appContext.currentActivity as? LifecycleOwner
+      val p = provider
+      if (owner != null && p != null) bind(p, owner)
+    }
+  }
+
+  /** "" = stop; a file path = record the set into it (once per path). */
+  fun setRecordTo(path: String) {
+    if (path == recordPath) return
+    recordPath = path
+    if (path.isEmpty()) stopRecording() else if (bound) startRecording()
+  }
+
+  private fun makeVideoCapture(): VideoCapture<Recorder> {
+    val recorder = Recorder.Builder()
+      .setQualitySelector(QualitySelector.fromOrderedList(listOf(Quality.HD, Quality.SD), FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)))
+      .setAspectRatio(AspectRatio.RATIO_4_3)
+      .setTargetVideoEncodingBitRate(4_000_000)
+      .build()
+    return VideoCapture.Builder(recorder).setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY).build()
+  }
+
+  private fun startRecording() {
+    val vc = videoCap ?: return
+    val path = recordPath
+    if (path.isEmpty() || recording != null || path in usedPaths) return
+    usedPaths.add(path)
+    val file = File(path)
+    try {
+      file.parentFile?.mkdirs()
+      var startUp = Long.MAX_VALUE
+      var told = false
+      val wasFront = front
+      recording = vc.output.prepareRecording(context, FileOutputOptions.Builder(file).build())
+        .start(ContextCompat.getMainExecutor(context)) { ev ->
+          when (ev) {
+            is VideoRecordEvent.Status -> {
+              val d = ev.recordingStats.recordedDurationNanos / 1_000_000
+              if (d > 0) {
+                startUp = minOf(startUp, SystemClock.uptimeMillis() - d)
+                if (!told) {
+                  told = true
+                  status("recording", path)
+                }
+              }
+            }
+            is VideoRecordEvent.Finalize -> {
+              Thread { writeMeta(file, if (startUp == Long.MAX_VALUE) -1L else startUp, wasFront, ev.hasError(), ev.error) }.start()
+            }
+            else -> {}
+          }
+        }
+    } catch (e: Exception) {
+      recording = null
+      status("novideo", e.message ?: "")
+    }
+  }
+
+  private fun stopRecording() {
+    val r = recording ?: return
+    recording = null
+    try {
+      r.stop()
+    } catch (e: Exception) {
+    }
+  }
+
+  /** Beside the video: when it started (uptime, the clock of the pose events), its upright size, length. */
+  private fun writeMeta(file: File, startUp: Long, wasFront: Boolean, err: Boolean, code: Int) {
+    val o = JSONObject()
+    o.put("start", startUp)
+    o.put("front", wasFront)
+    var ok = file.exists() && file.length() > 0
+    if (ok) {
+      val mr = MediaMetadataRetriever()
+      try {
+        mr.setDataSource(file.absolutePath)
+        val w = mr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+        val h = mr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+        val rot = mr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+        val dur = mr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        val turned = rot == 90 || rot == 270
+        o.put("w", if (turned) h else w)
+        o.put("h", if (turned) w else h)
+        o.put("durMs", dur)
+        ok = w > 0 && dur > 300
+      } catch (e: Exception) {
+        ok = false
+      } finally {
+        try {
+          mr.release()
+        } catch (e: Exception) {
+        }
+      }
+    }
+    o.put("ok", ok)
+    o.put("err", if (err) code else 0)
+    try {
+      File(file.absolutePath + ".json").writeText(o.toString())
+    } catch (e: Exception) {
+    }
+    if (!ok) file.delete()
+  }
+
   private fun stop() {
+    stopRecording()
     val p = provider
     if (bound && p != null) {
       try {
@@ -292,6 +446,7 @@ class PoseCameraView(context: Context, appContext: AppContext) : ExpoView(contex
     }
     bound = false
     useCases = emptyArray()
+    videoCap = null
     val r = run
     run = null
     if (r != null) {

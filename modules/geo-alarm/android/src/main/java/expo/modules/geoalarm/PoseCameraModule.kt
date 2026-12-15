@@ -44,6 +44,24 @@ class PoseCameraModule : Module() {
       Unit
     }
 
+    // 1.48.0: a copy of a set video with the skeleton, the angle graph and the rep number drawn in
+    Events("onExportProgress")
+    AsyncFunction("exportVideo") { src: String, dst: String, overlayJson: String, promise: Promise ->
+      Thread {
+        try {
+          CoachExport.cancel = false
+          val ok = CoachExport.run(src, dst, overlayJson) { p -> sendEvent("onExportProgress", mapOf("p" to p)) }
+          promise.resolve(ok)
+        } catch (e: Throwable) {
+          promise.reject("ERR_EXPORT", e.message ?: "export", e)
+        }
+      }.start()
+    }
+    Function("cancelExport") {
+      CoachExport.cancel = true
+      Unit
+    }
+
     View(PoseCameraView::class) {
       Events("onPose", "onStatus")
       // camera + model run only while active (the screen is open and not paused by the app)
@@ -56,6 +74,11 @@ class PoseCameraModule : Module() {
       Prop("labels") { view: PoseCameraView, json: String -> view.overlay.setLabels(json) }
       // landmark indices to draw in the warning color
       Prop("bad") { view: PoseCameraView, list: List<Int> -> view.overlay.setBad(list) }
+      // 1.48.0: record the set (no sound) – video = get the recorder ready, recordTo = file path ("" = stop)
+      Prop("video") { view: PoseCameraView, on: Boolean -> view.setVideo(on) }
+      Prop("recordTo") { view: PoseCameraView, path: String -> view.setRecordTo(path) }
+      // 1.48.0 posing: the reference pose drawn faintly (JSON, "" = none)
+      Prop("ghost") { view: PoseCameraView, json: String -> view.overlay.setGhost(json) }
     }
   }
 }

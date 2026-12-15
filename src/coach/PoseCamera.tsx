@@ -11,7 +11,7 @@ export interface PoseEvent {
   rot: number;
 }
 export interface PoseStatus {
-  state: 'camera' | 'model' | 'fps' | 'timing' | 'error';
+  state: 'camera' | 'model' | 'fps' | 'timing' | 'error' | 'recording' | 'novideo';
   msg: string;
   delegate: 'GPU' | 'CPU';
   model: 'full' | 'lite';
@@ -34,6 +34,12 @@ interface Props {
   color: string;
   labels: string; // JSON [{i, t, bad}]
   bad: number[];
+  /** 1.48.0: get the recorder ready (the "save video" switch is on) */
+  video?: boolean;
+  /** 1.48.0: record into this file ("" = stop) */
+  recordTo?: string;
+  /** 1.48.0 posing: "my best pose" drawn faintly (JSON, "" = none) */
+  ghost?: string;
   onPose: (e: { nativeEvent: PoseEvent }) => void;
   onStatus: (e: { nativeEvent: PoseStatus }) => void;
 }
@@ -44,10 +50,30 @@ const mod = requireOptionalNativeModule<{
   release(): void;
   analyzeVideo?(uri: string, fps: number, maxSec: number): Promise<string>;
   cancelVideo?(): void;
+  exportVideo?(src: string, dst: string, overlay: string): Promise<boolean>;
+  cancelExport?(): void;
   addListener?(name: string, fn: (e: { p: number }) => void): { remove(): void };
 }>('PoseCamera');
 export const poseCameraAvailable = !!mod;
 export const videoAnalysisAvailable = !!mod?.analyzeVideo;
+/** 1.48.0: this build can record set videos and draw the skeleton into a copy */
+export const videoSaveAvailable = !!mod?.exportVideo;
+
+/** 1.48.0: a copy of the set video with the skeleton + graph drawn in. false = cancelled / failed. */
+export async function exportVideo(src: string, dst: string, overlay: string, onProgress: (p: number) => void): Promise<boolean> {
+  if (!mod?.exportVideo) throw new Error('צריך להתקין את הגרסה החדשה של האפליקציה.');
+  const sub = mod.addListener?.('onExportProgress', (e) => onProgress(e.p));
+  try {
+    return await mod.exportVideo(src.replace(/^file:\/\//, ''), dst.replace(/^file:\/\//, ''), overlay);
+  } finally {
+    sub?.remove();
+  }
+}
+export function cancelExport() {
+  try {
+    mod?.cancelExport?.();
+  } catch {}
+}
 
 export interface VideoPoses {
   w: number;

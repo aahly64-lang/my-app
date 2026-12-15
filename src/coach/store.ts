@@ -46,6 +46,8 @@ export interface CoachPrefs {
   voiceName: string; // '' = the phone's default voice
   calib: Record<string, CoachCalib>; // personal start/target angles per exercise
   custom: CustomEx[]; // exercises the user taught
+  // 1.48.0
+  saveVideo: boolean; // 🎥 record every set (the 10 newest are kept, on the phone only)
 }
 export const DEFAULT_COACH_PREFS: CoachPrefs = {
   ex: 'pushup',
@@ -63,6 +65,7 @@ export const DEFAULT_COACH_PREFS: CoachPrefs = {
   voiceName: '',
   calib: {},
   custom: [],
+  saveVideo: false,
 };
 
 export const loadCoachPrefs = async (): Promise<CoachPrefs> => ({ ...DEFAULT_COACH_PREFS, ...((await readJson<CoachPrefs>(COACH_PREFS_KEY)) ?? {}) });

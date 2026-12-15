@@ -99,9 +99,11 @@ async function gatherBackup(): Promise<BackupData> {
     workoutPlans: await loadPlans(),
     coachSets: await loadCoachSets(),
     coachPrefs: await loadCoachPrefs(),
+    coachPosing: await loadPosing(),
   };
 }
 import { loadCoachPrefs, loadCoachSets, saveCoachPrefs, saveCoachSets } from './src/coach/store';
+import { loadPosing, savePosing } from './src/coach/posingStore';
 import { useAppStyles } from './src/appStyles';
 import { loadPlans, savePlans } from './src/workoutPlan';
 import { ThemeContext, ThemeMode, paletteFor, useTheme } from './src/theme';
@@ -1545,6 +1547,7 @@ function AppInner({
         if (data.workoutPlans) await savePlans(data.workoutPlans);
         if (data.coachSets) await saveCoachSets(data.coachSets);
         if (data.coachPrefs) await saveCoachPrefs({ ...(await loadCoachPrefs()), ...data.coachPrefs });
+        if (data.coachPosing) await savePosing({ ...(await loadPosing()), ...data.coachPosing });
         cancelRing(TIMER_RING_ID);
         setTimer((t) => ({ ...t, endAt: null, pausedRemainingSec: null, notificationId: null }));
         await persistAreas(data.areas, data.areas.map((a) => a.id));

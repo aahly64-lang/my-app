@@ -14,6 +14,7 @@ import { COACH_GROUPS, searchProfiles } from './catalog';
 import { COMMON, howTo } from './howto';
 import { profileForName } from './workout';
 import { LM, PoseFrame, Pt } from './types';
+import { POSES, makeRef, poseMeasure, poseProfile } from './posing';
 
 let failed = 0;
 let passed = 0;
@@ -364,10 +365,10 @@ function raiseFrame(t: number, aL: number, aR: number, lean = 0): PoseFrame {
     { name: 'פלאנק', sets: 2, reps: '30 שניות' },
     { name: 'סקוואט', sets: 3, reps: '10' },
   ] });
-  expect('workout: steps', w.steps.length, 5);
+  expect('workout: steps', w.steps.length, 8);
   expect('workout: reps = upper number', w.steps[0].reps, 12);
   expect('workout: plank seconds', w.steps[3].sec, 30);
-  expect('workout: squat skipped', w.skipped, ['סקוואט']);
+  expect('workout: squat found (1.48.0)', w.skipped, []);
 }
 {
   const said: string[] = [];
@@ -385,7 +386,14 @@ function raiseFrame(t: number, aL: number, aR: number, lean = 0): PoseFrame {
   expect('catalogue: old ids kept', ['pushup', 'db_curl', 'lateral_raise', 'lunge', 'shoulder_press', 'db_row', 'pullup', 'dips', 'front_raise', 'crunch', 'plank'].every((id) => profileOf(id).id === id), true);
   const lost = PROFILES.filter((p) => profileForName(p.he)?.id !== p.id || profileForName(p.en)?.id !== p.id).map((p) => p.id);
   expect('catalogue: every name finds its own exercise', lost, []);
-  expect('catalogue: no squats', PROFILES.filter((p) => /squat|סקוואט/i.test(p.he + p.en) && !/split|ספליט|bulgarian|בולגרי/i.test(p.en)).map((p) => p.id), []);
+  // 1.48.0: squats are in (the app is for everyone, not only for Avi)
+  expect('catalogue: squats 15+', PROFILES.filter((p) => /squat/i.test(p.en)).length >= 15, true);
+  expect('match: squat', profileForName('סקוואט')?.id, 'squat');
+  expect('match: barbell back squat', profileForName('סקוואט עם מוט')?.id, 'squat_bb');
+  expect('match: goblet', profileForName('גובלט סקוואט עם קטלבל')?.id, 'squat_goblet');
+  expect('match: sumo squat ≠ sumo deadlift', profileForName('סומו סקוואט')?.id, 'squat_sumo');
+  expect('match: butterfly stretch ≠ chest fly', profileForName('מתיחת פרפר')?.id, 'stretch_butterfly');
+  expect('match: TRX row', profileForName('חתירה ב-TRX')?.id, 'trx_row');
   expect('match: incline press', profileForName('לחיצת חזה בשיפוע עליון עם משקולות')?.id, 'incline_db');
   expect('match: diamond push-ups', profileForName('שכיבות סמיכה יהלום')?.id, 'pushup_diamond');
   expect('match: pushdown on the cable', profileForName('פשיטת מרפקים בפולי עליון')?.id, 'pushdown');
@@ -440,6 +448,102 @@ function raiseFrame(t: number, aL: number, aR: number, lean = 0): PoseFrame {
   const s = run('wall_sit', frames);
   near('wall sit: held ≈30 s', (s.hold?.ms ?? 0) / 1000, 30, 1.5);
   near('wall sit: good ≈20 s', (s.hold?.goodMs ?? 0) / 1000, 20, 1.5);
+}
+
+// ---------------------------------------------------------------- 1.48.0: squats, stretches
+{
+  // squat (side view): 5 reps, rep 2 only half-way down
+  const frame = (t: number, knee: number): PoseFrame => {
+    const kn: [number, number] = [560, 750];
+    const an: [number, number] = [500, 900];
+    const a0 = Math.atan2(an[1] - kn[1], an[0] - kn[0]);
+    const a = a0 - (knee * Math.PI) / 180;
+    const hip: [number, number] = [kn[0] + 160 * Math.cos(a), kn[1] + 160 * Math.sin(a)];
+    const sh: [number, number] = [hip[0] + 250 * Math.sin(0.35), hip[1] - 250 * Math.cos(0.35)];
+    const pts = side(blank(), { Shoulder: sh, Hip: hip, Knee: kn, Ankle: an, Elbow: [sh[0] + 40, sh[1] + 100], Wrist: [sh[0] + 90, sh[1] + 120] });
+    return { t, pts, w: 1000, h: 1000, lum: 120 };
+  };
+  near('squat frame angle', angle(frame(0, 100).pts![LM.rHip], frame(0, 100).pts![LM.rKnee], frame(0, 100).pts![LM.rAnkle]), 100, 4);
+  const frames: PoseFrame[] = [];
+  let t = 0;
+  hold(170, 800).forEach((a) => frames.push(frame((t += 33), a)));
+  for (let k = 1; k <= 5; k++) {
+    repPath(170, k === 2 ? 125 : 85, 2400).forEach((a) => frames.push(frame((t += 33), a)));
+    hold(170, 300).forEach((a) => frames.push(frame((t += 33), a)));
+  }
+  const s = run('squat', frames);
+  expect('squat: count', s.reps.length, 5);
+  expect('squat: shallow rep 2', s.issues.find((i) => i.id === 'shallow')?.reps, [2]);
+}
+{
+  // butterfly stretch (front): 10 s with knees low (90°), 5 s with knees high (50°), 3 s standing up (gate)
+  const frame = (t: number, spread: number): PoseFrame => {
+    const pts = blank();
+    const set = (i: number, x: number, y: number) => (pts[i] = P(x, y));
+    set(LM.lShoulder, 570, 300);
+    set(LM.rShoulder, 430, 300);
+    set(LM.lHip, 550, 600);
+    set(LM.rHip, 450, 600);
+    const h = ((spread / 2) * Math.PI) / 180;
+    set(LM.lKnee, 500 + 150 * Math.sin(h), 600 + 150 * Math.cos(h));
+    set(LM.rKnee, 500 - 150 * Math.sin(h), 600 + 150 * Math.cos(h));
+    return { t, pts, w: 1000, h: 1000, lum: 120 };
+  };
+  const frames: PoseFrame[] = [];
+  let t = 0;
+  for (let i = 0; i < 300; i++) frames.push(frame((t += 33), 90));
+  for (let i = 0; i < 150; i++) frames.push(frame((t += 33), 50));
+  for (let i = 0; i < 90; i++) frames.push(frame((t += 33), 20));
+  const s = run('stretch_butterfly', frames);
+  near('butterfly: held ≈15 s', (s.hold?.ms ?? 0) / 1000, 15, 1);
+  near('butterfly: good ≈10 s', (s.hold?.goodMs ?? 0) / 1000, 10, 1);
+  expect('timer hold: any camera angle', profileOf('child_pose').anyView, true);
+}
+
+// ---------------------------------------------------------------- 1.48.0: posing
+{
+  // front double biceps, front camera (mirror): the user's left arm is on the left of the picture.
+  // MediaPipe calls it "right" in a mirrored picture – the pose must go by the picture, not the label.
+  const frame = (t: number, leftElbowDrop: number): PoseFrame => {
+    const pts = blank();
+    const set = (i: number, x: number, y: number) => (pts[i] = P(x, y, 0.95, 0.5));
+    set(LM.rShoulder, 420, 300); // on the left of the picture
+    set(LM.lShoulder, 580, 300);
+    set(LM.rHip, 440, 600);
+    set(LM.lHip, 560, 600);
+    set(LM.rElbow, 290, 300 + leftElbowDrop);
+    set(LM.rWrist, 300, 180 + leftElbowDrop);
+    set(LM.lElbow, 710, 300);
+    set(LM.lWrist, 700, 180);
+    set(LM.rAnkle, 420, 950);
+    set(LM.lAnkle, 580, 950);
+    set(LM.nose, 500, 200);
+    return { t, pts, w: 1000, h: 1000, lum: 120 };
+  };
+  const def = POSES.find((p) => p.id === 'front_double_bi')!;
+  const m = poseMeasure(frame(0, 0).pts!, true, 'front')!;
+  expect('pose: gate passes', def.gate(m), null);
+  const low = poseMeasure(frame(0, 90).pts!, true, 'front')!;
+  expect('pose: the low elbow is the user\'s left', def.checks.find((c) => c.bad(low))?.id, 'elbLowL');
+  const back = poseMeasure(frame(0, 90).pts!, false, 'front')!;
+  expect('pose: back camera (no mirror) → right', def.checks.find((c) => c.bad(back))?.id, 'elbLowR');
+  // 6 s good, 3 s with the left elbow low
+  const frames: PoseFrame[] = [];
+  let t = 0;
+  for (let i = 0; i < 180; i++) frames.push(frame((t += 33), 0));
+  for (let i = 0; i < 90; i++) frames.push(frame((t += 33), 90));
+  const an = new SetAnalyzer(poseProfile(def, true));
+  for (const f of frames) an.push(f);
+  const r = an.finish('p', 0);
+  near('pose: held ≈9 s', (r.hold?.ms ?? 0) / 1000, 9, 0.6);
+  near('pose: good ≈6 s', (r.hold?.goodMs ?? 0) / 1000, 6, 0.6);
+  // "my best pose": the same pose with the arms lower than the saved one is flagged
+  const ref = makeRef([0, 1, 2, 3].map((k) => ({ m: poseMeasure(frame(k, 0).pts!, true, 'front')!, raw: frame(k, 0).pts! })))!;
+  expect('ref: ghost has 33 points', ref.ghost.length, 66);
+  const withRef = poseProfile(def, true, ref);
+  const lower = poseMeasure(frame(0, 40).pts!, true, 'front')!;
+  expect('ref: lower elbow vs. my best pose', withRef.holdChecks!.some((c) => c.id === 'ref_elbUpL_lo' && c.bad(lower)), true);
+  expect('poses: 18', POSES.length, 18);
 }
 
 console.log(`${passed} passed, ${failed} failed`);

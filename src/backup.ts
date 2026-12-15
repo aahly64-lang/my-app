@@ -50,6 +50,7 @@ export interface BackupData {
   workoutPlans?: import('./workoutPlan').WorkoutPlan[]; // 1.38.0
   coachSets?: import('./coach/analyzer').CoachSetResult[]; // 1.44.0 (numbers only, no video)
   coachPrefs?: import('./coach/store').CoachPrefs; // 1.45.0: my own exercises, calibration, voice
+  coachPosing?: import('./coach/posingStore').PosingData; // 1.48.0: my best poses, routine, results
 }
 
 const BACKUP_APP_ID = 'avi-personal-board';
@@ -124,6 +125,7 @@ export function parseBackup(raw: string): BackupData | null {
       workoutPlans: Array.isArray(parsed.workoutPlans) ? parsed.workoutPlans : undefined,
       coachSets: Array.isArray(parsed.coachSets) ? parsed.coachSets : undefined,
       coachPrefs: parsed.coachPrefs && typeof parsed.coachPrefs === 'object' ? parsed.coachPrefs : undefined,
+      coachPosing: parsed.coachPosing && typeof parsed.coachPosing === 'object' ? parsed.coachPosing : undefined,
       walks: Array.isArray(parsed.walks) ? parsed.walks : undefined,
     };
   } catch {

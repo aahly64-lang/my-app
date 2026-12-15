@@ -19,7 +19,10 @@ import CoachLive from './CoachLive';
 import CoachSummary from './CoachSummary';
 import { CustomEx, customProfile, learnCustom } from './custom';
 import { CoachLevel, VoiceMode } from './feedback';
-import { analyzeVideo, cancelVideoAnalysis, poseCameraAvailable, poseRelease, poseWarmup, videoAnalysisAvailable } from './PoseCamera';
+import { analyzeVideo, cancelVideoAnalysis, poseCameraAvailable, poseRelease, poseWarmup, videoAnalysisAvailable, videoSaveAvailable } from './PoseCamera';
+import CoachVideo from './CoachVideo';
+import PosingPane from './PosingPane';
+import { CoachVideo as SavedVideo, MAX_VIDEOS, loadVideos } from './videos';
 import { COACH_GROUPS, MY_GROUP, searchProfiles } from './catalog';
 import { COMMON, howTo, youtubeUrl } from './howto';
 import { ExerciseProfile, allProfiles, profileOf, registerProfiles, withCalib } from './profiles';
@@ -148,6 +151,9 @@ export default function CoachPane({ active, dataVersion, onLogChanged }: { activ
   const [openG, setOpenG] = useState<string | null>(null);
   const [more, setMore] = useState<Set<string>>(() => new Set());
   const [info, setInfo] = useState<string | null>(null);
+  const [vids, setVids] = useState<SavedVideo[]>([]);
+  const [watchVid, setWatchVid] = useState<SavedVideo | null>(null);
+  const [mode, setMode] = useState<'ex' | 'posing'>('ex');
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
 
@@ -164,6 +170,7 @@ export default function CoachPane({ active, dataVersion, onLogChanged }: { activ
 
   const reload = useCallback(() => {
     loadCoachSets().then(setSets);
+    loadVideos().then(setVids);
   }, []);
   useEffect(() => {
     loadCoachPrefs().then((p) => {
@@ -406,6 +413,21 @@ export default function CoachPane({ active, dataVersion, onLogChanged }: { activ
 
   return (
     <ScrollView contentContainerStyle={styles.deskContent} keyboardShouldPersistTaps="handled">
+      <View style={[styles.row, { marginBottom: 10 }]}>
+        {(
+          [
+            ['ex', '🏋️ תרגילים'],
+            ['posing', '🏆 פוזינג'],
+          ] as const
+        ).map(([m, label]) => (
+          <TouchableOpacity key={m} style={[styles.segment, styles.flex1, mode === m && styles.segmentOn]} onPress={() => setMode(m)}>
+            <Text style={[styles.segmentText, styles.centerText, mode === m && styles.segmentTextOn]}>{label}</Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+      {mode === 'posing' ? <PosingPane prefs={prefs} onPrefs={setP} cameraOk={cameraOk} dataVersion={dataVersion} /> : null}
+      {mode === 'ex' ? (
+      <>
       <View style={styles.card}>
         <Text style={styles.subTitle}>איזה תרגיל?</Text>
         <Text style={s.selLabel}>נבחר:</Text>
@@ -565,6 +587,30 @@ export default function CoachPane({ active, dataVersion, onLogChanged }: { activ
           <Text style={[s.exName, styles.flex1, { fontSize: 14.5 }]}>⏱ מנוחה אוטומטית אחרי כל סט</Text>
           <Switch trackColor={{ false: c.switchOff, true: c.accent }} thumbColor="#FFFFFF" value={prefs.autoRest} onValueChange={(v) => setP({ autoRest: v })} />
         </View>
+        {videoSaveAvailable ? (
+          <>
+            <View style={[styles.row, { marginTop: 10, alignItems: 'center' }]}>
+              <Text style={[s.exName, styles.flex1, { fontSize: 14.5 }]}>🎥 שמור וידאו של כל סט</Text>
+              <Switch trackColor={{ false: c.switchOff, true: c.accent }} thumbColor="#FFFFFF" value={prefs.saveVideo} onValueChange={(v) => setP({ saveVideo: v })} />
+            </View>
+            {prefs.saveVideo || vids.length ? (
+              <Text style={styles.hintText}>
+                רק בטלפון, בלי קול. נשמרים {MAX_VIDEOS} האחרונים – חדש מוחק את הישן ביותר. בצפייה: השלד על הווידאו, גרף הזווית וקפיצה לכל חזרה.
+              </Text>
+            ) : null}
+            {vids.length ? (
+              <View style={s.vidList}>
+                {vids.map((v) => (
+                  <TouchableOpacity key={v.id} style={styles.chip} onPress={() => setWatchVid(v)}>
+                    <Text style={styles.chipText} numberOfLines={1}>
+                      🎥 {v.title} · {new Date(v.at).getDate()}/{new Date(v.at).getMonth() + 1} {String(new Date(v.at).getHours()).padStart(2, '0')}:{String(new Date(v.at).getMinutes()).padStart(2, '0')}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            ) : null}
+          </>
+        ) : null}
       </View>
 
       {plans.length ? (
@@ -743,6 +789,9 @@ export default function CoachPane({ active, dataVersion, onLogChanged }: { activ
         {recent.length ? <Text style={styles.hintText}>לחיצה – הסיכום. לחיצה ארוכה – מחיקה.</Text> : null}
       </View>
 
+      </>
+      ) : null}
+
       {live ? (
         <CoachLive
           key={tapAt}
@@ -762,6 +811,7 @@ export default function CoachPane({ active, dataVersion, onLogChanged }: { activ
           calibrated={liveCalibrated}
         />
       ) : null}
+      {watchVid ? <CoachVideo id={watchVid.id} title={watchVid.title} onClose={() => setWatchVid(null)} onDeleted={reload} /> : null}
       {shown ? (
         <CoachSummary
           set={shown}
@@ -818,6 +868,7 @@ export default function CoachPane({ active, dataVersion, onLogChanged }: { activ
 }
 
 const makeStyles = (c: Palette) => ({
+  vidList: { flexDirection: 'row' as const, flexWrap: 'wrap' as const, gap: 6, marginTop: 8 },
   exRow: { flexDirection: 'row' as const, alignItems: 'center' as const, gap: 10, paddingVertical: 10, paddingHorizontal: 8, marginHorizontal: -8, borderRadius: 14, borderWidth: 2, borderColor: 'transparent' },
   exSep: { borderTopWidth: 1, borderTopColor: c.borderSoft },
   selLabel: { fontSize: 12.5, color: c.muted, marginBottom: 2 },

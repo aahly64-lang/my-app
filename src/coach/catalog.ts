@@ -32,7 +32,7 @@ import { angle, dist, fromVertical, mid, offLine, signedLean } from './geometry'
 import { LM, Pt, Side, idx } from './types';
 
 /** muscle groups, in the order of the list */
-export const COACH_GROUPS = ['חזה', 'גב', 'כתפיים', 'יד קדמית', 'יד אחורית', 'רגליים', 'ישבן', 'בטן', 'כל הגוף'] as const;
+export const COACH_GROUPS = ['חזה', 'גב', 'כתפיים', 'יד קדמית', 'יד אחורית', 'רגליים', 'ישבן', 'בטן', 'כל הגוף', 'גמישות', 'שיקום'] as const;
 export const MY_GROUP = '⭐ משלי';
 const GROUP_ICON: Record<string, string> = {
   חזה: '🤸',
@@ -44,6 +44,8 @@ const GROUP_ICON: Record<string, string> = {
   ישבן: '🍑',
   בטן: '🧘',
   'כל הגוף': '🔥',
+  גמישות: '🤸',
+  שיקום: '🩹',
 };
 
 /** the journal ("התרגילים שלי") has fewer groups */
@@ -282,6 +284,17 @@ function sideAux(p: Pt[], s: Side): Record<string, number> {
   };
 }
 
+function sidePrimary(joint: SideJoint, p: Pt[], s: Side): number {
+  if (joint === 'torso') return fromVertical(p[idx(s, 'Hip')], p[idx(s, 'Shoulder')]);
+  if (joint === 'thigh') return fromVertical(p[idx(s, 'Hip')], p[idx(s, 'Knee')]);
+  const [a, b, c] = TRIPLES[joint];
+  return angle(p[jx(s, a as Joint)], p[jx(s, b as Joint)], p[jx(s, c as Joint)]);
+}
+const sidePoints = (joint: SideJoint, s: Side): number[] => {
+  const own = joint === 'torso' ? ['Shoulder', 'Hip'] : joint === 'thigh' ? ['Hip', 'Knee'] : [...TRIPLES[joint]];
+  return Array.from(new Set([...own, 'Shoulder', 'Hip'].map((j) => jx(s, j as Joint))));
+};
+
 function S(id: string, he: string, en: string, g: string, joint: SideJoint, o: O): ExerciseProfile {
   const center: Joint = joint === 'torso' || joint === 'thigh' ? 'Hip' : (TRIPLES[joint][1] as Joint);
   const pj = (s: Side) => jx(s, center);
@@ -289,12 +302,7 @@ function S(id: string, he: string, en: string, g: string, joint: SideJoint, o: O
     const own = joint === 'torso' ? ['Shoulder', 'Hip'] : joint === 'thigh' ? ['Hip', 'Knee'] : [...TRIPLES[joint]];
     return Array.from(new Set([...own, 'Shoulder', 'Hip'].map((j) => jx(s, j as Joint))));
   };
-  const primary = (p: Pt[], s: Side) => {
-    if (joint === 'torso') return fromVertical(p[idx(s, 'Hip')], p[idx(s, 'Shoulder')]);
-    if (joint === 'thigh') return fromVertical(p[idx(s, 'Hip')], p[idx(s, 'Knee')]);
-    const [a, b, c] = TRIPLES[joint];
-    return angle(p[jx(s, a as Joint)], p[jx(s, b as Joint)], p[jx(s, c as Joint)]);
-  };
+  const primary = (p: Pt[], s: Side) => sidePrimary(joint, p, s);
   const extra = o.basic ? [] : (o.extra ?? []).map((k) => SIDE_RULES[k].rule);
   return {
     ...common(id, he, en, g, o, 'side'),
@@ -314,7 +322,7 @@ function S(id: string, he: string, en: string, g: string, joint: SideJoint, o: O
 
 // ---------------------------------------------------------------- engine 2: both sides, front view
 
-type FrontKind = 'elbows' | 'abduct' | 'abductMax' | 'knees' | 'legSpread' | 'kneeSpread' | 'wrists' | 'shrug';
+type FrontKind = 'elbows' | 'abduct' | 'abductMax' | 'knees' | 'legSpread' | 'kneeSpread' | 'wrists' | 'shrug' | 'lean' | 'twist' | 'extRot';
 const FRONT_NAME: Record<FrontKind, string> = {
   elbows: 'זווית מרפקים',
   abduct: 'גובה הידיים',
@@ -324,6 +332,9 @@ const FRONT_NAME: Record<FrontKind, string> = {
   kneeSpread: 'פתיחת ברכיים',
   wrists: 'מרחק בין הידיים',
   shrug: 'גובה הכתפיים',
+  lean: 'הטיית הגוף לצד',
+  twist: 'סיבוב הידיים',
+  extRot: 'פתיחת האמה',
 };
 const ARMS = [LM.lShoulder, LM.rShoulder, LM.lElbow, LM.rElbow, LM.lWrist, LM.rWrist, LM.lHip, LM.rHip];
 const LEGS = [LM.lShoulder, LM.rShoulder, LM.lHip, LM.rHip, LM.lKnee, LM.rKnee, LM.lAnkle, LM.rAnkle];
@@ -336,6 +347,9 @@ const FRONT_REQ: Record<FrontKind, number[]> = {
   legSpread: LEGS,
   kneeSpread: [LM.lShoulder, LM.rShoulder, LM.lHip, LM.rHip, LM.lKnee, LM.rKnee],
   shrug: [LM.lShoulder, LM.rShoulder, LM.lEar, LM.rEar, LM.lHip, LM.rHip],
+  lean: [LM.lShoulder, LM.rShoulder, LM.lHip, LM.rHip],
+  twist: ARMS,
+  extRot: ARMS,
 };
 const FRONT_PJ: Record<FrontKind, number> = {
   elbows: LM.rElbow,
@@ -346,6 +360,9 @@ const FRONT_PJ: Record<FrontKind, number> = {
   legSpread: LM.rHip,
   kneeSpread: LM.rHip,
   shrug: LM.rShoulder,
+  lean: LM.rShoulder,
+  twist: LM.rWrist,
+  extRot: LM.rWrist,
 };
 
 function frontMeasure(kind: FrontKind, p: Pt[]): Measure | null {
@@ -383,6 +400,15 @@ function frontMeasure(kind: FrontKind, p: Pt[]): Measure | null {
       break;
     case 'shrug':
       v = ((sh.y - (p[LM.lEar].y + p[LM.rEar].y) / 2) / shW) * 100;
+      break;
+    case 'lean': // side bend (1.48.0): how far the body tilts to either side
+      v = Math.abs(aux.lean);
+      break;
+    case 'twist': // russian twist: the hands' distance from the middle of the body
+      v = (Math.abs((p[LM.lWrist].x + p[LM.rWrist].x) / 2 - hip.x) / shW) * 100;
+      break;
+    case 'extRot': // band rotation: the hand's sideways distance from the elbow
+      v = (Math.max(Math.abs(p[LM.lWrist].x - p[LM.lElbow].x), Math.abs(p[LM.rWrist].x - p[LM.rElbow].x)) / shW) * 100;
       break;
   }
   return Number.isFinite(v) ? { primary: v, aux } : null;
@@ -743,7 +769,7 @@ const SHOULDERS: ExerciseProfile[] = [
   L(press, 'press_machine', 'לחיצת כתפיים במכונה', 'Machine shoulder press', { m: /לחיצ.*כתפ.*מכונ|machine.*shoulder.?press|shoulder.?press.*machine/i, x: /smith|סמית/i, equipment: MC }),
   L(press, 'press_smith', 'לחיצת כתפיים בסמית', 'Smith machine shoulder press', { m: /לחיצ.*כתפ.*סמית|smith.*(shoulder|overhead)/i, equipment: 'סמית' }),
   L(press, 'press_band', 'לחיצת כתפיים בגומייה', 'Band shoulder press', { m: /לחיצ.*כתפ.*גומי|band.*(shoulder|overhead).?press/i, equipment: BD }),
-  L(press, 'press_kb', 'לחיצת כתפיים בקטלבל', 'Kettlebell press', { m: /לחיצ.*קטלבל|kettlebell.*press/i, equipment: 'קטלבל', basic: true }),
+  L(press, 'press_kb', 'לחיצת כתפיים בקטלבל', 'Kettlebell press', { m: /לחיצ.*קטלבל|kettlebell.*press/i, x: /קלין|clean/i, equipment: 'קטלבל', basic: true }),
   L(press, 'press_arnold', 'לחיצת ארנולד', 'Arnold press', { m: /ארנולד|arnold/i, basic: true, note: 'סיבוב כפות הידיים' }),
   L(press, 'press_push', 'פוש פרס', 'Push press', { m: /פוש.?פרס|push.?press/i, basic: true, rep: { ...press.rep, minRepMs: 400 } }),
   S('press_single', 'לחיצת כתפיים ביד אחת', 'Single-arm overhead press', 'כתפיים', 'elbow', {
@@ -1151,13 +1177,234 @@ const CARDIO: ExerciseProfile[] = [
   S('box_jump', 'קפיצה לקופסה', 'Box jump', 'כל הגוף', 'knee', { m: /קפיצ.*(קופסה|ארגז|תיבה)|box.?jump/i, pose: 'any', start: 170, target: 110, out: 'ecc', min: 600, fast: false, basic: true }),
   S('tuck_jump', 'קפיצות ברכיים לחזה', 'Tuck jumps', 'כל הגוף', 'hip', { m: /קפיצ.*(ברכיים לחזה|מקופל)|tuck.?jump/i, pose: 'any', start: 170, target: 100, min: 400, fast: false, basic: true }),
   S('kb_snatch', 'קטלבל סנאץ׳', 'Kettlebell snatch', 'כל הגוף', 'shoulder', { m: /סנא[צץ]|snatch/i, pose: 'any', start: 30, target: 160, min: 600, fast: false, basic: true }),
-  S('kb_clean', 'קטלבל קלין', 'Kettlebell clean', 'כל הגוף', 'elbow', { m: /קלין|(kettlebell|kb).?clean/i, pose: 'any', start: 165, target: 60, min: 500, fast: false, basic: true }),
+  S('kb_clean', 'קטלבל קלין', 'Kettlebell clean', 'כל הגוף', 'elbow', { m: /קלין|(kettlebell|kb).?clean/i, x: /press|לחיצ/i, pose: 'any', start: 165, target: 60, min: 500, fast: false, basic: true }),
   S('battle_ropes', 'חבלים (באטל רופס)', 'Battle ropes', 'כל הגוף', 'shoulder', { m: /חבלים|battle.?rope/i, pose: 'any', start: 20, target: 60, min: 250, fast: false, basic: true }),
   S('wall_ball', 'זריקת כדור לקיר', 'Wall ball', 'כל הגוף', 'elbow', { m: /כדור.*קיר|wall.?ball/i, pose: 'any', start: 70, target: 160, min: 700, fast: false, basic: true }),
   S('punches', 'אגרופים באוויר', 'Air punches', 'כל הגוף', 'elbow', { m: /אגרופ.*אוויר|(air|shadow).*(punch|box)|אגרופים/i, x: /שכיב|push/i, start: 70, target: 160, min: 200, fast: false, basic: true, cannot: [ALT] }),
 ];
 
-export const CATALOG: ExerciseProfile[] = [...BASE_PROFILES, ...CHEST, ...BACK, ...SHOULDERS, ...BICEPS, ...TRICEPS, ...LEG_EX, ...GLUTES, ...ABS, ...CARDIO];
+// ================================================================= 1.48.0: squats, TRX, kettlebell, flexibility, rehab
+
+// ---------------------------------------------------------------- engine 5: holds measured by an angle (stretches, yoga)
+
+interface HO extends O {
+  gate?: [number, number]; // the clock runs only inside this range
+  gateMsg?: string;
+  good?: [number, number]; // …and counts as "good" inside this one
+  goodCue?: string;
+  goodLabel?: string;
+  any?: boolean; // any camera angle (default true)
+}
+const HOLD_NOTE = 'המצלמה מודדת את הזמן בתנוחה – לא כמה עמוקה המתיחה מרגישה';
+
+function holdOf(
+  id: string,
+  he: string,
+  en: string,
+  g: string,
+  o: HO,
+  view: 'side' | 'front',
+  req: (s: Side) => number[],
+  measure: (p: Pt[], s: Side) => Measure | null,
+  pj: (s: Side) => number,
+  pname: string
+): ExerciseProfile {
+  const good = o.good;
+  const gate = o.gate;
+  const checks: HoldCheck[] = good
+    ? [{ id: 'range', label: o.goodLabel ?? 'התנוחה לא מלאה', cue: o.goodCue ?? 'עוד קצת – רק עד שנוח', joints: (s) => [pj(s)], bad: (m) => m.primary < good[0] || m.primary > good[1] }]
+    : [];
+  const pose = o.pose ?? 'any';
+  return {
+    ...common(id, he, en, g, { ...o, basic: false, pose, cannot: [...(o.cannot ?? []), HOLD_NOTE] }, view),
+    kind: 'hold',
+    icon: o.icon ?? (g === 'גמישות' ? '🧘' : '⏱'),
+    anyView: o.any ?? true,
+    focus: o.focus ?? (checks.length ? `${checks[0].label.replace(/^ה/, '')} · זמן` : 'זמן בתנוחה'),
+    sides: view === 'front' ? 'both' : 'best',
+    required: req,
+    measure,
+    posture: (m) => (gate && (m.primary < gate[0] || m.primary > gate[1]) ? o.gateMsg ?? 'קח את התנוחה' : null),
+    rep: { start: 180, target: 90, minRepMs: 1000, outPhase: 'ecc' },
+    primaryJoint: pj,
+    primaryName: pname,
+    holdChecks: checks,
+    live: (m, s) => {
+      const bad = checks.find((c) => c.bad(m));
+      return { bad: bad ? bad.joints(s) : [] };
+    },
+    sources: ['ACSM – Guidelines for Exercise Testing and Prescription (flexibility)', 'ACE Exercise Library'],
+    rules: [],
+  };
+}
+/** a hold measured by one angle from the side */
+function HS(id: string, he: string, en: string, g: string, joint: SideJoint, o: HO): ExerciseProfile {
+  const center: Joint = joint === 'torso' || joint === 'thigh' ? 'Hip' : (TRIPLES[joint][1] as Joint);
+  return holdOf(
+    id, he, en, g, o, 'side',
+    (s) => sidePoints(joint, s),
+    (p, s) => {
+      const v = sidePrimary(joint, p, s);
+      return Number.isFinite(v) ? { primary: v, aux: sideAux(p, s) } : null;
+    },
+    (s) => jx(s, center),
+    JOINT_NAME[joint]
+  );
+}
+/** a hold measured from the front (both sides) */
+function HF(id: string, he: string, en: string, g: string, kind: FrontKind, o: HO): ExerciseProfile {
+  return holdOf(id, he, en, g, o, 'front', () => FRONT_REQ[kind], (p) => frontMeasure(kind, p), () => FRONT_PJ[kind], FRONT_NAME[kind]);
+}
+/** a timed hold: the clock runs while the body is seen (balance, passive stretches) */
+function HT(id: string, he: string, en: string, g: string, o: HO & { view?: 'side' | 'front' }): ExerciseProfile {
+  const view = o.view ?? 'side';
+  return holdOf(
+    id, he, en, g, { ...o, focus: o.focus ?? 'זמן בתנוחה' }, view,
+    (s) => [idx(s, 'Shoulder'), idx(s, 'Hip')],
+    (p, s) => {
+      const v = fromVertical(p[idx(s, 'Hip')], p[idx(s, 'Shoulder')]);
+      return Number.isFinite(v) ? { primary: v, aux: { torso: v } } : null;
+    },
+    (s) => idx(s, 'Hip'),
+    'שיפוע הגוף'
+  );
+}
+
+const KB = 'קטלבל';
+const TRX = 'TRX';
+const SQ_START = 165;
+const SQ_DEPTH = 95;
+const SQ_SPECIFIC =
+  /ספליט|split|בולגרי|bulgarian|מוט|barbell|back|פרונט|front|גובלט|goblet|סומו|sumo|קופס|box|קפיצ|jump|עציר|pause|סמית|smith|האק|hack|משקול|dumbbell|מעל הראש|overhead|זרכר|zercher|פיסטול|pistol|רגל אחת|single|קוזאק|cossack|גומי|band|סיסי|sissy|קטלבל|kettlebell|החזק|hold|ת.?ראסטר|thruster|trx|עקב|heel|צמוד|narrow|מאלאסנה|garland|עמוק|deep/i;
+
+const SQUATS: ExerciseProfile[] = [
+  S('squat', 'סקוואט', 'Squat', 'רגליים', 'knee', {
+    m: /סקוואט|squat|כריעה/i,
+    x: SQ_SPECIFIC,
+    start: SQ_START,
+    target: SQ_DEPTH,
+    out: 'ecc',
+    min: 800,
+    eq: BW,
+    mus: ['ארבע ראשי', 'ישבן', 'ירך אחורית'],
+    cue: 'רד עמוק יותר – ירכיים מקבילות לרצפה',
+    words: ['למטה', 'למעלה'],
+  }),
+  S('squat_bb', 'סקוואט עם מוט (בק סקוואט)', 'Barbell back squat', 'רגליים', 'knee', { m: /(סקוואט|squat).*(מוט|barbell|back)|(back|barbell).*squat|בק.?סקוואט/i, x: /סמית|smith|פרונט|front|זרכר|zercher|מעל הראש|overhead|עציר|pause|קופס|box/i, start: SQ_START, target: SQ_DEPTH, out: 'ecc', min: 900, eq: BB, mus: ['ארבע ראשי', 'ישבן'], cue: 'רד עמוק יותר – ירכיים מקבילות לרצפה' }),
+  S('squat_front', 'פרונט סקוואט', 'Front squat', 'רגליים', 'knee', { m: /פרונט.?סקוואט|front.?squat|סקוואט.*(קדמי|פרונט)/i, x: /קטלבל|kettlebell/i, start: SQ_START, target: SQ_DEPTH, out: 'ecc', min: 900, eq: BB, extra: ['leanFwd'] }),
+  S('squat_goblet', 'גובלט סקוואט', 'Goblet squat', 'רגליים', 'knee', { m: /גובלט|goblet/i, start: SQ_START, target: SQ_DEPTH, out: 'ecc', min: 800, eq: `${D} / ${KB}` }),
+  S('squat_db', 'סקוואט במשקולות', 'Dumbbell squat', 'רגליים', 'knee', { m: /(סקוואט|squat).*(משקול|dumbbell)|dumbbell.*squat/i, start: SQ_START, target: SQ_DEPTH, out: 'ecc', min: 800, eq: D }),
+  F('squat_sumo', 'סומו סקוואט', 'Sumo squat', 'רגליים', 'knees', { m: /סומו.?סקוואט|sumo.?squat|סקוואט.*סומו|plie.?squat|פליאה/i, start: SQ_START, target: 100, out: 'ecc', min: 800, mus: ['מקרבים', 'ישבן', 'ארבע ראשי'], hint: 'עמוד מול הטלפון, רגליים רחבות, במרחק 2.5 מטר. כל הגוף בתמונה.' }),
+  S('squat_box', 'סקוואט לקופסה', 'Box squat', 'רגליים', 'knee', { m: /(סקוואט|squat).*(קופס|ארגז|ספסל|box|bench)|box.?squat/i, start: SQ_START, target: 100, out: 'ecc', min: 900 }),
+  S('squat_pause', 'סקוואט עם עצירה', 'Pause squat', 'רגליים', 'knee', { m: /(סקוואט|squat).*(עציר|pause)|pause.?squat/i, start: SQ_START, target: SQ_DEPTH, out: 'ecc', min: 1500 }),
+  S('squat_jump', 'סקוואט קפיצה', 'Jump squat', 'רגליים', 'knee', { m: /(סקוואט|squat).*(קפיצ|jump)|jump.?squat|squat.?jump/i, start: SQ_START, target: 105, out: 'ecc', min: 500, fast: false, basic: true }),
+  S('squat_smith', 'סקוואט בסמית', 'Smith machine squat', 'רגליים', 'knee', { m: /(סקוואט|squat).*סמית|smith.*squat/i, start: SQ_START, target: SQ_DEPTH, out: 'ecc', min: 900, eq: 'סמית' }),
+  S('squat_hack', 'האק סקוואט', 'Hack squat', 'רגליים', 'knee', { m: /האק|hack.?squat/i, pose: 'any', start: SQ_START, target: SQ_DEPTH, out: 'ecc', min: 900, eq: MC }),
+  S('squat_overhead', 'סקוואט עם מוט מעל הראש', 'Overhead squat', 'רגליים', 'knee', { m: /(סקוואט|squat).*(מעל הראש|overhead)|overhead.?squat/i, start: SQ_START, target: SQ_DEPTH, out: 'ecc', min: 1000, eq: BB, basic: true }),
+  S('squat_zercher', 'זרכר סקוואט', 'Zercher squat', 'רגליים', 'knee', { m: /זרכר|zercher/i, start: SQ_START, target: SQ_DEPTH, out: 'ecc', min: 900, eq: BB, basic: true }),
+  S('squat_pistol', 'פיסטול סקוואט (רגל אחת)', 'Pistol squat', 'רגליים', 'knee', { m: /פיסטול|pistol|(סקוואט|squat).*(רגל אחת|single)|single.?leg.?squat/i, pose: 'any', start: SQ_START, target: 70, out: 'ecc', min: 1000, basic: true }),
+  S('squat_band', 'סקוואט עם גומייה', 'Banded squat', 'רגליים', 'knee', { m: /(סקוואט|squat).*(גומי|band)|band(ed)?.?squat/i, start: SQ_START, target: SQ_DEPTH, out: 'ecc', min: 800, eq: BD }),
+  S('squat_sissy', 'סיסי סקוואט', 'Sissy squat', 'רגליים', 'knee', { m: /סיסי|sissy/i, pose: 'any', start: 165, target: 85, out: 'ecc', min: 900, basic: true }),
+  S('squat_heels', 'סקוואט עם עקבים מוגבהים', 'Heels-elevated squat', 'רגליים', 'knee', { m: /(סקוואט|squat).*(עקב|heel)|heels?.?elevated.*squat/i, start: SQ_START, target: 90, out: 'ecc', min: 800 }),
+  S('squat_narrow', 'סקוואט ברגליים צמודות', 'Narrow-stance squat', 'רגליים', 'knee', { m: /(סקוואט|squat).*(צמוד|צר|narrow|close)|narrow.*squat/i, start: SQ_START, target: 100, out: 'ecc', min: 800, basic: true }),
+  S('squat_kb', 'סקוואט עם שני קטלבלים', 'Double kettlebell front squat', 'רגליים', 'knee', { m: /(סקוואט|squat).*(קטלבל|kettlebell)|kettlebell.*squat|kb.?squat/i, x: /גובלט|goblet|ת.?ראסטר|thruster/i, start: SQ_START, target: SQ_DEPTH, out: 'ecc', min: 900, eq: KB }),
+  HS('squat_hold', 'החזקת סקוואט', 'Squat hold', 'רגליים', 'knee', { m: /(סקוואט|squat).*(החזק|hold|סטטי)|החזק.*(סקוואט|squat)|squat.?hold/i, x: /עמוק|deep|מאלאסנה|garland/i, pose: 'stand', any: false, gate: [50, 140], gateMsg: 'רד לסקוואט ותחזיק', good: [0, 110], goodCue: 'רד נמוך יותר – ירכיים מקבילות', goodLabel: 'ישיבה גבוהה' }),
+  S('thruster', 'ת׳ראסטר', 'Thruster', 'כל הגוף', 'knee', { m: /ת.?ראסטר|thruster/i, x: /קטלבל|kettlebell/i, start: SQ_START, target: 100, out: 'ecc', min: 900, fast: false, eq: `${BB} / ${D}`, basic: true }),
+];
+
+const TRX_EX: ExerciseProfile[] = [
+  S('trx_row', 'חתירה ב-TRX', 'TRX row', 'גב', 'elbow', { m: /(חתיר|row).*trx|trx.*(row|חתיר)/i, pose: 'any', start: 165, target: 75, eq: TRX, mus: ['גב רחב', 'גב אמצעי', 'יד קדמית'], extra: ['hipLine'], words: ['משוך', 'שחרר'] }),
+  S('trx_pushup', 'שכיבות סמיכה ב-TRX', 'TRX push-up', 'חזה', 'elbow', { m: /(שכיבות סמיכה|push.?up).*trx|trx.*(push.?up|שכיבות)/i, pose: 'plank', start: 160, target: 90, out: 'ecc', eq: TRX, extra: ['hipLine'] }),
+  S('trx_chest', 'לחיצת חזה ב-TRX', 'TRX chest press', 'חזה', 'elbow', { m: /(לחיצ.*חזה|chest.?press).*trx|trx.*(chest|חזה)/i, pose: 'any', start: 165, target: 85, out: 'ecc', eq: TRX, extra: ['hipLine'] }),
+  F('trx_fly', 'פרפר ב-TRX', 'TRX chest fly', 'חזה', 'wrists', { m: /(פרפר|fly).*trx|trx.*(fly|פרפר)/i, x: /אחורי|reverse|rear|\by\b/i, start: 250, target: 60, out: 'ecc', eq: TRX, basic: true }),
+  F('trx_y', 'הרמת Y ב-TRX', 'TRX Y-fly', 'כתפיים', 'abduct', { m: /(\by\b|וואי|הרמת y).*trx|trx.*(\by\b|y.?fly|y.?raise)/i, start: 70, target: 150, eq: TRX, basic: true }),
+  F('trx_rear_fly', 'פרפר אחורי ב-TRX', 'TRX reverse fly', 'כתפיים', 'abduct', { m: /(פרפר אחורי|rear.?fly|reverse.?fly|\bt\b).*trx|trx.*(reverse|rear|\bt\b).*fly|trx.*\bt\b/i, start: 20, target: 85, eq: TRX, basic: true }),
+  S('trx_face_pull', 'פייס פול ב-TRX', 'TRX face pull', 'כתפיים', 'elbow', { m: /(פייס.?פול|face.?pull).*trx|trx.*face.?pull/i, pose: 'any', start: 165, target: 70, eq: TRX, basic: true }),
+  S('trx_curl', 'כפיפת מרפקים ב-TRX', 'TRX biceps curl', 'יד קדמית', 'elbow', { m: /(כפיפ.*מרפק|curl).*trx|trx.*(curl|כפיפ)/i, x: /ברכ|hamstring|leg/i, pose: 'any', start: 160, target: 60, eq: TRX, extra: ['hipLine'] }),
+  S('trx_triceps', 'פשיטת מרפקים ב-TRX', 'TRX triceps extension', 'יד אחורית', 'elbow', { m: /(פשיט.*מרפק|tricep).*trx|trx.*(tricep|פשיט)/i, pose: 'any', start: 70, target: 165, eq: TRX, extra: ['hipLine'] }),
+  S('trx_squat', 'סקוואט ב-TRX', 'TRX squat', 'רגליים', 'knee', { m: /(סקוואט|squat).*trx|trx.*(squat|סקוואט)/i, x: /פיסטול|pistol|קפיצ|jump/i, start: SQ_START, target: 90, out: 'ecc', eq: TRX }),
+  S('trx_lunge', 'מכרע ב-TRX', 'TRX suspended lunge', 'רגליים', 'knee', { m: /(מכרע|לאנג|lunge).*trx|trx.*(lunge|מכרע)/i, start: 165, target: 95, out: 'ecc', eq: TRX, basic: true }),
+  S('trx_ham_curl', 'כפיפת ברכיים ב-TRX', 'TRX hamstring curl', 'רגליים', 'knee', { m: /(כפיפ.*ברכ|hamstring|leg.?curl).*trx|trx.*(hamstring|leg.?curl|ברכיים)/i, pose: 'any', start: 165, target: 80, eq: TRX, basic: true }),
+  S('trx_pike', 'פייק ב-TRX', 'TRX pike', 'בטן', 'hip', { m: /(פייק|pike).*trx|trx.*pike/i, pose: 'any', start: 170, target: 75, eq: TRX, basic: true }),
+  S('trx_tuck', 'משיכת ברכיים ב-TRX', 'TRX knee tuck', 'בטן', 'hip', { m: /(ברכיים|knee.?tuck|tuck).*trx|trx.*(knee|tuck|ברכיים)/i, pose: 'any', start: 165, target: 80, eq: TRX, basic: true }),
+  L(plank, 'trx_plank', 'פלאנק ב-TRX', 'TRX plank', { m: /(פלאנק|plank).*trx|trx.*(plank|פלאנק)/i, equipment: TRX }),
+];
+
+const KB_EX: ExerciseProfile[] = [
+  S('kb_deadlift', 'דדליפט קטלבל', 'Kettlebell deadlift', 'ישבן', 'hip', { m: /(דדליפט|dead.?lift).*(קטלבל|kettlebell|kb)|(kettlebell|kb).*dead.?lift/i, pose: 'any', start: 170, target: 100, out: 'ecc', min: 900, eq: KB, mus: ['ישבן', 'ירך אחורית'] }),
+  L(row, 'kb_row', 'חתירה בקטלבל', 'Kettlebell row', { m: /(חתיר|row).*(קטלבל|kettlebell)|(kettlebell|kb).*row/i, equipment: KB }),
+  L(lunge, 'kb_lunge', 'מכרע עם קטלבל', 'Kettlebell lunge', { m: /(מכרע|לאנג|lunge).*(קטלבל|kettlebell)|(kettlebell|kb).*lunge/i, equipment: KB }),
+  S('kb_high_pull', 'משיכה גבוהה בקטלבל', 'Kettlebell high pull', 'כתפיים', 'elbow', { m: /(משיכה גבוהה|high.?pull)/i, pose: 'any', start: 165, target: 60, min: 500, fast: false, eq: KB, basic: true }),
+  S('kb_clean_press', 'קלין ולחיצה בקטלבל', 'Kettlebell clean and press', 'כל הגוף', 'elbow', { m: /(קלין|clean).*(לחיצ|press|ו.?פרס).*|clean.?(and|&).?press/i, pose: 'any', start: 165, target: 60, min: 900, fast: false, eq: KB, basic: true }),
+  S('kb_thruster', 'ת׳ראסטר בקטלבל', 'Kettlebell thruster', 'כל הגוף', 'knee', { m: /(ת.?ראסטר|thruster).*(קטלבל|kettlebell)|(kettlebell|kb).*thruster/i, start: SQ_START, target: 100, out: 'ecc', min: 900, fast: false, eq: KB, basic: true }),
+  S('kb_tgu', 'טורקיש גט אפ', 'Turkish get-up', 'כל הגוף', 'torso', { m: /טורקיש|turkish.?get.?up|\btgu\b|קימה טורקית/i, pose: 'any', start: 75, target: 12, min: 4000, fast: false, eq: KB, basic: true, focus: 'ספירה · קצב', hint: 'הטלפון מהצד, על הרצפה או נמוך, במרחק 3 מטר. כל הגוף בתמונה – בשכיבה ובעמידה.' }),
+  F('kb_windmill', 'טחנת רוח בקטלבל', 'Kettlebell windmill', 'בטן', 'lean', { m: /טחנ.*רוח|windmill/i, start: 5, target: 40, min: 1200, eq: KB, basic: true }),
+  F('russian_twist', 'רוסיאן טוויסט', 'Russian twist', 'בטן', 'twist', { m: /רוסי.*טוויסט|russian.?twist|טוויסט רוסי/i, start: 10, target: 60, min: 300, fast: false, basic: true, hint: 'שב מול הטלפון, הוא על הרצפה במרחק 2 מטר. הידיים והאגן בתמונה.', cannot: ['כל צד נספר כחזרה'] }),
+  HT('farmer_carry', 'הליכת חקלאי', "Farmer's carry", 'כל הגוף', { m: /חקלאי|farmer/i, eq: `${KB} / ${D}`, pose: 'stand', hint: 'הטלפון מהצד במרחק 3–4 מטר, כך שתוכל ללכת הלוך וחזור בתוך התמונה.' }),
+];
+
+const FLEX: ExerciseProfile[] = [
+  HS('fold_stand', 'כפיפה קדימה בעמידה', 'Standing forward fold', 'גמישות', 'hip', { m: /כפיפה קדימה.*עמיד|standing.*forward.?fold|forward.?fold|נגיעה ברצפה/i, x: /ישיב|seated/i, pose: 'stand', any: false, gate: [15, 130], gateMsg: 'התכופף קדימה מהמותניים', good: [0, 80], goodCue: 'עוד קצת למטה – רק עד שנוח', goodLabel: 'כפיפה חלקית', mus: ['ירך אחורית', 'גב תחתון'] }),
+  HS('fold_seated', 'כפיפה קדימה בישיבה', 'Seated forward fold', 'גמישות', 'hip', { m: /כפיפה קדימה.*ישיב|seated.*forward.?fold|seated.*hamstring|מתיחת ירך אחורית/i, pose: 'sit', any: false, gate: [15, 125], gateMsg: 'שב עם רגליים ישרות קדימה והתכופף', good: [0, 75], goodCue: 'עוד קצת קדימה, גב ארוך', goodLabel: 'כפיפה חלקית', mus: ['ירך אחורית'] }),
+  HS('stretch_quad', 'מתיחת ארבע ראשי בעמידה', 'Standing quad stretch', 'גמישות', 'knee', { m: /מתיח.*(ארבע ראשי|ירך קדמית)|quad.?stretch/i, pose: 'stand', any: false, gate: [0, 90], gateMsg: 'תפוס את כף הרגל מאחור, עקב לישבן', good: [0, 55], goodCue: 'קרב את העקב לישבן', goodLabel: 'מתיחה חלקית', mus: ['ארבע ראשי'], cannot: [ALT] }),
+  HT('stretch_hip_flexor', 'מתיחת מכופפי ירך בכריעה', 'Kneeling hip flexor stretch', 'גמישות', { m: /מכופפי ירך|hip.?flexor|כריעה.*מתיח|מתיח.*כריעה/i, pose: 'stand', cannot: [ALT] }),
+  HT('stretch_calf', 'מתיחת תאומים על הקיר', 'Wall calf stretch', 'גמישות', { m: /מתיח.*(תאומ|שוק)|calf.?stretch/i, pose: 'stand' }),
+  HF('stretch_butterfly', 'מתיחת פרפר בישיבה', 'Butterfly stretch', 'גמישות', 'kneeSpread', { m: /מתיחת פרפר|פרפר.*ישיב|butterfly.?stretch|bound.?angle/i, pose: 'sit', gate: [35, 180], gateMsg: 'שב, כפות רגליים צמודות, ברכיים לצדדים', good: [75, 180], goodCue: 'תן לברכיים לרדת לאט לצדדים', goodLabel: 'ברכיים גבוהות', mus: ['מקרבים'] }),
+  HF('straddle', 'פיסוק בישיבה (סטרדל)', 'Seated straddle', 'גמישות', 'legSpread', { m: /סטרדל|straddle|פיסוק.*ישיב/i, pose: 'sit', gate: [40, 180], gateMsg: 'שב ופתח את הרגליים לצדדים', good: [80, 180], goodCue: 'פתח עוד קצת, בלי כאב', goodLabel: 'פיסוק צר', mus: ['מקרבים', 'ירך אחורית'] }),
+  HF('split_side', 'שפגט צידי', 'Side splits', 'גמישות', 'legSpread', { m: /שפגט.*(צד|ציד)|side.?split|middle.?split/i, gate: [70, 180], gateMsg: 'פתח את הרגליים לצדדים', good: [140, 180], goodCue: 'עוד קצת, לאט', goodLabel: 'פתיחה חלקית' }),
+  HS('split_front', 'שפגט קדמי', 'Front splits', 'גמישות', 'hipLeg', { m: /שפגט|front.?split|\bsplits?\b/i, x: /צד|ציד|side|middle|ספליט סקוואט|split.?squat/i, hint: 'הטלפון מהצד, על הרצפה, במרחק 2 מטר.', cannot: ['כמה עמוק השפגט – רק בערך'] }),
+  HT('pigeon', 'יונה (מתיחת ישבן)', 'Pigeon pose', 'גמישות', { m: /יונה.*|pigeon.*/i, pose: 'prone', mus: ['ישבן', 'מכופפי ירך'] }),
+  HT('figure4', 'מתיחת ארבע לישבן בשכיבה', 'Figure-4 stretch', 'גמישות', { m: /מתיחת ארבע|figure.?(4|four)|ישבן.*שכיב.*מתיח|מתיח.*ישבן/i, pose: 'lie' }),
+  HT('child_pose', 'תנוחת הילד', "Child's pose", 'גמישות', { m: /תנוחת הילד|child.?s?.?pose|balasana/i, pose: 'fours' }),
+  HT('cobra', 'קוברה', 'Cobra pose', 'גמישות', { m: /קוברה|cobra/i, pose: 'prone' }),
+  HT('up_dog', 'כלב מביט מעלה', 'Upward dog', 'גמישות', { m: /כלב.*מעלה|up(ward)?.?(facing.?)?dog/i, pose: 'prone' }),
+  HS('down_dog', 'כלב מביט מטה', 'Downward dog', 'גמישות', 'hip', { m: /כלב.*מטה|down(ward)?.?(facing.?)?dog/i, pose: 'plank', gate: [35, 125], gateMsg: 'הרם את האגן – גוף בצורת V הפוכה', good: [0, 100], goodCue: 'דחוף את האגן למעלה ואחורה', goodLabel: 'אגן נמוך' }),
+  HS('warrior1', 'לוחם 1', 'Warrior I', 'גמישות', 'knee', { m: /לוחם.*(1|א|אחד)\b|warrior.?(1|i|one)\b/i, pose: 'stand', any: false, gate: [70, 150], gateMsg: 'צעד גדול קדימה, כופף את הברך הקדמית', good: [0, 125], goodCue: 'כופף עוד את הברך הקדמית', goodLabel: 'ברך קדמית ישרה מדי' }),
+  HF('warrior2', 'לוחם 2', 'Warrior II', 'גמישות', 'abduct', { m: /לוחם.*(2|ב|שתיים)\b|warrior.?(2|ii|two)\b/i, gate: [55, 130], gateMsg: 'ידיים לצדדים בגובה הכתפיים', good: [75, 110], goodCue: 'ידיים בגובה הכתפיים', goodLabel: 'ידיים לא בגובה' }),
+  HT('warrior3', 'לוחם 3', 'Warrior III', 'גמישות', { m: /לוחם.*(3|ג|שלוש)\b|warrior.?(3|iii|three)\b/i, pose: 'stand' }),
+  HT('tree', 'תנוחת העץ', 'Tree pose', 'גמישות', { m: /תנוחת העץ|\bעץ\b|tree.?pose|vrikshasana/i, view: 'front', pose: 'stand' }),
+  HF('triangle', 'משולש', 'Triangle pose', 'גמישות', 'lean', { m: /משולש|triangle.?pose|trikonasana/i, gate: [20, 120], gateMsg: 'רגליים רחבות, הטה את הגוף לצד', good: [40, 120], goodCue: 'הטה עוד קצת לצד', goodLabel: 'הטיה קטנה' }),
+  HS('chair_pose', 'תנוחת הכיסא', 'Chair pose', 'גמישות', 'knee', { m: /תנוחת הכיסא|chair.?pose|utkatasana/i, pose: 'stand', any: false, gate: [70, 160], gateMsg: 'כופף ברכיים כאילו אתה מתיישב', good: [0, 140], goodCue: 'רד עוד קצת', goodLabel: 'ישיבה גבוהה' }),
+  HF('side_bend', 'מתיחת צד בעמידה', 'Standing side bend', 'גמישות', 'lean', { m: /מתיחת צד|side.?bend|כפיפה לצד/i, gate: [8, 90], gateMsg: 'יד מעל הראש, הטה את הגוף לצד', good: [18, 90], goodCue: 'עוד קצת לצד', goodLabel: 'הטיה קטנה', mus: ['בטן אלכסונית', 'גב רחב'] }),
+  HT('twist_seated', 'פיתול בישיבה', 'Seated spinal twist', 'גמישות', { m: /פיתול.*ישיב|seated.*twist|spinal.?twist/i, x: /רוסי|russian/i, pose: 'sit', view: 'front' }),
+  HT('twist_lying', 'פיתול בשכיבה', 'Supine twist', 'גמישות', { m: /פיתול.*שכיב|supine.?twist|lying.*twist/i, pose: 'lie' }),
+  HT('stretch_shoulder', 'מתיחת כתף (יד על החזה)', 'Cross-body shoulder stretch', 'גמישות', { m: /מתיח.*כתף.*|cross.?body.*stretch|shoulder.?stretch/i, x: /ישן|sleeper/i, pose: 'stand', view: 'front' }),
+  HT('stretch_triceps', 'מתיחת יד אחורית מעל הראש', 'Overhead triceps stretch', 'גמישות', { m: /מתיח.*(יד אחורית|טרייספס).*|(overhead.?)?triceps?.?stretch/i, pose: 'stand', view: 'front' }),
+  HT('stretch_chest', 'מתיחת חזה בפתח דלת', 'Doorway chest stretch', 'גמישות', { m: /מתיח.*חזה|chest.?stretch|doorway/i, x: /כתף|shoulder/i, pose: 'stand' }),
+  HT('stretch_neck', 'מתיחת צוואר', 'Neck stretch', 'גמישות', { m: /מתיח.*צוואר|neck.?stretch/i, pose: 'stand', view: 'front' }),
+  HT('knees_chest', 'ברכיים לחזה בשכיבה', 'Knees-to-chest stretch', 'גמישות', { m: /ברכיים לחזה|knees?.?to.?chest/i, x: /קפיצ|jump/i, pose: 'lie' }),
+  HT('frog_stretch', 'מתיחת צפרדע', 'Frog stretch', 'גמישות', { m: /מתיחת צפרדע|frog.?stretch/i, pose: 'fours', view: 'front' }),
+  HT('happy_baby', 'תינוק שמח', 'Happy baby', 'גמישות', { m: /תינוק שמח|happy.?baby/i, pose: 'lie' }),
+  HS('garland', 'מאלאסנה (ישיבה עמוקה)', 'Garland pose (deep squat hold)', 'גמישות', 'knee', { m: /מאלאסנה|garland|ישיבה עמוקה|deep.?squat.?hold/i, gate: [0, 85], gateMsg: 'רד לישיבה עמוקה, עקבים על הרצפה', good: [0, 60], goodCue: 'רד עוד קצת', goodLabel: 'לא עמוק' }),
+  HT('cat_cow', 'חתול–פרה', 'Cat-cow', 'גמישות', { m: /חתול.?פרה|cat.?cow/i, pose: 'fours', cannot: ['תנועת הגב לא נמדדת – רק הזמן'] }),
+  HT('lizard', 'לטאה (מתיחת מפשעה)', 'Lizard pose', 'גמישות', { m: /לטאה|lizard/i, pose: 'plank' }),
+];
+
+const REHAB: ExerciseProfile[] = [
+  F('ext_rot_band', 'סיבוב חיצוני של הכתף בגומייה', 'Band external rotation', 'שיקום', 'extRot', { m: /סיבוב חיצוני|external.?rotation/i, start: 15, target: 70, min: 700, eq: BD, mus: ['שרוול מסובב'], basic: true, hint: 'עמוד מול הטלפון במרחק 2 מטר, מרפק צמוד לגוף בזווית ישרה.' }),
+  F('int_rot_band', 'סיבוב פנימי של הכתף בגומייה', 'Band internal rotation', 'שיקום', 'extRot', { m: /סיבוב פנימי|internal.?rotation/i, start: 60, target: 10, min: 700, eq: BD, mus: ['שרוול מסובב'], basic: true, hint: 'עמוד מול הטלפון במרחק 2 מטר, מרפק צמוד לגוף בזווית ישרה.' }),
+  HT('pendulum', 'מטוטלת לכתף', 'Pendulum (Codman)', 'שיקום', { m: /מטוטלת|pendulum|codman/i, pose: 'bent' }),
+  S('wall_walk', 'טיפוס אצבעות על הקיר', 'Wall finger walk', 'שיקום', 'shoulder', { m: /טיפוס.*(אצבע|קיר)|finger.?(walk|ladder)|wall.?walk/i, start: 30, target: 150, min: 2000, basic: true }),
+  S('flexion_supine', 'הרמת ידיים מעל הראש בשכיבה (מקל)', 'Supine shoulder flexion', 'שיקום', 'shoulder', { m: /(הרמ.*ידיים|מקל).*שכיב|supine.*(shoulder )?flexion|wand/i, pose: 'lie', start: 25, target: 160, min: 1200, basic: true }),
+  F('ytw', 'Y-T-W על הבטן', 'Prone Y-T-W', 'שיקום', 'abduct', { m: /y.?t.?w|ytw/i, pose: 'any', start: 30, target: 100, min: 900, basic: true, hint: 'שכב על הבטן, הטלפון על הרצפה מולך במרחק 2 מטר.' }),
+  HT('quad_set', 'כיווץ ארבע ראשי (שיקום ברך)', 'Quad set', 'שיקום', { m: /כיווץ ארבע ראשי|quad.?set/i, pose: 'sit' }),
+  S('straight_leg_raise', 'הרמת רגל ישרה בשכיבה', 'Straight leg raise', 'שיקום', 'hipLeg', { m: /הרמ.*רגל ישרה|straight.?leg.?raise|\bslr\b/i, pose: 'lie', start: 175, target: 135, min: 1200, basic: true, cannot: [ALT] }),
+  S('heel_slide', 'החלקת עקב', 'Heel slide', 'שיקום', 'knee', { m: /החלקת עקב|heel.?slide/i, pose: 'lie', start: 170, target: 90, min: 1200, basic: true, cannot: [ALT] }),
+  S('tke', 'יישור ברך בגומייה (TKE)', 'Terminal knee extension', 'שיקום', 'knee', { m: /\btke\b|terminal.?knee|יישור ברך.*גומי/i, start: 140, target: 175, min: 800, eq: BD, basic: true }),
+  S('short_arc', 'יישור ברך על גליל', 'Short arc quad', 'שיקום', 'knee', { m: /יישור ברך.*גליל|short.?arc/i, pose: 'lie', start: 140, target: 175, min: 1200, basic: true }),
+  S('ankle_pumps', 'משאבות קרסול', 'Ankle pumps', 'שיקום', 'ankle', { m: /משאב.*קרסול|ankle.?pump/i, pose: 'any', start: 95, target: 130, min: 400, basic: true }),
+  S('sit_stand', 'קימה מכיסא', 'Sit-to-stand', 'שיקום', 'knee', { m: /קימה מכיסא|sit.?to.?stand|chair.?stand/i, start: 95, target: 165, min: 900, words: ['קום', 'שב'] }),
+  HT('balance_single', 'עמידה על רגל אחת', 'Single-leg balance', 'שיקום', { m: /עמידה על רגל אחת|single.?leg.?(balance|stand)|שיווי משקל/i, view: 'front', pose: 'stand' }),
+  HT('chin_tuck', 'הכנסת סנטר (צוואר)', 'Chin tuck', 'שיקום', { m: /סנטר|chin.?tuck/i, pose: 'stand' }),
+  HT('pelvic_tilt', 'הטיית אגן בשכיבה', 'Pelvic tilt', 'שיקום', { m: /הטיית אגן|pelvic.?tilt/i, pose: 'lie' }),
+  HT('sleeper', 'מתיחת ישן (כתף)', 'Sleeper stretch', 'שיקום', { m: /מתיחת ישן|sleeper/i, pose: 'lie' }),
+  HT('wall_lean_iso', 'לחיצה איזומטרית של הכתף בקיר', 'Isometric shoulder press (wall)', 'שיקום', { m: /איזומטר|isometric/i, pose: 'stand' }),
+];
+
+export const CATALOG: ExerciseProfile[] = [
+  ...BASE_PROFILES, ...CHEST, ...BACK, ...SHOULDERS, ...BICEPS, ...TRICEPS, ...LEG_EX, ...GLUTES, ...ABS, ...CARDIO,
+  ...SQUATS, ...TRX_EX, ...KB_EX, ...FLEX, ...REHAB,
+];
 
 const norm = (t: string) => t.toLowerCase().replace(/[׳'"״`.,()\-–]/g, ' ').replace(/\s+/g, ' ').trim();
 

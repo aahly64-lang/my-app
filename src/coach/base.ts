@@ -66,6 +66,8 @@ export interface ExerciseProfile {
   custom?: boolean;
   /** 1.46.0: counting, range and tempo only (no exercise-specific technique hints) */
   basic?: boolean;
+  /** 1.48.0: any camera angle is fine (stretches, side poses) – the side/front check is skipped */
+  anyView?: boolean;
   version: string;
   he: string;
   en: string;
