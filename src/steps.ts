@@ -113,6 +113,19 @@ export const stepsMinutes = (steps: number) => Math.round(steps / 100);
 
 export const daySum = (hours?: number[]) => (hours ?? []).reduce((a, b) => a + (b || 0), 0);
 
+/** Brisk minutes per hour, estimated from steps: what is above ~500 "house" steps, at ~110 steps a minute. */
+const hourActive = (steps: number) => Math.min(60, Math.max(0, steps - 500) / 110);
+
+/** Active minutes of a day: the bigger of the hourly estimate and walk mode's measured brisk time (never added). */
+export function activeMinutes(hours: number[] | undefined, dayWalks: WalkRecord[]): number {
+  const est = (hours ?? []).reduce((a, v) => a + hourActive(v || 0), 0);
+  const brisk = dayWalks.reduce((a, w) => a + (w.briskMs ?? 0), 0) / 60000;
+  return Math.round(Math.max(est, brisk));
+}
+
+export const walksOf = (walks: WalkRecord[], day: string) => walks.filter((w) => localDateString(new Date(w.start)) === day);
+
+
 export function addDays(ymd: string, n: number): string {
   const [y, m, d] = ymd.split('-').map(Number);
   return localDateString(new Date(y, m - 1, d + n));

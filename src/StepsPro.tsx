@@ -6,7 +6,8 @@ import * as Location from 'expo-location';
 import { GeoAlarm, WalkRecord } from '../modules/geo-alarm';
 import { useAppStyles } from './appStyles';
 import { WorkoutEntry, loadNutrition, loadWorkoutLog, localDateString, readJson, writeJson } from './storage';
-import { StepsSettings, addDays, daySum, durText, fmtSteps, stepsKcal, stepsKm } from './steps';
+import { StepsSettings, activeMinutes, addDays, daySum, durText, fmtSteps, stepsKcal, stepsKm, walksOf } from './steps';
+export { activeMinutes, walksOf };
 import { Palette, useTheme } from './theme';
 import { PopupShell } from './ui';
 import { FOODS } from './foods';
@@ -30,18 +31,6 @@ const dateOf = (ymd: string) => {
 };
 
 // ---------------------------------------------------------------- active minutes + score
-
-/** Brisk minutes per hour, estimated from steps: what is above ~500 "house" steps, at ~110 steps a minute. */
-const hourActive = (steps: number) => Math.min(60, Math.max(0, steps - 500) / 110);
-
-/** Active minutes of a day: the bigger of the hourly estimate and walk mode's measured brisk time (never added). */
-export function activeMinutes(hours: number[] | undefined, dayWalks: WalkRecord[]): number {
-  const est = (hours ?? []).reduce((a, v) => a + hourActive(v || 0), 0);
-  const brisk = dayWalks.reduce((a, w) => a + (w.briskMs ?? 0), 0) / 60000;
-  return Math.round(Math.max(est, brisk));
-}
-
-export const walksOf = (walks: WalkRecord[], day: string) => walks.filter((w) => localDateString(new Date(w.start)) === day);
 
 /** 0–100: steps vs goal 50, active minutes vs 22 a day (≈150 a week) 30, a logged workout 20. */
 export function activityScore(steps: number, goal: number, active: number, trained: boolean) {
