@@ -9,7 +9,6 @@ import { GeoAlarm } from '../../modules/geo-alarm';
 import { newId } from '../storage';
 import { useTheme, withFonts } from '../theme';
 import { RepResult, SetAnalyzer, Snap, TRACE_POINTS, VideoTrace } from './analyzer';
-import { countWord } from './feedback';
 import PoseCamera, { PoseEvent, PoseStatus, videoSaveAvailable } from './PoseCamera';
 import { PoseDef, PoseRef, makeRef, poseProfile } from './posing';
 import { PoseResult } from './posingStore';
@@ -31,15 +30,22 @@ const mmss = (ms: number) => {
   return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
 };
 
-type Phase = 'prep' | 'hold' | 'end';
+type Phase = 'hold' | 'end';
+
+/** one pose of the run: its result and its part of the video */
+interface Done {
+  res: PoseResult;
+  span: RepResult | null;
+  name: string;
+}
 
 export default function PosingLive({
   defs,
   routine,
+  auto,
   prefs,
   refs,
   holdSec,
-  prepSec,
   tapAt,
   onPrefs,
   onSaveRef,
@@ -48,10 +54,11 @@ export default function PosingLive({
 }: {
   defs: PoseDef[];
   routine: boolean;
+  /** routine: move on by itself after holdSec in the pose (false = only with ⏭) */
+  auto: boolean;
   prefs: CoachPrefs;
   refs: Record<string, PoseRef>;
   holdSec: number;
-  prepSec: number;
   tapAt: number;
   onPrefs: (p: Partial<CoachPrefs>) => void;
   onSaveRef: (poseId: string, ref: PoseRef) => void;
@@ -64,7 +71,7 @@ export default function PosingLive({
   const lastSaid = useRef({ text: '', at: 0 });
   const speak = useCallback((t: string, force = false) => {
     const p = prefsRef.current;
-    if (p.voice === 'off' && !force) return;
+    if (p.voice === 'off') return;
     const now = Date.now();
     if (!force && lastSaid.current.text === t && now - lastSaid.current.at < 6000) return;
     lastSaid.current = { text: t, at: now };
@@ -72,27 +79,32 @@ export default function PosingLive({
   }, []);
 
   const [i, setI] = useState(0);
+  const iRef = useRef(0);
+  iRef.current = i;
   const def = defs[Math.min(i, defs.length - 1)];
-  const [phase, setPhase] = useState<Phase>(routine ? 'prep' : 'hold');
-  const phaseRef = useRef<Phase>(phase);
-  phaseRef.current = phase;
-  const [left, setLeft] = useState(prepSec); // routine: seconds left of the prep / the hold
+  const [phase, setPhase] = useState<Phase>('hold');
+  const phaseRef = useRef<Phase>('hold');
+  const [paused, setPaused] = useState(false);
+  const pausedRef = useRef(false);
   const [ghostOn, setGhostOn] = useState(true);
   const [localRefs, setLocalRefs] = useState(refs);
-  const an = useRef<SetAnalyzer | null>(null);
-  const makeAn = (d: PoseDef) => new SetAnalyzer(poseProfile(d, prefsRef.current.front, localRefsRef.current[d.id]));
   const localRefsRef = useRef(localRefs);
   localRefsRef.current = localRefs;
+  const an = useRef<SetAnalyzer | null>(null);
+  const makeAn = (d: PoseDef) => new SetAnalyzer(poseProfile(d, prefsRef.current.front, localRefsRef.current[d.id]));
   if (!an.current) an.current = makeAn(def);
   const [snap, setSnap] = useState<Snap>({ ...an.current.snap });
   const [labels, setLabels] = useState('[]');
   const [bad, setBad] = useState<number[]>([]);
   const [status, setStatus] = useState<PoseStatus | null>(null);
-  const results = useRef<PoseResult[]>([]);
+  const done = useRef(new Map<number, Done>()); // by the pose's place in the routine
   const recent = useRef<{ t: number; m: Measure; raw: Pt[] }[]>([]);
   const lastUi = useRef(0);
-  const holdStart = useRef(0); // phone clock (uptime) of this pose's hold
+  const firstIn = useRef(0); // phone clock when this pose was first taken
   const lastT = useRef(0);
+  const saidHold = useRef(false);
+  const saidDone = useRef(false);
+  const lastSpokeAt = useRef(0);
   const doneRef = useRef(false);
   const runId = useRef(newId()).current;
   const [camOn, setCamOn] = useState(false);
@@ -107,98 +119,118 @@ export default function PosingLive({
   const [rec, setRec] = useState<'off' | 'on' | 'no'>('off');
   const vt = useRef<VideoTrace>({ T0: 0, w: 0, h: 0, t: [], xy: [], a: [], b: [], r: [] });
   const vtLast = useRef(-1e9);
-  const spans = useRef<RepResult[]>([]);
 
-  // ------------------------------------------------------------ the routine's clock
-  useEffect(() => {
-    speak(routine ? `פוזה ${i + 1}: ${def.he}` : def.he, true);
-    if (!routine) return;
-    setPhase('prep');
-    setLeft(prepSec);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [i]);
-
-  const leftRef = useRef(prepSec);
-  useEffect(() => {
-    if (!routine || doneRef.current) return;
-    leftRef.current = prepSec;
-    const id = setInterval(() => {
-      if (doneRef.current) return;
-      const n = leftRef.current - 1;
-      leftRef.current = n;
-      if (phaseRef.current === 'prep') {
-        if (n >= 1 && n <= 3) speak(countWord(n), true);
-        if (n <= 0) {
-          speak('החזק!', true);
-          startHold();
-          leftRef.current = holdSec;
-        }
-      } else if (phaseRef.current === 'hold' && n <= 0) {
-        leftRef.current = 0;
-        endPose();
-      }
-      setLeft(leftRef.current);
-    }, 1000);
-    return () => clearInterval(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [routine, i, holdSec, prepSec]);
-
-  const startHold = () => {
-    an.current = makeAn(defs[iRef.current]);
-    holdStart.current = lastT.current;
-    phaseRef.current = 'hold';
-    setPhase('hold');
+  // a new pose: a fresh analyzer and its name – the clock waits until the pose is taken (1.48.1)
+  const goTo = (k: number) => {
+    an.current = makeAn(defs[k]);
+    firstIn.current = 0;
+    saidHold.current = false;
+    saidDone.current = false;
+    recent.current = [];
+    setSnap({ ...an.current.snap });
+    setI(k);
+    iRef.current = k;
+    speak(routine ? `פוזה ${k + 1}: ${defs[k].he}` : defs[k].he, true);
   };
-  const iRef = useRef(i);
-  iRef.current = i;
+  useEffect(() => {
+    speak(routine ? `פוזה 1: ${defs[0].he}` : defs[0].he, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  /** the pose's result + the video span; then the next pose or the end */
-  const endPose = () => {
+  /** keeps the current pose's result (if it was held at least a second) */
+  const keepCurrent = () => {
     const a = an.current;
-    const d = defs[iRef.current];
-    if (a && d && phaseRef.current === 'hold') {
-      const r = a.finish(newId(), Date.now());
-      const ms = r.hold?.ms ?? 0;
-      if (ms >= 1000) {
-        results.current.push({ id: newId(), at: Date.now(), pose: d.id, name: d.he, ms, goodMs: r.hold?.goodMs ?? 0, routine: routine ? runId : undefined });
-        if (wantVideo && vt.current.T0 && holdStart.current) {
-          const good = (r.hold?.goodMs ?? 0) / ms;
-          spans.current.push({ n: spans.current.length + 1, full: true, peak: 0, rom: 0, maxP: 1, outMs: Math.max(500, lastT.current - holdStart.current), backMs: 0, holdMs: 0, conf: 1, issues: good < 0.7 ? ['form'] : [], unsure: [], at: holdStart.current - vt.current.T0 });
-          poseNames.current[spans.current.length] = d.he;
-        }
-      }
+    const k = iRef.current;
+    const d = defs[k];
+    if (!a || !d) return;
+    const r = a.finish(newId(), Date.now());
+    const ms = r.hold?.ms ?? 0;
+    if (ms < 1000) return;
+    const goodMs = r.hold?.goodMs ?? 0;
+    let span: RepResult | null = null;
+    if (recRef.current && vt.current.T0 && firstIn.current) {
+      span = { n: k + 1, full: true, peak: 0, rom: 0, maxP: 1, outMs: Math.max(500, lastT.current - firstIn.current), backMs: 0, holdMs: 0, conf: 1, issues: goodMs / ms < 0.7 ? ['form'] : [], unsure: [], at: firstIn.current - vt.current.T0 };
     }
-    if (routine && iRef.current < defs.length - 1) {
-      phaseRef.current = 'prep';
-      setPhase('prep');
-      setI(iRef.current + 1);
-      return;
-    }
-    finishAll();
+    done.current.set(k, { res: { id: newId(), at: Date.now(), pose: d.id, name: d.he, ms, goodMs, routine: routine ? runId : undefined }, span, name: d.he });
   };
-  const poseNames = useRef<Record<number, string>>({});
 
-  const finishAll = () => {
+  const next = () => {
+    if (doneRef.current) return;
+    keepCurrent();
+    if (routine && iRef.current < defs.length - 1) goTo(iRef.current + 1);
+    else finishAll(true);
+  };
+  const prev = () => {
+    if (doneRef.current || iRef.current === 0) return;
+    const k = iRef.current - 1;
+    done.current.delete(k); // the pose is done again
+    goTo(k);
+  };
+  const togglePause = () => {
+    pausedRef.current = !pausedRef.current;
+    setPaused(pausedRef.current);
+    speak(pausedRef.current ? 'הפסקה' : 'ממשיכים', true);
+  };
+
+  const finishAll = (save: boolean) => {
     if (doneRef.current) return;
     doneRef.current = true;
     phaseRef.current = 'end';
     setPhase('end');
-    const res = results.current;
+    const list = [...done.current.entries()].sort((a, b) => a[0] - b[0]).map((x) => x[1]);
+    const res = save ? list.map((x) => x.res) : [];
     if (routine && res.length) {
-      const avg = Math.round((res.reduce((s, r) => s + r.goodMs / r.ms, 0) / res.length) * 100);
-      speak(`סיימת את השגרה. ${avg} אחוז מהזמן בלי הערות`, true);
+      const avg = Math.round((res.reduce((s0, r) => s0 + r.goodMs / r.ms, 0) / res.length) * 100);
+      speak(`סיימת. ${avg} אחוז מהזמן בלי הערות`, true);
     }
     let vid: string | null = null;
     if (recRef.current) {
-      if (res.length) {
+      const spans = list.map((x) => x.span).filter((x): x is RepResult => !!x);
+      if (res.length && spans.length) {
         vid = runId;
+        const names: Record<number, string> = {};
+        list.forEach((x) => {
+          if (x.span) names[x.span.n] = x.name;
+        });
         addVideo(
-          { id: runId, at: Date.now(), title: routine ? '🏆 שגרת במה' : `🏆 ${def.he}`, ex: 'posing' },
-          { trace: vt.current, reps: spans.current, hold: false, lo: 0, hi: 100, names: poseNames.current }
+          { id: runId, at: Date.now(), title: routine ? '🏆 שגרת במה' : `🏆 ${defs[0].he}`, ex: 'posing' },
+          { trace: vt.current, reps: spans, hold: false, lo: 0, hi: 100, names }
         ).catch(() => {});
       } else discardVideo(runId);
     }
-    onDone(res, vid);
+    if (save) onDone(res, vid);
+    else onClose();
+  };
+
+  /** ⏹ / ✕ / back: stop at any moment */
+  const stop = () => {
+    const a = an.current;
+    const hasAny = done.current.size > 0 || (a?.snap.holdMs ?? 0) >= 1000;
+    if (!hasAny) {
+      finishAll(false);
+      return;
+    }
+    const wasPaused = pausedRef.current;
+    pausedRef.current = true;
+    setPaused(true);
+    Alert.alert('⏹ לעצור?', routine ? 'לשמור את הפוזות שנעשו עד עכשיו?' : 'לשמור את התוצאה?', [
+      {
+        text: 'המשך',
+        style: 'cancel',
+        onPress: () => {
+          pausedRef.current = wasPaused;
+          setPaused(wasPaused);
+        },
+      },
+      { text: 'בלי לשמור', style: 'destructive', onPress: () => finishAll(false) },
+      {
+        text: '✓ עצור ושמור',
+        onPress: () => {
+          keepCurrent();
+          finishAll(true);
+        },
+      },
+    ]);
   };
 
   // ------------------------------------------------------------ frames
@@ -207,25 +239,40 @@ export default function PosingLive({
       if (doneRef.current) return;
       const f = toFrame(e.nativeEvent);
       lastT.current = f.t;
-      if (!holdStart.current && phaseRef.current === 'hold') holdStart.current = f.t;
       const a = an.current!;
       let sn = a.snap;
-      if (phaseRef.current === 'hold') {
+      if (!pausedRef.current) {
         a.push(f);
         sn = a.snap;
+        const inPose = sn.ready && !sn.quality && !sn.posture;
+        if (inPose && !firstIn.current) firstIn.current = f.t;
+        if (inPose && !saidHold.current) {
+          saidHold.current = true;
+          speak('החזק', true);
+        }
         // the last second, for "my best pose"
-        if (f.pts && sn.ready && !sn.quality && !sn.posture) {
+        if (f.pts && inPose) {
           const m = a.prof.measure(upright(f.pts, f.rot), 'R');
           if (m) {
             recent.current.push({ t: f.t, m, raw: f.pts });
             while (recent.current.length && f.t - recent.current[0].t > 1200) recent.current.shift();
           }
         } else recent.current = [];
-        // the voice: what to fix (not more than once in 2.5 s)
+        // what to fix (not more than once in 2.5 s)
         const cue = sn.quality ?? sn.posture ?? (sn.bad.length ? a.holdCue : null);
-        if (cue && f.t - lastSpokeAt.current > 2500) {
+        if (cue && f.t - lastSpokeAt.current > 2500 && f.t - lastSaid.current.at > 1500) {
           lastSpokeAt.current = f.t;
           speak(cue);
+        }
+        // routine: enough seconds really in the pose
+        if (routine && sn.holdMs >= holdSec * 1000 && !saidDone.current) {
+          saidDone.current = true;
+          if (auto) {
+            speak('יפה', true);
+            setTimeout(() => {
+              if (!doneRef.current && !pausedRef.current) next();
+            }, 700);
+          } else speak('יפה. ⏭ לפוזה הבאה כשתרצה', true);
         }
       }
       // video trace
@@ -243,7 +290,7 @@ export default function PosingLive({
           if (p && p.v >= 0.5 && f.w && f.h) v.xy.push(Math.round((p.x / f.w) * 1000) / 1000, Math.round((p.y / f.h) * 1000) / 1000);
           else v.xy.push(-1, -1);
         }
-        const inPose = phaseRef.current === 'hold' && sn.ready && !sn.quality && !sn.posture;
+        const inPose = sn.ready && !sn.quality && !sn.posture && !pausedRef.current;
         v.a.push(inPose ? (sn.bad.length ? 50 : 100) : null);
         v.b.push(inPose && sn.bad.length ? 1 : 0);
         v.r.push(f.rot ?? 0);
@@ -259,7 +306,6 @@ export default function PosingLive({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     []
   );
-  const lastSpokeAt = useRef(0);
 
   const saveBest = () => {
     const ref = makeRef(recent.current);
@@ -267,55 +313,30 @@ export default function PosingLive({
       Alert.alert('⭐ הפוזה הכי טובה שלי', 'קודם קח את הפוזה ותחזיק שנייה – ואז לחץ שוב.');
       return;
     }
-    const next = { ...localRefsRef.current, [def.id]: ref };
-    setLocalRefs(next);
-    localRefsRef.current = next;
+    const nextRefs = { ...localRefsRef.current, [def.id]: ref };
+    setLocalRefs(nextRefs);
+    localRefsRef.current = nextRefs;
     onSaveRef(def.id, ref);
-    // from now on this pose is compared with it
-    an.current = makeAn(def);
+    an.current = makeAn(def); // from now on this pose is compared with it
     speak('נשמר. מעכשיו אני משווה לפוזה הזאת', true);
-  };
-
-  const close = () => {
-    if (phaseRef.current === 'hold' && !routine && (an.current?.snap.holdMs ?? 0) > 2000) {
-      Alert.alert('סיום', 'לשמור את התוצאה?', [
-        { text: 'המשך', style: 'cancel' },
-        {
-          text: 'בלי לשמור',
-          style: 'destructive',
-          onPress: () => {
-            doneRef.current = true;
-            if (recRef.current) discardVideo(runId);
-            onClose();
-          },
-        },
-        { text: '✓ שמור', onPress: endPose },
-      ]);
-      return;
-    }
-    if (routine && results.current.length) {
-      finishAll();
-      return;
-    }
-    doneRef.current = true;
-    if (recRef.current) discardVideo(runId);
-    onClose();
   };
 
   const ref = localRefs[def.id];
   const ghost = ghostOn && ref && phase !== 'end' ? JSON.stringify(ref.ghost) : '';
+  const heldEnough = routine && snap.holdMs >= holdSec * 1000;
   const banner = (() => {
     if (status?.state === 'error') return { text: status.msg, warn: true };
     if (!status || status.camMs < 0) return { text: '⏳ פותח את המצלמה…', warn: true };
-    if (phase === 'prep') return { text: def.how, warn: false };
+    if (paused) return { text: '⏸ הפסקה – לחץ ▶️ כדי להמשיך', warn: false };
     if (snap.quality) return { text: snap.quality, warn: true };
-    if (snap.posture) return { text: snap.posture, warn: true };
+    if (snap.posture) return { text: snap.holdMs > 0 ? snap.posture : `${def.how}`, warn: true };
     if (snap.bad.length && snap.cue) return { text: snap.cue, warn: true };
+    if (heldEnough && !auto) return { text: 'יפה! ⏭ לפוזה הבאה כשתרצה', warn: false };
     return { text: 'מצוין – החזק!', warn: false };
   })();
 
   return (
-    <Modal visible animationType="slide" statusBarTranslucent onRequestClose={close}>
+    <Modal visible animationType="slide" statusBarTranslucent onRequestClose={stop}>
       <View style={st.root}>
         <PoseCamera
           style={StyleSheet.absoluteFillObject}
@@ -338,7 +359,7 @@ export default function PosingLive({
           }}
         />
         <View style={st.top}>
-          <TouchableOpacity style={st.chip} onPress={close} hitSlop={10}>
+          <TouchableOpacity style={st.chip} onPress={stop} hitSlop={10}>
             <Text style={st.chipText}>✕</Text>
           </TouchableOpacity>
           <View style={st.topMid}>
@@ -351,7 +372,7 @@ export default function PosingLive({
               {routine ? (
                 <View style={[st.small, { backgroundColor: 'rgba(0,0,0,0.62)' }]}>
                   <Text style={st.smallText}>
-                    פוזה {i + 1} מתוך {defs.length}
+                    פוזה {i + 1} מתוך {defs.length} · {auto ? 'עובר לבד' : 'בקצב שלי'}
                   </Text>
                 </View>
               ) : null}
@@ -365,31 +386,27 @@ export default function PosingLive({
                 </View>
               ) : null}
               {ref ? (
-                <View style={[st.small, { backgroundColor: 'rgba(0,0,0,0.62)' }]}>
-                  <Text style={st.smallText}>⭐ משווה לפוזה שלך</Text>
-                </View>
+                <TouchableOpacity style={[st.small, { backgroundColor: 'rgba(0,0,0,0.62)' }]} onPress={() => setGhostOn(!ghostOn)}>
+                  <Text style={st.smallText}>⭐ משווה לפוזה שלך · 👻 {ghostOn ? 'מוצג' : 'מוסתר'}</Text>
+                </TouchableOpacity>
               ) : null}
             </View>
           </View>
-          <TouchableOpacity style={st.chip} onPress={() => onPrefs({ front: !prefs.front })} hitSlop={10}>
-            <Text style={st.chipText}>🔄</Text>
-          </TouchableOpacity>
+          <View style={{ gap: 6 }}>
+            <TouchableOpacity style={st.chip} onPress={() => onPrefs({ front: !prefs.front })} hitSlop={10}>
+              <Text style={st.chipText}>🔄</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={st.chip} onPress={() => onPrefs({ voice: prefs.voice === 'off' ? 'rep' : 'off' })} hitSlop={10}>
+              <Text style={st.chipText}>{prefs.voice === 'off' ? '🔇' : '🔊'}</Text>
+            </TouchableOpacity>
+          </View>
         </View>
 
         <View style={st.counter}>
-          {phase === 'prep' ? (
-            <>
-              <Text style={[st.count, { color: c.accent }]}>{left}</Text>
-              <Text style={st.countSub}>היכון</Text>
-            </>
-          ) : (
-            <>
-              <Text style={[st.count, st.countSmall, { color: c.accent }]}>{mmss(snap.goodMs)}</Text>
-              <Text style={st.countSub}>נכון</Text>
-              <Text style={st.countSub}>{mmss(snap.holdMs)} בפוזה</Text>
-              {routine && phase === 'hold' ? <Text style={[st.countSub, st.bold]}>⏱ עוד {left}</Text> : null}
-            </>
-          )}
+          <Text style={[st.count, st.countSmall, { color: c.accent }]}>{mmss(snap.goodMs)}</Text>
+          <Text style={st.countSub}>נכון</Text>
+          <Text style={st.countSub}>{mmss(snap.holdMs)} בפוזה</Text>
+          {routine ? <Text style={[st.countSub, st.bold]}>{heldEnough ? '✓ הוחזק' : `⏱ ${Math.max(0, Math.ceil(holdSec - snap.holdMs / 1000))} שנ' להחזיק`}</Text> : null}
         </View>
 
         <View style={[st.banner, { backgroundColor: banner.warn ? 'rgba(20,20,22,0.88)' : c.accent }]}>
@@ -397,23 +414,30 @@ export default function PosingLive({
         </View>
 
         <View style={st.bar}>
-          <TouchableOpacity style={st.barBtn} onPress={() => onPrefs({ voice: prefs.voice === 'off' ? 'rep' : 'off' })}>
-            <Text style={st.barText}>{prefs.voice === 'off' ? '🔇' : '🔊'}</Text>
+          <TouchableOpacity style={st.barBtn} onPress={togglePause}>
+            <Text style={st.barText}>{paused ? '▶️' : '⏸'}</Text>
+            <Text style={st.barSmall}>{paused ? 'המשך' : 'הפסקה'}</Text>
           </TouchableOpacity>
-          {ref ? (
-            <TouchableOpacity style={st.barBtn} onPress={() => setGhostOn(!ghostOn)}>
-              <Text style={st.barText}>👻</Text>
-              <Text style={st.barSmall}>{ghostOn ? 'מוצג' : 'מוסתר'}</Text>
+          {routine ? (
+            <TouchableOpacity style={[st.barBtn, i === 0 && st.dim]} onPress={prev} disabled={i === 0}>
+              <Text style={st.barText}>⏮</Text>
+              <Text style={st.barSmall}>הקודמת</Text>
             </TouchableOpacity>
-          ) : null}
-          {!routine ? (
+          ) : (
             <TouchableOpacity style={st.barBtn} onPress={saveBest}>
               <Text style={st.barText}>⭐</Text>
               <Text style={st.barSmall}>שמור כהכי טובה</Text>
             </TouchableOpacity>
+          )}
+          {routine ? (
+            <TouchableOpacity style={[st.barBtn, heldEnough && { backgroundColor: c.accent }]} onPress={next}>
+              <Text style={[st.barText, heldEnough && { color: c.onAccent }]}>{i < defs.length - 1 ? '⏭' : '✓'}</Text>
+              <Text style={[st.barSmall, heldEnough && { color: c.onAccent }]}>{i < defs.length - 1 ? 'הבאה' : 'סיים'}</Text>
+            </TouchableOpacity>
           ) : null}
-          <TouchableOpacity style={[st.barBtn, st.barMain, { backgroundColor: c.accent }]} onPress={routine ? endPose : () => endPose()}>
-            <Text style={[st.barText, { color: c.onAccent }]}>{routine ? (i < defs.length - 1 ? '⏭ הבא' : '✓ סיים') : '✓ סיים'}</Text>
+          <TouchableOpacity style={[st.barBtn, !routine && st.barMain, !routine && { backgroundColor: c.accent }]} onPress={routine ? stop : next}>
+            <Text style={[st.barText, !routine && { color: c.onAccent }]}>{routine ? '⏹' : '✓ סיים'}</Text>
+            {routine ? <Text style={st.barSmall}>עצור</Text> : null}
           </TouchableOpacity>
         </View>
       </View>
@@ -442,4 +466,5 @@ const st = StyleSheet.create(withFonts({
   barMain: { flex: 1.6 },
   barText: { color: '#FFFFFF', fontSize: 18, fontWeight: '800' },
   barSmall: { color: '#FFFFFF', fontSize: 11, marginTop: 2 },
+  dim: { opacity: 0.4 },
 }));

@@ -131,16 +131,21 @@ export default function PosingPane({
             <Text style={s.stepText}>+</Text>
           </TouchableOpacity>
         </View>
-        <View style={[styles.row, { marginTop: 6, alignItems: 'center' }]}>
-          <Text style={[s.optText, styles.flex1]}>זמן להיכנס לפוזה</Text>
-          <TouchableOpacity style={s.stepBtn} onPress={() => save({ prepSec: Math.max(3, d.prepSec - 1) })}>
-            <Text style={s.stepText}>−</Text>
+        <Text style={[s.optText, { marginTop: 10 }]}>מעבר לפוזה הבאה</Text>
+        <View style={[s.wrap, { marginTop: 6 }]}>
+          <TouchableOpacity style={[styles.chip, d.auto && styles.chipActive]} onPress={() => save({ auto: true })}>
+            <Text style={[styles.chipText, d.auto && styles.chipTextActive]}>עובר לבד כשהחזקת</Text>
           </TouchableOpacity>
-          <Text style={s.stepVal}>{d.prepSec} שנ'</Text>
-          <TouchableOpacity style={s.stepBtn} onPress={() => save({ prepSec: Math.min(10, d.prepSec + 1) })}>
-            <Text style={s.stepText}>+</Text>
+          <TouchableOpacity style={[styles.chip, !d.auto && styles.chipActive]} onPress={() => save({ auto: false })}>
+            <Text style={[styles.chipText, !d.auto && styles.chipTextActive]}>בקצב שלי (⏭)</Text>
           </TouchableOpacity>
         </View>
+        <Text style={[styles.hintText, { marginTop: 4 }]}>
+          {d.auto
+            ? 'השעון מתחיל רק כשהמצלמה רואה אותך בפוזה, וסופר רק את הזמן שבאמת החזקת. אחרי ההחזקה עובר לבד לפוזה הבאה.'
+            : 'נשאר על כל פוזה כמה שתרצה. עוברים רק בלחיצה על ⏭.'}
+          {' '}בכל שלב: ⏸ השהה, ⏮ חזרה, ⏹ עצור (ואפשר לשמור את מה שעשית).
+        </Text>
         {videoSaveAvailable ? (
           <View style={[styles.row, { marginTop: 10, alignItems: 'center' }]}>
             <Text style={[s.optText, styles.flex1]}>🎥 שמור וידאו</Text>
@@ -266,7 +271,7 @@ export default function PosingPane({
           prefs={prefs}
           refs={d.refs}
           holdSec={d.holdSec}
-          prepSec={d.prepSec}
+          auto={d.auto}
           tapAt={live.at}
           onPrefs={onPrefs}
           onSaveRef={(id, ref) => save({ refs: { ...d.refs, [id]: ref } })}
