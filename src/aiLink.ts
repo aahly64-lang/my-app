@@ -12,6 +12,7 @@ import {
   WORKOUT_LOG_KEY,
   WorkoutEntry,
   loadExercises,
+  loadNutrition,
   loadWorkoutLog,
   saveExercises,
   saveWorkoutLog,
@@ -38,7 +39,7 @@ import { displayYMD } from './pickers';
 import { doneThisTime, hasRepeat, nextRepeatDue, repeatSummary, scheduleTaskReminder } from './repeat';
 import { WorkoutPlan, loadPlans, saveActivePlanId, savePlans } from './workoutPlan';
 import { refreshMorning } from './morning';
-import { daySum, loadStepsSettings } from './steps';
+import { activeMinutes, daySum, goalFor, isTrainingDay, loadStepsSettings, stepsKcal, stepsKm, stepsMinutes, strideCm, walksOf } from './steps';
 import { loadCoachSets } from './coach/store';
 import { profileOf } from './coach/profiles';
 
@@ -212,24 +213,41 @@ async function snapshot() {
     }));
   // every plan (tab) from 1.38.0: id, tab name, days, its calendar
   const plan = (await loadPlans()).map((p) => ({ id: p.id, name: p.name, days: p.days, schedule: p.schedule ?? undefined }));
-  // 👣 steps (1.40.0): last 120 days (per hour for the last 14), and the walk-mode walks
+  // 👣 steps (1.40.0): per day, per hour for the last 14 days, and the walk-mode walks.
+  // 1.49.0: every day the phone keeps (the server keeps history and skips unchanged days), with the same
+  // km / calories / minutes / goal the app shows, and an "activity" profile for the AI's activity tools.
   const st = GeoAlarm.stepsState();
-  const goal = (await loadStepsSettings()).goal;
+  const ss = await loadStepsSettings();
+  const walkRecs = GeoAlarm.walkHistory();
+  const logDates = new Set((await loadWorkoutLog()).map((w) => w.date));
+  const allPlans = await loadPlans();
   const recent = localDateString(new Date(Date.now() - 14 * 86400000));
   const step = st?.started
     ? Object.entries(st.days)
         .sort((x, y) => y[0].localeCompare(x[0]))
-        .slice(0, 120)
-        .map(([date, hours]) => ({
-          id: date,
-          date,
-          steps: daySum(hours),
-          goal,
-          hours: date >= recent ? hours : undefined,
-          in_ride: daySum(st.unsure?.[date]) || undefined,
-        }))
+        .slice(0, 800)
+        .map(([date, hours]) => {
+          const steps = daySum(hours);
+          const dw = walksOf(walkRecs, date);
+          const floors = dw.reduce((a, w) => a + Math.max(0, w.floors ?? 0), 0);
+          const training = isTrainingDay(date, logDates, allPlans);
+          return {
+            id: date,
+            date,
+            steps,
+            goal: goalFor(ss, training),
+            training_day: training,
+            hours: date >= recent ? hours : undefined,
+            in_ride: daySum(st.unsure?.[date]) || undefined,
+            km: Math.round(stepsKm(steps, ss) * 100) / 100,
+            active_kcal: stepsKcal(steps, ss),
+            active_min: activeMinutes(hours, dw),
+            walk_min: stepsMinutes(steps),
+            floors: floors > 0 ? floors : undefined,
+          };
+        })
     : [];
-  const walk = GeoAlarm.walkHistory()
+  const walk = walkRecs
     .slice(-100)
     .map((w) => ({
       id: String(w.start),
@@ -241,8 +259,31 @@ async function snapshot() {
       kind: w.kind || undefined,
       run: w.run || undefined,
       floors: w.floors && w.floors > 0 ? w.floors : undefined,
+      brisk_min: w.briskMs ? Math.round(w.briskMs / 60000) : undefined,
       km_splits_sec: w.splits?.length ? w.splits.map((ms) => Math.round(ms / 1000)) : undefined,
     }));
+  // resting calories need weight, height and age from 🥗 תזונה (Mifflin-St Jeor, as in "⚖️ מאזן קלוריות")
+  const np = (await loadNutrition().catch(() => null))?.profile;
+  const bw = Number(np?.w) || ss.weightKg;
+  const bh = Number(np?.h) || ss.heightCm;
+  const age = Number(np?.age);
+  const activity = st?.started
+    ? [
+        {
+          id: 'profile',
+          goal: ss.goal,
+          goal_training: ss.goalTraining && ss.goalTraining >= 100 ? ss.goalTraining : undefined,
+          goal_rest: ss.goalRest && ss.goalRest >= 100 ? ss.goalRest : undefined,
+          weekly_target: ss.weeklyTarget || undefined,
+          stride_cm: strideCm(ss),
+          weight_kg: ss.weightKg || undefined,
+          height_cm: ss.heightCm || undefined,
+          bmr_kcal: bw && bh && age ? Math.round(10 * bw + 6.25 * bh - 5 * age + (np?.sex === 'f' ? -161 : 5)) : undefined,
+          first_day: Object.keys(st.days).sort()[0],
+          app_version: '1.49.0',
+        },
+      ]
+    : [];
   // 🎯 AI coach (1.45.0): analysed sets – numbers only (reps, score, what was found), never pictures
   const coach = (await loadCoachSets()).slice(0, 300).map((x) => ({
     id: x.id,
@@ -262,7 +303,7 @@ async function snapshot() {
     weight: x.weight,
     saved_in_log: !!x.entryId,
   }));
-  return { task: tasks, list: lists.map((l) => ({ id: l.id, name: l.name })), note: notes, alarm: alarms, exercise, workout, plan, step, walk, coach };
+  return { task: tasks, list: lists.map((l) => ({ id: l.id, name: l.name })), note: notes, alarm: alarms, exercise, workout, plan, step, walk, coach, activity };
 }
 
 // ------------------------------------------------------------------ documents (1.35.0)

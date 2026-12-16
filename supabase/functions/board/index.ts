@@ -5,6 +5,7 @@
 //   /board/mcp/<key>               → MCP server (Streamable HTTP, stateless JSON) for Claude and ChatGPT
 // Tables: ai_devices, ai_items, ai_commands (RLS on, no policies: only this function's service key reaches them).
 import { createClient } from 'npm:@supabase/supabase-js@2';
+import * as Act from './activity.ts';
 
 const db = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, {
   auth: { persistSession: false },
@@ -72,7 +73,7 @@ interface SyncBody {
   results?: Array<{ id: number; result: string }>;
   reset?: boolean; // "🔄 החלף מפתח": forget everything of this key
 }
-const KINDS = ['task', 'list', 'note', 'alarm', 'exercise', 'workout', 'plan', 'doc', 'step', 'walk', 'coach']; // AI coach sets from 1.45.0 // steps from 1.40.0 // fitness from 1.34.0, documents from 1.35.0
+const KINDS = ['task', 'list', 'note', 'alarm', 'exercise', 'workout', 'plan', 'doc', 'step', 'walk', 'coach', 'activity']; // activity profile from 1.49.0 // AI coach sets from 1.45.0 // steps from 1.40.0 // fitness from 1.34.0, documents from 1.35.0
 
 async function appSync(req: Request): Promise<Response> {
   const key = req.headers.get('x-board-key');
@@ -110,11 +111,21 @@ async function appSync(req: Request): Promise<Response> {
     for (const kind of KINDS) {
       const list = body.items[kind];
       if (!Array.isArray(list)) continue;
-      const { data: old } = await db.from('ai_items').select('id').eq('owner', dev.owner).eq('kind', kind);
+      // Step days are history (1.49.0): never deleted because the phone sent fewer days, never overwritten
+      // by an older copy with fewer steps, and unchanged days aren't rewritten (updated_at = last real change).
+      const history = kind === 'step';
+      const { data: old } = await db.from('ai_items').select(history ? 'id, data' : 'id').eq('owner', dev.owner).eq('kind', kind);
       const now = new Set(list.map((x) => String(x.id)));
-      const gone = (old ?? []).map((o) => o.id as string).filter((id) => !now.has(id) && !keep.has(id));
-      if (gone.length) await db.from('ai_items').delete().eq('owner', dev.owner).eq('kind', kind).in('id', gone);
-      const rows = list.filter((x) => !keep.has(String(x.id))).map((x) => ({ owner: dev.owner, kind, id: String(x.id), data: x, updated_at: new Date().toISOString() }));
+      if (!history) {
+        const gone = (old ?? []).map((o: any) => o.id as string).filter((id) => !now.has(id) && !keep.has(id));
+        if (gone.length) await db.from('ai_items').delete().eq('owner', dev.owner).eq('kind', kind).in('id', gone);
+      }
+      const prev = new Map<string, any>(history ? (old ?? []).map((o: any) => [String(o.id), o.data]) : []);
+      const rows = list
+        .filter((x) => !keep.has(String(x.id)))
+        .map((x) => (history ? mergeHistory(kind, prev.get(String(x.id)), x) : x))
+        .filter((x): x is { id: string } & Record<string, unknown> => !!x)
+        .map((x) => ({ owner: dev.owner, kind, id: String(x.id), data: x, updated_at: new Date().toISOString() }));
       for (let i = 0; i < rows.length; i += 500) await db.from('ai_items').upsert(rows.slice(i, i + 500));
     }
   }
@@ -126,6 +137,19 @@ async function appSync(req: Request): Promise<Response> {
   // forget old applied commands
   await db.from('ai_commands').delete().eq('owner', dev.owner).lt('created_at', new Date(Date.now() - 30 * 86400000).toISOString());
   return json({ commands: pending ?? [] });
+}
+
+const stable = (o: unknown): string =>
+  Array.isArray(o) ? '[' + o.map(stable).join(',') + ']' : o && typeof o === 'object' ? '{' + Object.keys(o).filter((k) => (o as any)[k] !== undefined).sort().map((k) => JSON.stringify(k) + ':' + stable((o as any)[k])).join(',') + '}' : JSON.stringify(o ?? null);
+/** What to store for a step day / walk: null = keep the server's copy as it is. */
+function mergeHistory(kind: string, old: any, x: any): any {
+  if (!old) return x;
+  let y = x;
+  if (kind === 'step') {
+    if ((Number(old.steps) || 0) > (Number(x.steps) || 0)) return null; // an older copy of the day: keep the bigger one
+    if (!Array.isArray(x.hours) && Array.isArray(old.hours)) y = { ...x, hours: old.hours }; // the phone sends hours for 14 days only
+  }
+  return stable(y) === stable(old) ? null : y;
 }
 
 // ------------------------------------------------------------------ push (Firebase Cloud Messaging, optional)
@@ -335,6 +359,41 @@ const TOOLS = [
       },
     },
     annotations: { readOnlyHint: true, title: 'צעדים' },
+  },
+  {
+    name: 'get_activity_history',
+    description:
+      'Daily activity history from the app\'s 👣 step counter, one entry per date in the range (days without data are listed with data_status "missing" and null values – never invented zeros). Per day: steps (measured by the phone sensor), distance_km, active_calories_kcal (calories of walking/running above rest), resting and total calories (if the nutrition profile is filled), active_minutes, walking_minutes, running_minutes and floors_climbed (walk mode only), goal and goal_met, steps counted in a car/bike ("unsure"), source, last_synced_at, data_status (complete / partial / missing / before_tracking) and estimated_fields (which numbers are estimates). Use for "how many steps yesterday", "calories each day this week". Weeks start on Sunday (Israel); dates are in the user\'s time zone. Default: last_7_days.',
+    inputSchema: { type: 'object', properties: { ...Act.RANGE_SCHEMA }, additionalProperties: false },
+    annotations: { readOnlyHint: true, title: 'היסטוריית פעילות' },
+  },
+  {
+    name: 'get_activity_summary',
+    description:
+      'Totals and averages of activity for a date range: total steps, active calories, km and active minutes; average steps / calories / km per day (over days with data); most and least active day; days with data and the list of missing days; % of days the step goal was met; and a comparison with the previous period of the same length (change %). Use for "how many calories this week", "km this month", "average steps in the last 30 days", "did I improve vs last week" (range=this_week vs its previous period = last week). Default: this_week.',
+    inputSchema: { type: 'object', properties: { ...Act.RANGE_SCHEMA }, additionalProperties: false },
+    annotations: { readOnlyHint: true, title: 'סיכום פעילות' },
+  },
+  {
+    name: 'get_activity_goals',
+    description:
+      'The activity goals set in the app and today\'s / this week\'s progress: daily step goal (and training-day / rest-day goals if set), steps left today, weekly steps vs the weekly challenge, weekly active minutes vs the WHO 150 minutes shown in the app. Goals the app does not have (calories, distance, daily active minutes) are null. Use for "did I reach my step goal".',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true, title: 'יעדי פעילות' },
+  },
+  {
+    name: 'get_activity_trends',
+    description:
+      'Activity trends over time: weekly (Sunday–Saturday) and monthly buckets with totals, average steps per day and change % from the previous bucket; personal records (best day, week, month, longest goal streak); current goal streak; 7- and 30-day moving averages of steps for the last 30 days.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        weeks: { type: 'integer', minimum: 1, maximum: 52, default: 8, description: 'how many weeks back (incl. this week)' },
+        months: { type: 'integer', minimum: 1, maximum: 24, default: 6, description: 'how many months back (incl. this month)' },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, title: 'מגמות פעילות' },
   },
   {
     name: 'get_coach_sets',
@@ -593,6 +652,24 @@ async function fitnessOverview(owner: string, today: string) {
   };
 }
 
+/** Everything the activity tools need, from the synced rows (1.49.0). */
+async function activityCtx(dev: Device, today: string, time: string): Promise<Act.Ctx> {
+  const { data } = await db.from('ai_items').select('data, updated_at').eq('owner', dev.owner).eq('kind', 'step').limit(Act.MAX_SPAN_DAYS + 100);
+  const steps = (data ?? []).map((r: any) => ({ ...r.data, _synced_at: r.updated_at }));
+  const profile = (await items(dev.owner, 'activity')).find((x) => x.id === 'profile') ?? null;
+  const [hh, mm] = time.split(':').map(Number);
+  return {
+    today,
+    nowMinutes: (hh || 0) * 60 + (mm || 0),
+    steps,
+    walks: await items(dev.owner, 'walk'),
+    workouts: await items(dev.owner, 'workout'),
+    profile,
+    deviceLastSync: dev.last_sync,
+  };
+}
+const NO_STEPS = 'No step data yet: the step counter is in the app\'s fitness tab (👣), needs app version 1.40.0+, the "physical activity" permission, and "✨ חיבור ל-Claude ו-ChatGPT" turned on.';
+
 async function docsOverview(owner: string, today: string) {
   const docs = await items(owner, 'doc');
   if (!docs.length) return 'not shared (the user can turn on "📄 גם מסמכים" in the app settings)';
@@ -642,7 +719,11 @@ async function callTool(dev: Device, name: string, a: Args, source: string) {
         pinned_notes: notes.filter((n) => n.pinned).map((n) => n.title || String(n.text ?? '').slice(0, 40)),
         alarms: alarms.length,
         next_alarm: next ? { label: next.label, time: next.time, next_ring: next.nextRing } : null,
-        fitness: await fitnessOverview(dev.owner, today),
+        fitness: await (async () => {
+          const f = await fitnessOverview(dev.owner, today);
+          const extra = Act.overviewExtra(await activityCtx(dev, today, now.time));
+          return f || extra ? { ...(f ?? { steps_today: null }), ...(extra ?? {}) } : null;
+        })(),
         documents: await docsOverview(dev.owner, today),
         can_change: dev.allow_write,
         last_sync_from_phone: dev.last_sync,
@@ -756,6 +837,30 @@ async function callTool(dev: Device, name: string, a: Args, source: string) {
         best_day_ever: best ? { date: best.date, steps: best.steps } : null,
         walks,
       });
+    }
+    case 'get_activity_history':
+    case 'get_activity_summary': {
+      const ctx = await activityCtx(dev, today, now.time);
+      if (!ctx.steps.length) return text(NO_STEPS);
+      const r = Act.resolveRange(a, today, Act.firstDayOf(ctx), name === 'get_activity_history' ? 'last_7_days' : 'this_week');
+      if (typeof r === 'string') return fail(r);
+      const meta = { now, tracking_since: Act.firstDayOf(ctx), phone_last_sync: dev.last_sync, assumptions: Act.assumptions(ctx) };
+      if (name === 'get_activity_summary') return text({ ...meta, ...Act.summary(ctx, r) });
+      return text({ ...meta, from: r.from, to: r.to, range: r.label, definitions: Act.DEFINITIONS, days: Act.buildDays(ctx, r.from, r.to).reverse() });
+    }
+    case 'get_activity_goals': {
+      const ctx = await activityCtx(dev, today, now.time);
+      if (!ctx.steps.length) return text(NO_STEPS);
+      return text({ now, ...Act.goals(ctx), phone_last_sync: dev.last_sync });
+    }
+    case 'get_activity_trends': {
+      const ctx = await activityCtx(dev, today, now.time);
+      if (!ctx.steps.length) return text(NO_STEPS);
+      const w = a.weeks === undefined ? 8 : Number(a.weeks);
+      const m = a.months === undefined ? 6 : Number(a.months);
+      if (!Number.isInteger(w) || w < 1 || w > 52) return fail('Invalid "weeks": an integer 1–52.');
+      if (!Number.isInteger(m) || m < 1 || m > 24) return fail('Invalid "months": an integer 1–24.');
+      return text({ now, ...Act.trends(ctx, w, m), assumptions: Act.assumptions(ctx) });
     }
     case 'get_coach_sets': {
       const all = await items(dev.owner, 'coach');
@@ -1058,9 +1163,9 @@ async function mcp(req: Request, key: string): Promise<Response> {
         return ok({
           protocolVersion: v,
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: 'yoman-shulchan-avoda', title: 'יומן ושולחן עבודה', version: '1.40.0' },
+          serverInfo: { name: 'yoman-shulchan-avoda', title: 'יומן ושולחן עבודה', version: '1.49.0' },
           instructions:
-            "Personal Hebrew Android app 'יומן ושולחן עבודה' (tasks, notes, alarm clocks, fitness: exercises, workout journal, workout plan, steps; documents: details and scanned text, if shared). Call get_overview first for today's date in the user's time zone. Answer in Hebrew. Changes are queued to the phone and can be undone there.",
+            "Personal Hebrew Android app 'יומן ושולחן עבודה' (tasks, notes, alarm clocks, fitness: exercises, workout journal, workout plan, steps and activity history/summary/goals/trends; documents: details and scanned text, if shared). Call get_overview first for today's date in the user's time zone. Answer in Hebrew. Changes are queued to the phone and can be undone there.",
         });
       }
       case 'ping':
