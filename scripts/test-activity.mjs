@@ -83,6 +83,7 @@ assert.equal(t.personal_records.best_day.date, '2026-11-30');
 assert.equal(t.current_goal_streak_days, 1); // 12-06 met, today not yet (not breaking)
 assert.equal(t.weekly.length, 2);
 const o = A.overviewExtra(ctx);
+assert.equal(o.steps_today, 4000);
 assert.equal(o.steps_this_week, 13000);
 assert.equal(o.steps_this_month, 21000);
 assert.equal(o.daily_goal_progress_percent, 50);

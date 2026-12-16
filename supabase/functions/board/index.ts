@@ -722,7 +722,7 @@ async function callTool(dev: Device, name: string, a: Args, source: string) {
         fitness: await (async () => {
           const f = await fitnessOverview(dev.owner, today);
           const extra = Act.overviewExtra(await activityCtx(dev, today, now.time));
-          return f || extra ? { ...(f ?? { steps_today: null }), ...(extra ?? {}) } : null;
+          return f || extra ? { ...(f ?? {}), ...(extra ?? {}) } : null;
         })(),
         documents: await docsOverview(dev.owner, today),
         can_change: dev.allow_write,

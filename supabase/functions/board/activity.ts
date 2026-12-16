@@ -540,6 +540,7 @@ export function overviewExtra(ctx: Ctx) {
   const m = sumOf(monthStart(ctx.today));
   const synced = ctx.steps.map((d) => d._synced_at).filter(Boolean).sort().pop() ?? null;
   return {
+    steps_today: t.steps,
     steps_this_week: w.steps,
     steps_this_month: m.steps,
     active_calories_today: t.active_calories_kcal,
