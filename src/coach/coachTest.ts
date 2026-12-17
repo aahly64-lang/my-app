@@ -11,6 +11,7 @@ import { OneEuro } from './filter';
 import { angle } from './geometry';
 import { PROFILES, profileOf } from './profiles';
 import { COACH_GROUPS, searchProfiles } from './catalog';
+import { AREAS, GUIDED, INJURIES, doseText, injuryOf, rehabEx, stageMinutes } from './rehab';
 import { COMMON, howTo } from './howto';
 import { profileForName } from './workout';
 import { LM, PoseFrame, Pt } from './types';
@@ -544,6 +545,26 @@ function raiseFrame(t: number, aL: number, aR: number, lean = 0): PoseFrame {
   const lower = poseMeasure(frame(0, 40).pts!, true, 'front')!;
   expect('ref: lower elbow vs. my best pose', withRef.holdChecks!.some((c) => c.id === 'ref_elbUpL_lo' && c.bad(lower)), true);
   expect('poses: 18', POSES.length, 18);
+}
+
+// ---------------------------------------------------------------- 1.50.0: rehab by injury
+{
+  expect('rehab: 15+ injuries', INJURIES.length >= 15, true);
+  expect('rehab: unique ids', new Set(INJURIES.map((x) => x.id)).size, INJURIES.length);
+  const missing = INJURIES.flatMap((x) => x.stages.flatMap((s) => s.items.filter((it) => !rehabEx(it.ex)).map((it) => `${x.id}:${it.ex}`)));
+  expect('rehab: every exercise exists', missing, []);
+  const noHow = INJURIES.flatMap((x) => x.stages.flatMap((s) => s.items.filter((it) => !rehabEx(it.ex)?.how).map((it) => it.ex)));
+  expect('rehab: every exercise has an explanation', noHow, []);
+  expect('rehab: every injury has an area', INJURIES.every((x) => (AREAS as readonly string[]).includes(x.area)), true);
+  expect('rehab: dose is reps or seconds', INJURIES.every((x) => x.stages.every((s) => s.items.every((it) => it.sets > 0 && (!!it.sec !== !!it.reps)))), true);
+  const used = new Set(INJURIES.flatMap((x) => x.stages.flatMap((s) => s.items.map((it) => it.ex))));
+  expect('rehab: every guided exercise is used', Object.keys(GUIDED).filter((id) => !used.has(id)), []);
+  expect('rehab: guided ids are not camera ids', Object.keys(GUIDED).filter((id) => PROFILES.some((p) => p.id === id)), []);
+  expect('rehab: tennis elbow stage 2 starts eccentric', injuryOf('tennis_elbow')?.stages[1].items[0].ex, 'wrist_ext_ecc');
+  expect('rehab: dose text', doseText({ ex: 'x', sets: 2, reps: 10, hold: 5, each: true }), '2 × 10 · החזקה 5 שנ׳ · כל צד');
+  expect('rehab: minutes', stageMinutes({ name: '', when: '', items: [{ ex: 'x', sets: 3, sec: 30 }] }) >= 1, true);
+  expect('match: spanish squat', profileForName('סקוואט ספרדי')?.id, 'spanish_squat');
+  expect('match: heel drop ≠ calf on a step', profileForName('הורדת עקב ממדרגה')?.id, 'heel_drop');
 }
 
 console.log(`${passed} passed, ${failed} failed`);

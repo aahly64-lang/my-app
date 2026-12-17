@@ -21,6 +21,7 @@ import { CustomEx, customProfile, learnCustom } from './custom';
 import { CoachLevel, VoiceMode } from './feedback';
 import { analyzeVideo, cancelVideoAnalysis, poseCameraAvailable, poseRelease, poseWarmup, videoAnalysisAvailable, videoSaveAvailable } from './PoseCamera';
 import CoachVideo from './CoachVideo';
+import RehabPane from './RehabPane';
 import PosingPane from './PosingPane';
 import { CoachVideo as SavedVideo, MAX_VIDEOS, loadVideos } from './videos';
 import { COACH_GROUPS, MY_GROUP, searchProfiles } from './catalog';
@@ -153,7 +154,7 @@ export default function CoachPane({ active, dataVersion, onLogChanged }: { activ
   const [info, setInfo] = useState<string | null>(null);
   const [vids, setVids] = useState<SavedVideo[]>([]);
   const [watchVid, setWatchVid] = useState<SavedVideo | null>(null);
-  const [mode, setMode] = useState<'ex' | 'posing'>('ex');
+  const [mode, setMode] = useState<'ex' | 'posing' | 'rehab'>('ex');
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
 
@@ -418,6 +419,7 @@ export default function CoachPane({ active, dataVersion, onLogChanged }: { activ
           [
             ['ex', '🏋️ תרגילים'],
             ['posing', '🏆 פוזינג'],
+            ['rehab', '🩹 שיקום'],
           ] as const
         ).map(([m, label]) => (
           <TouchableOpacity key={m} style={[styles.segment, styles.flex1, mode === m && styles.segmentOn]} onPress={() => setMode(m)}>
@@ -426,6 +428,17 @@ export default function CoachPane({ active, dataVersion, onLogChanged }: { activ
         ))}
       </View>
       {mode === 'posing' ? <PosingPane prefs={prefs} onPrefs={setP} cameraOk={cameraOk} dataVersion={dataVersion} /> : null}
+      {mode === 'rehab' ? (
+        <RehabPane
+          prefs={prefs}
+          onPrefs={setP}
+          dataVersion={dataVersion}
+          onCamera={(ex) => {
+            setP({ ex });
+            start();
+          }}
+        />
+      ) : null}
       {mode === 'ex' ? (
       <>
       <View style={styles.card}>

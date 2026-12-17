@@ -981,7 +981,7 @@ const LEG_EX: ExerciseProfile[] = [
     focus: 'גובה · קצב',
     cannot: ['הזיהוי של כף הרגל פחות מדויק – כדאי לעשות כיול אישי'],
   }),
-  S('calf_step', 'הרמות עקבים על מדרגה', 'Calf raise on a step', 'רגליים', 'ankle', { m: /(עקב|calf).*(מדרגה|step)/i, start: 85, target: 125, min: 450, mus: ['תאומים'], cannot: ['כדאי לעשות כיול אישי'] }),
+  S('calf_step', 'הרמות עקבים על מדרגה', 'Calf raise on a step', 'רגליים', 'ankle', { m: /(עקב|calf).*(מדרגה|step)/i, x: /הורד|drop/i, start: 85, target: 125, min: 450, mus: ['תאומים'], cannot: ['כדאי לעשות כיול אישי'] }),
   S('calf_seated', 'הרמות עקבים בישיבה', 'Seated calf raise', 'רגליים', 'ankle', { m: /(עקב|calf).*(ישיב|seated)|seated.*calf/i, pose: 'sit', start: 100, target: 125, min: 450, eq: MC, mus: ['תאומים'], basic: true }),
   S('calf_single', 'הרמות עקבים ברגל אחת', 'Single-leg calf raise', 'רגליים', 'ankle', { m: /(עקב|calf).*(רגל אחת|single)|single.?leg.*calf/i, start: 100, target: 125, min: 450, mus: ['תאומים'] }),
   S('calf_smith', 'הרמות עקבים בסמית', 'Smith machine calf raise', 'רגליים', 'ankle', { m: /(עקב|calf).*סמית|smith.*calf/i, start: 100, target: 125, min: 450, eq: 'סמית', basic: true }),
@@ -1275,7 +1275,7 @@ const TRX = 'TRX';
 const SQ_START = 165;
 const SQ_DEPTH = 95;
 const SQ_SPECIFIC =
-  /ספליט|split|בולגרי|bulgarian|מוט|barbell|back|פרונט|front|גובלט|goblet|סומו|sumo|קופס|box|קפיצ|jump|עציר|pause|סמית|smith|האק|hack|משקול|dumbbell|מעל הראש|overhead|זרכר|zercher|פיסטול|pistol|רגל אחת|single|קוזאק|cossack|גומי|band|סיסי|sissy|קטלבל|kettlebell|החזק|hold|ת.?ראסטר|thruster|trx|עקב|heel|צמוד|narrow|מאלאסנה|garland|עמוק|deep/i;
+  /ספרדי|spanish|ספליט|split|בולגרי|bulgarian|מוט|barbell|back|פרונט|front|גובלט|goblet|סומו|sumo|קופס|box|קפיצ|jump|עציר|pause|סמית|smith|האק|hack|משקול|dumbbell|מעל הראש|overhead|זרכר|zercher|פיסטול|pistol|רגל אחת|single|קוזאק|cossack|גומי|band|סיסי|sissy|קטלבל|kettlebell|החזק|hold|ת.?ראסטר|thruster|trx|עקב|heel|צמוד|narrow|מאלאסנה|garland|עמוק|deep/i;
 
 const SQUATS: ExerciseProfile[] = [
   S('squat', 'סקוואט', 'Squat', 'רגליים', 'knee', {
@@ -1308,7 +1308,7 @@ const SQUATS: ExerciseProfile[] = [
   S('squat_heels', 'סקוואט עם עקבים מוגבהים', 'Heels-elevated squat', 'רגליים', 'knee', { m: /(סקוואט|squat).*(עקב|heel)|heels?.?elevated.*squat/i, start: SQ_START, target: 90, out: 'ecc', min: 800 }),
   S('squat_narrow', 'סקוואט ברגליים צמודות', 'Narrow-stance squat', 'רגליים', 'knee', { m: /(סקוואט|squat).*(צמוד|צר|narrow|close)|narrow.*squat/i, start: SQ_START, target: 100, out: 'ecc', min: 800, basic: true }),
   S('squat_kb', 'סקוואט עם שני קטלבלים', 'Double kettlebell front squat', 'רגליים', 'knee', { m: /(סקוואט|squat).*(קטלבל|kettlebell)|kettlebell.*squat|kb.?squat/i, x: /גובלט|goblet|ת.?ראסטר|thruster/i, start: SQ_START, target: SQ_DEPTH, out: 'ecc', min: 900, eq: KB }),
-  HS('squat_hold', 'החזקת סקוואט', 'Squat hold', 'רגליים', 'knee', { m: /(סקוואט|squat).*(החזק|hold|סטטי)|החזק.*(סקוואט|squat)|squat.?hold/i, x: /עמוק|deep|מאלאסנה|garland/i, pose: 'stand', any: false, gate: [50, 140], gateMsg: 'רד לסקוואט ותחזיק', good: [0, 110], goodCue: 'רד נמוך יותר – ירכיים מקבילות', goodLabel: 'ישיבה גבוהה' }),
+  HS('squat_hold', 'החזקת סקוואט', 'Squat hold', 'רגליים', 'knee', { m: /(סקוואט|squat).*(החזק|hold|סטטי)|החזק.*(סקוואט|squat)|squat.?hold/i, x: /ספרדי|spanish|עמוק|deep|מאלאסנה|garland/i, pose: 'stand', any: false, gate: [50, 140], gateMsg: 'רד לסקוואט ותחזיק', good: [0, 110], goodCue: 'רד נמוך יותר – ירכיים מקבילות', goodLabel: 'ישיבה גבוהה' }),
   S('thruster', 'ת׳ראסטר', 'Thruster', 'כל הגוף', 'knee', { m: /ת.?ראסטר|thruster/i, x: /קטלבל|kettlebell/i, start: SQ_START, target: 100, out: 'ecc', min: 900, fast: false, eq: `${BB} / ${D}`, basic: true }),
 ];
 
@@ -1399,6 +1399,17 @@ const REHAB: ExerciseProfile[] = [
   HT('pelvic_tilt', 'הטיית אגן בשכיבה', 'Pelvic tilt', 'שיקום', { m: /הטיית אגן|pelvic.?tilt/i, pose: 'lie' }),
   HT('sleeper', 'מתיחת ישן (כתף)', 'Sleeper stretch', 'שיקום', { m: /מתיחת ישן|sleeper/i, pose: 'lie' }),
   HT('wall_lean_iso', 'לחיצה איזומטרית של הכתף בקיר', 'Isometric shoulder press (wall)', 'שיקום', { m: /איזומטר|isometric/i, pose: 'stand' }),
+  // 1.50.0: more rehab exercises (also used by the injury plans in rehab.ts)
+  S('shoulder_flex_rom', 'טווח תנועה של הכתף קדימה', 'Shoulder flexion ROM', 'שיקום', 'shoulder', { m: /טווח.*כתף.*קדימה|shoulder.?flexion.?rom/i, start: 25, target: 150, min: 1500, basic: true, mus: ['כתף'] }),
+  F('shoulder_abd_rom', 'טווח תנועה של הכתף לצד', 'Shoulder abduction ROM', 'שיקום', 'abductMax', { m: /טווח.*כתף.*לצד|shoulder.?abduction.?rom/i, start: 25, target: 150, min: 1500, basic: true, mus: ['כתף'] }),
+  S('prone_press_up', 'שכיבה על הבטן ויישור ידיים (מקנזי)', 'Prone press-up (McKenzie)', 'שיקום', 'elbow', { m: /מקנזי|mckenzie|prone.?press.?up/i, pose: 'any', start: 90, target: 155, min: 1500, basic: true, mus: ['גב תחתון'], hint: 'שכב על הבטן. הטלפון על הרצפה מהצד, במרחק 2 מטר.' }),
+  HT('piriformis_stretch', 'מתיחת פיריפורמיס בשכיבה (ספרה 4)', 'Supine piriformis stretch (figure 4)', 'שיקום', { m: /פיריפורמיס|piriformis|figure.?(4|four)/i, pose: 'lie', mus: ['ישבן עמוק'] }),
+  HT('hamstring_strap', 'מתיחת המסטרינג בשכיבה עם מגבת', 'Supine hamstring stretch with strap', 'שיקום', { m: /המסטרינג.*שכיב|supine.?hamstring|hamstring.?stretch.*(strap|towel)/i, pose: 'lie', mus: ['ירך אחורית'] }),
+  S('sciatic_glide', 'החלקת עצב סיאטי בישיבה', 'Seated sciatic nerve glide', 'שיקום', 'knee', { m: /סיאטי|sciatic/i, pose: 'sit', start: 100, target: 160, min: 1500, basic: true, mus: ['עצב סיאטי'] }),
+  HS('spanish_squat', 'סקוואט ספרדי (החזקה עם רצועה)', 'Spanish squat (isometric)', 'שיקום', 'knee', { m: /ספרדי|spanish.?squat/i, pose: 'stand', any: false, gate: [60, 150], gateMsg: 'רד לישיבה – הרצועה מאחורי הברכיים', good: [70, 125], goodCue: 'רד לזווית ישרה בערך', goodLabel: 'זווית לא מתאימה', eq: 'רצועה / גומייה עבה', mus: ['ארבע ראשי', 'גיד הפיקה'] }),
+  S('step_down', 'ירידה איטית ממדרגה', 'Eccentric step-down', 'שיקום', 'knee', { m: /ירידה.*ממדרגה|step.?down/i, pose: 'stand', start: 170, target: 135, out: 'ecc', min: 1500, eq: 'מדרגה', basic: true, mus: ['ארבע ראשי', 'ישבן'] }),
+  S('heel_drop', 'הורדת עקב איטית ממדרגה (אכילס)', 'Eccentric heel drop', 'שיקום', 'ankle', { m: /הורד.*עקב|heel.?drop|alfredson/i, start: 125, target: 95, out: 'ecc', min: 1500, eq: 'מדרגה', basic: true, mus: ['תאומים', 'גיד אכילס'], hint: 'הצב את הטלפון נמוך, מהצד, במרחק 1.5–2 מטר. כפות הרגליים צריכות להיראות טוב.' }),
+  S('knee_ext_seated', 'יישור ברך בישיבה', 'Seated knee extension', 'שיקום', 'knee', { m: /יישור ברך בישיבה|seated.?knee.?extension/i, pose: 'sit', start: 95, target: 165, min: 1200, basic: true, mus: ['ארבע ראשי'] }),
 ];
 
 export const CATALOG: ExerciseProfile[] = [

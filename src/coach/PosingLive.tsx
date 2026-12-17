@@ -1,5 +1,5 @@
 // 🏆 Posing camera screen (1.48.0): one pose to practise, or the stage routine – the voice calls each
-// pose, counts 3-2-1 and the hold seconds, then moves on. Red joints + a spoken hint for what to fix,
+// pose and counts the seconds really held in it (1.49.1: never runs ahead; ⏸ ⏮ ⏭ ⏹ at any time). Red joints + a spoken hint for what to fix,
 // "my best pose" can be saved and is then drawn faintly on the body (ghost) and compared with.
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
