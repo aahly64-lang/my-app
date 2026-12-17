@@ -66,6 +66,7 @@ object RingScheduler {
     try {
       am.setAlarmClock(AlarmManager.AlarmClockInfo(at, show), fire)
     } catch (e: SecurityException) {
+      log(ctx, "⚠️ אין הרשאה לשעון מדויק – נרשם בלי דיוק")
       am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, fire)
     }
   }
@@ -153,10 +154,14 @@ object RingScheduler {
     store(ctx, all)
   }
 
-  /** Called when an alarm fires. */
+  /**
+   * Called when an alarm fires. The next occurrence is registered BEFORE the ring is shown (1.49.2), so a
+   * failure while showing can't end a repeating alarm.
+   */
   fun fire(ctx: Context, id: String) {
     val ring = get(ctx, id) ?: return
-    AlarmNotifier.show(ctx, ring)
+    val shown = JSONObject(ring.toString())
+    log(ctx, "🔔 צלצל: " + label(ring))
     val daysMask = ring.optInt("daysMask", 0)
     if (daysMask != 0) {
       val next = computeNext(ring, System.currentTimeMillis() + 1000)
@@ -165,14 +170,19 @@ object RingScheduler {
         val all = load(ctx)
         all.remove(id)
         store(ctx, all)
-        return
+      } else {
+        ring.put("at", next)
+        schedule(ctx, ring)
       }
-      ring.put("at", next)
-      schedule(ctx, ring)
     } else {
       val all = load(ctx)
       all.remove(id)
       store(ctx, all)
+    }
+    try {
+      AlarmNotifier.show(ctx, shown)
+    } catch (e: Exception) {
+      log(ctx, "⚠️ שגיאה בהצגת הצלצול: " + (e.message ?: e.javaClass.simpleName))
     }
   }
 
@@ -239,33 +249,49 @@ object RingScheduler {
     schedule(ctx, snoozeRing)
   }
 
-  /** After reboot / time change: re-register everything that is still in the future (or repeating). */
-  fun rescheduleAll(ctx: Context) {
+  /**
+   * After reboot / time change / app update – and since 1.49.2 on every app open: re-register everything.
+   * A ring whose time passed more than a minute ago and is still stored never fired (the phone dropped it,
+   * e.g. HONOR stopped the app): missed by under 10 minutes = ring shortly, otherwise a "⚠️ פספסת" notification
+   * (one-time rings are removed, repeating ones move to their next time). Returns how many were missed.
+   */
+  fun rescheduleAll(ctx: Context, source: String = "boot"): Int {
     val all = load(ctx)
     val now = System.currentTimeMillis()
     val it = all.keys()
     val toRemove = ArrayList<String>()
     val toSet = ArrayList<Pair<String, Long>>()
+    val missed = ArrayList<JSONObject>()
     while (it.hasNext()) {
       val id = it.next()
       val ring = all.getJSONObject(id)
       var at = ring.getLong("at")
       val daysMask = ring.optInt("daysMask", 0)
+      if (at <= now && now - at < 60_000L && source == "app") {
+        // Due right now – the system is about to deliver it; just make sure it is registered.
+        toSet.add(Pair(id, at))
+        continue
+      }
       if (at <= now) {
-        if (daysMask != 0) {
-          at = computeNext(ring, now)
-          val endAt = ring.optLong("endAt", 0L)
-          if (endAt > 0 && at > endAt) {
+        if (now - at < 10 * 60_000L) {
+          log(ctx, "⏰ הוחמץ ב-" + minutesAgo(now - at) + " – מצלצל עכשיו: " + label(ring))
+          at = now + 5_000L
+          ring.put("at", at)
+        } else {
+          missed.add(JSONObject(ring.toString()))
+          log(ctx, "⚠️ הוחמץ: " + label(ring) + " (" + timeText(at) + ")")
+          if (daysMask != 0) {
+            at = computeNext(ring, now)
+            val endAt = ring.optLong("endAt", 0L)
+            if (endAt > 0 && at > endAt) {
+              toRemove.add(id)
+              continue
+            }
+            ring.put("at", at)
+          } else {
             toRemove.add(id)
             continue
           }
-          ring.put("at", at)
-        } else if (now - at < 10 * 60_000L) {
-          at = now + 5_000L // missed by a few minutes (e.g. during reboot): ring shortly
-          ring.put("at", at)
-        } else {
-          toRemove.add(id)
-          continue
         }
       }
       toSet.add(Pair(id, at))
@@ -273,5 +299,89 @@ object RingScheduler {
     for (id in toRemove) all.remove(id)
     store(ctx, all)
     for ((id, at) in toSet) setAlarm(ctx, id, at)
+    if (source != "app") log(ctx, "🔄 נרשמו מחדש " + toSet.size + " (" + sourceText(source) + ")")
+    for (ring in missed) {
+      try { AlarmNotifier.showMissed(ctx, ring) } catch (e: Exception) {}
+    }
+    return missed.size
+  }
+
+  private fun sourceText(source: String): String = when (source) {
+    "android.intent.action.BOOT_COMPLETED", "android.intent.action.LOCKED_BOOT_COMPLETED" -> "הפעלת הטלפון"
+    "android.intent.action.MY_PACKAGE_REPLACED" -> "עדכון האפליקציה"
+    "android.intent.action.TIME_SET", "android.intent.action.TIMEZONE_CHANGED" -> "שינוי שעה"
+    else -> source
+  }
+
+  // ---------- ring log (🔧 in settings) ----------
+
+  private const val LOG_PREFS = "geo_alarm_ring_log_v1"
+  private const val LOG_MAX = 40
+
+  fun log(ctx: Context, text: String) {
+    try {
+      val prefs = ctx.getSharedPreferences(LOG_PREFS, Context.MODE_PRIVATE)
+      val arr = try { org.json.JSONArray(prefs.getString(KEY, "[]")) } catch (e: Exception) { org.json.JSONArray() }
+      arr.put(timeText(System.currentTimeMillis()) + " · " + text)
+      val out = org.json.JSONArray()
+      for (i in maxOf(0, arr.length() - LOG_MAX) until arr.length()) out.put(arr.optString(i))
+      prefs.edit().putString(KEY, out.toString()).apply()
+    } catch (e: Exception) {
+    }
+  }
+
+  fun readLog(ctx: Context): List<String> {
+    val raw = ctx.getSharedPreferences(LOG_PREFS, Context.MODE_PRIVATE).getString(KEY, "[]") ?: "[]"
+    val arr = try { org.json.JSONArray(raw) } catch (e: Exception) { org.json.JSONArray() }
+    val out = ArrayList<String>()
+    for (i in arr.length() - 1 downTo 0) out.add(arr.optString(i))
+    return out
+  }
+
+  fun label(ring: JSONObject): String {
+    val t = ring.optString("title", "")
+    val kind = ring.optString("kind", "")
+    val name = if (t.isNotEmpty()) t else when (kind) { "alarm" -> "שעון מעורר"; "timer" -> "טיימר"; else -> "תזכורת" }
+    return if (ring.optString("id").endsWith(":snooze")) "$name (נודניק)" else name
+  }
+
+  fun timeText(at: Long): String =
+    java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.US).format(java.util.Date(at))
+
+  private fun minutesAgo(ms: Long): String = "" + maxOf(1L, ms / 60_000L) + " דק'"
+
+  /** Can the app set exact alarms (Android 12+ "alarms & reminders")? */
+  fun canExact(ctx: Context): Boolean {
+    if (android.os.Build.VERSION.SDK_INT < 31) return true
+    val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+    return am.canScheduleExactAlarms()
+  }
+
+  /** For the 🔧 screen: exact-alarm permission, how many rings are registered, the next one, the log. */
+  fun status(ctx: Context): JSONObject {
+    val all = load(ctx)
+    var nextAt = 0L
+    var nextLabel = ""
+    val it = all.keys()
+    while (it.hasNext()) {
+      val ring = all.getJSONObject(it.next())
+      val at = ring.optLong("at", 0L)
+      if (at > 0 && (nextAt == 0L || at < nextAt)) {
+        nextAt = at
+        nextLabel = label(ring)
+      }
+    }
+    val sysNext = try {
+      (ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager).nextAlarmClock?.triggerTime ?: 0L
+    } catch (e: Exception) { 0L }
+    val log = org.json.JSONArray()
+    for (l in readLog(ctx)) log.put(l)
+    return JSONObject()
+      .put("exact", canExact(ctx))
+      .put("count", all.length())
+      .put("nextAt", nextAt)
+      .put("nextLabel", nextLabel)
+      .put("systemNextAt", sysNext)
+      .put("log", log)
   }
 }

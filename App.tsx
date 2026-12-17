@@ -599,6 +599,8 @@ function AppInner({
       // and resolve any unknown inside/outside state.
       syncGeofences(storedAreas);
 
+      // 1.49.2: re-register every ring first (HONOR can drop them silently); missed ones get a notification.
+      GeoAlarm.rescheduleRings();
       const storedAlarms = await reconcileAlarms(await loadAlarmClocks());
       setAlarms(storedAlarms);
       for (const a of storedAlarms) if (a.enabled) await scheduleAlarmClock(a);
@@ -648,6 +650,7 @@ function AppInner({
           .catch(() => {});
       }
       if (s === 'active') {
+        GeoAlarm.rescheduleRings();
         setAreas(await loadAreas());
         setAlarms(await reconcileAlarms(await loadAlarmClocks()));
         // "✓ בוצע הפעם" pressed on a task reminder while away (1.29.3)

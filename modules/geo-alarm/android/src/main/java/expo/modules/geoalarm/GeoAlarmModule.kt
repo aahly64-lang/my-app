@@ -138,6 +138,30 @@ class GeoAlarmModule : Module() {
       RingScheduler.ids(context)
     }
 
+    // 1.49.2: re-register every ring on each app open (HONOR can drop them); returns how many were missed.
+    Function("rescheduleRings") {
+      RingScheduler.rescheduleAll(context, "app")
+    }
+
+    Function("ringStatus") {
+      RingScheduler.status(context).toString()
+    }
+
+    Function("logRing") { text: String ->
+      RingScheduler.log(context, text)
+      Unit
+    }
+
+    Function("openExactAlarmSettings") {
+      if (Build.VERSION.SDK_INT >= 31) {
+        val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:" + context.packageName))
+        if (!startSettingsIntent(intent)) startSettingsIntent(appDetailsIntent())
+      } else {
+        startSettingsIntent(appDetailsIntent())
+      }
+      Unit
+    }
+
     Function("computeNextRing") { json: String, from: Double ->
       RingScheduler.computeNext(JSONObject(json), from.toLong()).toDouble()
     }

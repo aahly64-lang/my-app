@@ -178,6 +178,43 @@ object AlarmNotifier {
     }
   }
 
+  private const val MISSED_CHANNEL = "missed_rings_v1"
+  private const val MISSED_BASE_ID = 48000
+
+  /** "⚠️ פספסת שעון" – a ring that the phone dropped and never fired (1.49.2). */
+  fun showMissed(context: Context, ring: JSONObject) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+      if (manager.getNotificationChannel(MISSED_CHANNEL) == null) {
+        manager.createNotificationChannel(
+          NotificationChannel(MISSED_CHANNEL, "צלצולים שהוחמצו", NotificationManager.IMPORTANCE_HIGH).apply {
+            setShowBadge(false)
+          }
+        )
+      }
+    }
+    val kind = ring.optString("kind", "")
+    val what = when (kind) { "alarm" -> "שעון מעורר לא צלצל"; "timer" -> "טיימר לא צלצל"; else -> "תזכורת לא צלצלה" }
+    val at = ring.optLong("at", 0L)
+    val text = RingScheduler.label(ring) + " – היה אמור לצלצל ב-" + RingScheduler.timeText(at) +
+      ". כנראה הטלפון עצר את האפליקציה. כדאי לבדוק בהגדרות ⚙️ את \"ניהול הפעלת אפליקציות\"."
+    val launch = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: Intent()
+    val pi = PendingIntent.getActivity(context, 10, launch, pendingFlags())
+    val n = NotificationCompat.Builder(context, MISSED_CHANNEL)
+      .setSmallIcon(context.applicationInfo.icon)
+      .setContentTitle("⚠️ $what")
+      .setContentText(text)
+      .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+      .setContentIntent(pi)
+      .setAutoCancel(true)
+      .build()
+    try {
+      NotificationManagerCompat.from(context)
+        .notify(MISSED_BASE_ID + (ring.optString("id").substringBefore(":snooze").hashCode() and 0xFFF), n)
+    } catch (e: SecurityException) {
+    }
+  }
+
   private const val TIMER_CHANNEL = "timer_beep_v2"
   const val TIMER_BEEP_MS = 60L * 1000L
 

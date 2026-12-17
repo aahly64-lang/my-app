@@ -16,7 +16,7 @@ import * as Location from 'expo-location';
 import * as Notifications from 'expo-notifications';
 import { AutoBackupConfig, listAutoBackups } from './backup';
 import { DriveBackupConfig, listDriveBackups } from './driveBackup';
-import { GeoAlarm } from '../modules/geo-alarm';
+import { GeoAlarm, RingStatus } from '../modules/geo-alarm';
 import { ringNow } from './rings';
 import { displayYMD } from './pickers';
 import {
@@ -123,6 +123,7 @@ interface Status {
   locationBg: boolean;
   fullScreen: boolean;
   battery: boolean;
+  exact: boolean;
 }
 
 const EMPTY: Status = {
@@ -131,6 +132,7 @@ const EMPTY: Status = {
   locationBg: false,
   fullScreen: false,
   battery: false,
+  exact: false,
 };
 
 export async function readPermissionStatus(): Promise<Status> {
@@ -146,6 +148,7 @@ export async function readPermissionStatus(): Promise<Status> {
       locationBg: bg.granted,
       fullScreen: GeoAlarm.canUseFullScreenIntent(),
       battery: GeoAlarm.isIgnoringBatteryOptimizations(),
+      exact: GeoAlarm.ringStatus()?.exact ?? true,
     };
   } catch {
     return EMPTY;
@@ -154,7 +157,7 @@ export async function readPermissionStatus(): Promise<Status> {
 
 export async function allAlarmPermissionsOk(): Promise<boolean> {
   const s = await readPermissionStatus();
-  return s.notifications && s.locationFg && s.locationBg && s.fullScreen && s.battery;
+  return s.notifications && s.locationFg && s.locationBg && s.fullScreen && s.battery && s.exact;
 }
 
 function Step({
@@ -189,6 +192,50 @@ function Step({
         <TouchableOpacity style={styles.stepBtn} onPress={onPress}>
           <Text style={styles.stepBtnText}>{button}</Text>
         </TouchableOpacity>
+      ) : null}
+    </View>
+  );
+}
+
+/** 🔧 Alarm check (1.49.2): what is registered with Android, the next ring and a log of rings / missed rings. */
+function RingHealth({ refreshKey }: { refreshKey: number }) {
+  const styles = useStyles();
+  const [st, setSt] = useState<RingStatus | null>(null);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    setSt(GeoAlarm.ringStatus());
+  }, [refreshKey, open]);
+  if (!st) return null;
+  const when = (t: number) =>
+    t ? `${new Date(t).toLocaleDateString('he-IL')} ${new Date(t).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' })}` : 'אין';
+  // Android's own "next alarm" is earlier/equal when ours is registered; later or none = ours is missing.
+  const registered = !st.exact || !st.nextAt || (st.systemNextAt > 0 && st.systemNextAt <= st.nextAt);
+  return (
+    <View style={styles.step}>
+      <TouchableOpacity style={styles.stepHeader} onPress={() => setOpen((o) => !o)}>
+        <Text style={styles.stepNum}>🔧</Text>
+        <Text style={styles.stepTitle}>בדיקת שעונים ותזכורות</Text>
+        <Text style={[styles.badge, registered ? styles.badgeOk : styles.badgeTodo]}>
+          {registered ? 'רשום' : 'לא רשום'}
+        </Text>
+      </TouchableOpacity>
+      <Text style={styles.stepText}>
+        {`צלצולים שמורים: ${st.count}\nהבא: ${st.nextLabel ? `${st.nextLabel} – ` : ''}${when(st.nextAt)}\nהשעון הבא שאנדרואיד יודע עליו: ${when(st.systemNextAt)}`}
+      </Text>
+      {!registered ? (
+        <Text style={[styles.stepText, { marginTop: 6 }]}>
+          השעון הבא לא רשום אצל אנדרואיד. סגור ופתח את האפליקציה; אם זה חוזר – בדוק את שלב 6 (ניהול הפעלה).
+        </Text>
+      ) : null}
+      <TouchableOpacity onPress={() => setOpen((o) => !o)}>
+        <Text style={[styles.stepText, { marginTop: 8, fontWeight: '700' }]}>
+          {open ? '▴ הסתר יומן צלצולים' : '▾ יומן צלצולים (מה צלצל ומה הוחמץ)'}
+        </Text>
+      </TouchableOpacity>
+      {open ? (
+        <Text style={[styles.stepText, { marginTop: 6 }]}>
+          {st.log.length ? st.log.join('\n') : 'עדיין אין רישומים. מכאן והלאה כל צלצול וכל צלצול שהוחמץ יירשם כאן.'}
+        </Text>
       ) : null}
     </View>
   );
@@ -257,7 +304,11 @@ export default function SetupScreen({
     await saveSounds(next);
   };
 
-  const refresh = useCallback(async () => setStatus(await readPermissionStatus()), []);
+  const [ringKey, setRingKey] = useState(0);
+  const refresh = useCallback(async () => {
+    setStatus(await readPermissionStatus());
+    setRingKey((k) => k + 1);
+  }, []);
 
   useEffect(() => {
     if (!visible) return;
@@ -310,7 +361,7 @@ export default function SetupScreen({
   };
 
   const allOk =
-    status.notifications && status.locationFg && status.locationBg && status.fullScreen && status.battery;
+    status.notifications && status.locationFg && status.locationBg && status.fullScreen && status.battery && status.exact;
 
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
@@ -504,6 +555,16 @@ export default function SetupScreen({
             button="פתח ניהול הפעלה"
             onPress={() => GeoAlarm.openAutoStartSettings()}
           />
+
+          <Step
+            n={7}
+            title="שעונים ותזכורות מדויקים"
+            text="מאפשר לשעון לצלצל בדיוק בזמן. הפעל את המתג במסך שייפתח."
+            ok={status.exact}
+            button="פתח הגדרה"
+            onPress={() => GeoAlarm.openExactAlarmSettings()}
+          />
+          <RingHealth refreshKey={ringKey} />
 
           <TouchableOpacity style={styles.testBtn} onPress={testAlarm}>
             <Text style={styles.testBtnText}>🔔 בדיקת צלצול</Text>

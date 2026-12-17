@@ -2,6 +2,16 @@ import { requireOptionalNativeModule } from 'expo';
 
 type SharedTextEvent = { text: string };
 
+/** Alarm-ring health for the 🔧 screen (1.49.2). */
+export interface RingStatus {
+  exact: boolean;
+  count: number;
+  nextAt: number;
+  nextLabel: string;
+  systemNextAt: number;
+  log: string[];
+}
+
 /** A file shared into the app, already copied to the cache. */
 export interface SharedFile {
   uri: string;
@@ -257,6 +267,10 @@ type GeoAlarmNative = {
   cancelRing(id: string): void;
   takeDoneTasks(): string;
   getScheduledRingIds(): string[];
+  rescheduleRings?(): number;
+  ringStatus?(): string;
+  logRing?(text: string): void;
+  openExactAlarmSettings?(): void;
   computeNextRing(json: string, from: number): number;
   holidayName(at: number): string;
   setAgenda(json: string): void;
@@ -411,6 +425,13 @@ export const GeoAlarm = {
   takeDoneTasks: (): { taskId: string; due: string }[] =>
     safe(() => JSON.parse(native!.takeDoneTasks() || '[]'), [] as { taskId: string; due: string }[]),
   getScheduledRingIds: () => safe(() => native!.getScheduledRingIds(), [] as string[]),
+  /** Re-register every ring with Android (1.49.2, on each app open). Returns how many had been missed. */
+  rescheduleRings: (): number => safe(() => (native!.rescheduleRings ? native!.rescheduleRings() : 0), 0),
+  /** Exact-alarm permission, registered rings, the next one and the ring log (🔧 in settings). */
+  ringStatus: (): RingStatus | null =>
+    safe(() => (native!.ringStatus ? (JSON.parse(native!.ringStatus()) as RingStatus) : null), null),
+  logRing: (text: string) => safe(() => native!.logRing?.(text), undefined),
+  openExactAlarmSettings: () => safe(() => native!.openExactAlarmSettings?.(), undefined),
   /** Next ring time after `from` for a repeating spec (days, every other week, holidays); 0 when unavailable. */
   computeNextRing: (spec: Pick<RingSpec, 'hour' | 'minute' | 'daysMask' | 'weekAnchor' | 'skipHolidays' | 'offDays' | 'onDays'>, from: number) =>
     safe(() => native!.computeNextRing(JSON.stringify(spec), from), 0),

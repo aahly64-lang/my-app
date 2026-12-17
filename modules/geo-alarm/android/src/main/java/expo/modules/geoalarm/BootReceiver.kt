@@ -7,7 +7,7 @@ import android.content.Intent
 class BootReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     try {
-      RingScheduler.rescheduleAll(context)
+      RingScheduler.rescheduleAll(context, intent.action ?: "boot")
     } catch (e: Exception) {
       // Never crash on boot.
     }
