@@ -16,6 +16,8 @@ export interface Stop {
   lon: number;
   modes?: string;
   direction?: string;
+  current?: boolean;
+  accuracy?: number;
 }
 export interface Route {
   id: string;
@@ -252,6 +254,39 @@ async function localStops(
     .sort((a, b) => a.meters - b.meters)
     .slice(0, limit);
 }
+// A one-time device fix is an endpoint, not a GTFS stop. Do not persist the fix
+// or encode coordinates in a stop ID. React invalidates results on a new object.
+export function locationPoint(lat: number, lon: number, accuracy?: number | null): Stop {
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) >= 89 || Math.abs(lon) > 180)
+    throw RangeError('Invalid location');
+  return {
+    id: '@device',
+    current: true,
+    lat,
+    lon,
+    code: '',
+    city: '',
+    name: 'המיקום שלי',
+    accuracy: accuracy != null && Number.isFinite(accuracy) && accuracy > 0 ? Math.ceil(accuracy) : undefined,
+  };
+}
+export const locationRange = 1000;
+async function candidates(
+  db: Reader,
+  endpoint: Stop,
+  radius: number,
+  role: 'board' | 'alight',
+  limit: number,
+) {
+  if (!endpoint.current)
+    return localStops(db, endpoint.lat, endpoint.lon, radius, role, limit, railMode(endpoint));
+  // A station complex may have many platforms. Reserve room for rail as well.
+  const all = await localStops(db, endpoint.lat, endpoint.lon, locationRange, role, 256);
+  const closest = all.slice(0, Math.max(limit, 24));
+  const seen = new Set(closest.map((s) => s.id));
+  const trains = all.filter((s) => !seen.has(s.id) && railMode(s) !== 'any').slice(0, 12);
+  return [...closest, ...trains];
+}
 export function nearby(db: Reader, lat: number, lon: number) {
   return localStops(db, lat, lon, 1500, 'board', 16);
 }
@@ -473,7 +508,9 @@ function railMode(s: Stop): Mode {
   if (s.modes === '0' || s.modes === '1') return 'light';
   return s.modes === '-1' ? 'carmelit' : 'any';
 }
-function accessTime(dist: number, walk: Walk | undefined, pace: Pace) {
+function accessTime(dist: number, walk: Walk | undefined, pace: Pace, fromFix = false) {
+  // Reserve extra time for the unknown approach from GPS without claiming a mapped path.
+  if (fromFix) return 120 + Math.ceil((1.35 * dist) / (pace === 'slow' ? 50 : 70)) * 60;
   return 120 + (walk ? walk.minutes * 60 : Math.ceil(dist * (pace === 'slow' ? 1.5 : 1)));
 }
 
@@ -499,10 +536,10 @@ export async function nearbyDirect(
   const dates = span(meta, time, 6);
   if (!dates.values.length || from.id === to.id) return [];
   const radius = Math.min(300, Math.floor(metersBetween(from, to) / 3));
-  if (radius < 1) return [];
+  if (radius < 1 && !from.current && !to.current) return [];
   const [starts, ends] = await Promise.all([
-    localStops(db, from.lat, from.lon, radius, 'board', 64, railMode(from)),
-    localStops(db, to.lat, to.lon, radius, 'alight', 64, railMode(to)),
+    candidates(db, from, radius, 'board', 64),
+    candidates(db, to, radius, 'alight', 64),
   ]);
   if (!starts.length || !ends.length) return [];
   const slots = (stops: Stop[]) => stops.map(() => '?').join(',');
@@ -539,7 +576,8 @@ export async function nearbyDirect(
       finish = walk(end.id, to.id);
     if (
       start.id !== from.id &&
-      ride.depart - time < accessTime(start.meters, approach, pace) + (ride.mode === 2 ? 600 : 0)
+      ride.depart - time <
+        accessTime(start.meters, approach, pace, from.current) + (ride.mode === 2 ? 600 : 0)
     )
       continue;
     if (!options.some((v) => v.start.id === start.id && v.end.id === end.id))
@@ -684,13 +722,10 @@ async function endpoints(
   // for trips active on the right service date and inside the six-hour horizon.
   async function side(endpoint: Stop, first: boolean) {
     const role = first ? 'board' : 'alight';
-    const nearby =
-      pace === 'none'
-        ? []
-        : await localStops(db, endpoint.lat, endpoint.lon, radius, role, 16, railMode(endpoint));
+    const nearby = pace === 'none' ? [] : await candidates(db, endpoint, radius, role, 16);
     const stops = new Map(nearby.map((s) => [s.id, s]));
-    stops.set(endpoint.id, { ...endpoint, meters: 0 });
-    if (!expand) return { stops, active: new Map<number, Service[]>() };
+    if (!endpoint.current) stops.set(endpoint.id, { ...endpoint, meters: 0 });
+    if (!expand || !stops.size) return { stops, active: new Map<number, Service[]>() };
     const ids = [...stops.keys()];
     const offset = first ? 'a.dep' : 'a.arr';
     const services = await db.getAllAsync<Service>(
@@ -719,7 +754,8 @@ async function endpoints(
         first &&
         access.id !== from.id &&
         run.at - time <
-          accessTime(access.meters, accessWalk(from.id, run.endpoint), pace) + (run.mode === 2 ? 600 : 0)
+          accessTime(access.meters, accessWalk(from.id, run.endpoint), pace, from.current) +
+            (run.mode === 2 ? 600 : 0)
       )
         continue;
       if (!active.has(run.pattern)) active.set(run.pattern, []);
@@ -869,7 +905,7 @@ export async function railPlans(
       if (
         first &&
         stop.id !== endpoint.id &&
-        train.depart - time < accessTime(stop.meters, walk, pace) + (train.mode === 2 ? 600 : 0)
+        train.depart - time < accessTime(stop.meters, walk, pace, from.current) + (train.mode === 2 ? 600 : 0)
       )
         return;
       return { walk, cost: (walk?.meters ?? stop.meters) * 2 };
@@ -993,6 +1029,18 @@ export async function railPlans(
     shown.push(c.option);
     if (shown.length === 6) break;
   }
+  // Frequent light rail departures should not displace every national option.
+  if (kind === 'all') {
+    for (const national of [true, false]) {
+      if (shown.some((o) => (o.train.mode === 2) === national)) continue;
+      const match = candidates.find((c) => (c.option.train.mode === 2) === national);
+      if (match) {
+        if (shown.length === 6) shown.pop();
+        shown.push(match.option);
+      }
+    }
+    shown.sort((a, b) => a.legs[a.legs.length - 1].arrive - b.legs[b.legs.length - 1].arrive);
+  }
   return shown;
 }
 
@@ -1022,4 +1070,29 @@ export function callTimes(calls: Call[], ride: Ride) {
   if (!anchor) throw RangeError('Trip stop missing');
   const start = ride.depart - anchor.dep;
   return calls.map((c) => ({ arrive: start + c.arr, depart: start + c.dep }));
+}
+// Probe overlapping six-hour windows only on user request. Keep the original
+// date intact, including when a search crosses midnight or the feed expires.
+export async function laterRail(
+  db: Reader,
+  meta: Schedule,
+  from: Stop,
+  to: Stop,
+  time: number,
+  direct = false,
+  pace: Pace = 'normal',
+  kind: RailKind = 'all',
+  active: () => boolean = () => true,
+) {
+  const horizon = time + 36 * 3600;
+  for (let hour = 3; hour <= 33; hour += 3) {
+    const start = time + hour * 3600;
+    if (!active() || !inRange(meta, start)) break;
+    const plans = await railPlans(db, meta, from, to, start, direct, pace, kind);
+    if (!active()) break;
+    const available = plans.filter((p) => p.legs[0].ride.depart <= horizon);
+    const first = available.find((p) => p.train.mode === 2) ?? available[0];
+    if (first) return first;
+  }
+  return null;
 }

@@ -297,3 +297,24 @@ test('Rail planning includes access and onward buses without requiring rail endp
     d.close();
   }
 });
+
+test('Current location is a point and considers multiple reachable boarding stops', async () => {
+  const point = q.locationPoint(32.0003, 35, 6.3);
+  const [b] = await q.getStops(tiny, ['3']);
+  assert.equal(point.name, 'המיקום שלי');
+  assert.equal(point.accuracy, 7);
+  assert.throws(() => q.locationPoint(NaN, 35), RangeError);
+  assert.throws(() => q.locationPoint(32, 200), RangeError);
+  const choices = await q.nearbyDirect(tiny, m, point, b, tue - 300);
+  assert.ok(choices.some((s) => s.start.id === '1' && s.ride.trip === 't1'));
+  assert.ok(choices.every((s) => !s.start.current && s.start.meters <= 1000));
+  assert.deepEqual(await q.nearbyDirect(tiny, m, point, b, tue - 300, 'none'), []);
+  assert.ok(
+    !(await q.nearbyDirect(tiny, m, point, b, tue)).some((s) => s.start.id === '1' && s.ride.trip === 't1'),
+  );
+  const missing = q.locationPoint(0, 0);
+  assert.deepEqual(await q.nearbyChanges(tiny, m, missing, b, tue), []);
+  assert.deepEqual(await q.railPlans(tiny, m, missing, b, tue), []);
+  assert.deepEqual(await q.nearbyDirect(tiny, m, missing, b, tue), []);
+  assert.equal(await q.laterRail(tiny, m, missing, b, tue, false, 'normal', 'all', () => false), null);
+});

@@ -11,6 +11,11 @@ const { act, create } = require('react-test-renderer');
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const storage = new Map();
 let gpsQueries = 0;
+let permissionChecks = 0;
+let gpsAllowed = false;
+let gpsEnabled = true;
+let fix = { latitude: 31.787569, longitude: 35.203469, accuracy: 9 };
+let pendingFix;
 let picker;
 const opened = [];
 let mapFailure = false;
@@ -46,10 +51,17 @@ const stubs = {
     setItem: async (k, v) => storage.set(k, v),
   },
   'expo-location': {
-    requestForegroundPermissionsAsync: async () => ({ granted: false }),
+    Accuracy: { High: 4, Balanced: 3 },
+    hasServicesEnabledAsync: async () => gpsEnabled,
+    requestForegroundPermissionsAsync: async () => {
+      permissionChecks++;
+      return { granted: gpsAllowed, canAskAgain: false };
+    },
     getCurrentPositionAsync: async () => {
       gpsQueries++;
-      throw Error('GPS denied');
+      if (!gpsAllowed) throw Error('GPS denied');
+      if (pendingFix) return pendingFix;
+      return { coords: fix };
     },
   },
   react: React,
@@ -246,6 +258,8 @@ test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
   await press('רכבת ישראל');
   await type('סבידור');
   await press('תחנה 17038');
+  await waitFor('אפשרות עם רכבת');
+  await press('פירוט המסלול');
   await waitFor('הליכה להחלפה');
   await waitFor('יצחק נבון');
   assert.ok(contains('רכבת ישראל') && contains('לרציף'));
@@ -268,6 +282,8 @@ test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
   assert.ok(!contains('הליכה להחלפה'));
   await press('ללא הליכה');
   await press('נינוחה');
+  await waitFor('אפשרות עם רכבת');
+  await press('פירוט המסלול');
   await waitFor('הליכה להחלפה');
   await pickDateTime('time', new Date(start + 7200000));
   await press('עם רכבת');
@@ -290,7 +306,83 @@ test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
   assert.ok(!contains('פירוט המסלול'));
   await press('ישיר בלבד');
   await waitFor('רכבת 726');
-  await press('חיפוש רגיל');
-  await waitFor('הליכה להחלפה');
+  await press('כל המסלולים');
+  await waitFor('אפשרות עם רכבת');
+  await waitFor('רכבת 726');
   assert.ok(!contains('מסלולים עם רכבת'));
+  await press('כל הרכבות');
+  await waitFor('מסלולים עם רכבת');
+  await press('כל המסלולים');
+  const before = JSON.stringify([...storage]);
+  await press('המיקום שלי');
+  await waitFor('אין הרשאת מיקום');
+  assert.ok(contains('63566') && contains('17038') && contains('הרשאות האפליקציה'));
+  assert.equal(gpsQueries, 0);
+  gpsAllowed = true;
+  gpsEnabled = false;
+  await press('המיקום שלי');
+  await waitFor('שירותי המיקום כבויים');
+  assert.equal(gpsQueries, 0);
+  gpsEnabled = true;
+  await press('המיקום שלי');
+  await waitFor('מיקום חד־פעמי');
+  await waitFor('אפשרות עם רכבת');
+  await waitFor('יצחק נבון');
+  assert.equal(gpsQueries, 1);
+  assert.ok(contains('17038') && !contains('מסוף בית אל · 63566'));
+  await press('הליכה נינוחה');
+  await press('ללא הליכה');
+  await waitFor('אפשר הליכה');
+  await press('אפשר הליכה');
+  await waitFor('אפשרות עם רכבת');
+  await press('היפוך כיוון');
+  await waitFor('מיקום חד־פעמי');
+  await press('היפוך כיוון');
+  const oldFix = fix;
+  fix = { latitude: 0, longitude: 0, accuracy: 20 };
+  await press('עדכון מיקום');
+  await waitFor('לא נמצאה תחנת עלייה');
+  assert.ok(contains('דיוק כ־9 מ׳'));
+  fix = { latitude: 32.073346, longitude: 34.793256, accuracy: 5 };
+  await press('עדכון מיקום');
+  await waitFor('דיוק כ־5 מ׳');
+  await waitFor('אפשרות עם רכבת');
+  assert.ok(!contains('יצחק נבון · 17118'));
+  assert.equal(JSON.stringify([...storage]), before);
+  assert.equal(opened.length, 1);
+  act(() => tree.unmount());
+  const permissionCount = permissionChecks;
+  mount();
+  await press('מסלול');
+  await waitFor('המיקום שלי');
+  assert.equal(permissionChecks, permissionCount);
+  await press('חיפוש תחנת מוצא');
+  editor('מוצא');
+  fix = oldFix;
+  await press('המיקום שלי');
+  editor('יעד');
+  await type('17038');
+  await press('תחנה 17038');
+  await waitFor('אפשרות עם רכבת');
+  await press('דיוק כ־9 מ׳');
+  editor('מוצא');
+  let release;
+  pendingFix = new Promise((resolve) => {
+    release = resolve;
+  });
+  const selector = tree.root
+    .findAllByType('Pressable')
+    .find((e) => e.props.accessibilityLabel === 'עדכון מיקום');
+  let stale;
+  await act(async () => {
+    stale = selector.props.onPress();
+    await delay(10);
+  });
+  await press('ביטול');
+  await act(async () => {
+    release({ coords: { ...oldFix, accuracy: 77 } });
+    await stale;
+  });
+  assert.ok(contains('דיוק כ־9 מ׳') && !contains('דיוק כ־77 מ׳'));
+  assert.equal(JSON.stringify([...storage]), before);
 });
