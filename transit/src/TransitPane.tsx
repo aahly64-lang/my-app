@@ -14,6 +14,7 @@ import Feather from '@expo/vector-icons/Feather';
 import * as Location from 'expo-location';
 import { useTheme, useThemedStyles } from '../../src/theme';
 import { styles } from './styles';
+import { DeparturePicker } from './DeparturePicker';
 import * as q from './queries';
 import type { Reader, Schedule, Stop, Route, Ride, Journey } from './queries';
 
@@ -24,7 +25,22 @@ type Station = Stop & { meters?: number };
 const savedKey = 'transit.favoriteStops.v1';
 const serviceName = (r: PickLine) => r.line || (r.mode === 2 ? 'רכבת' : 'קו');
 type PickLine = { line: string; mode: number };
-const stopText = (s: Stop) => [s.city, s.code && 'תחנה ' + s.code].filter(Boolean).join('  ·  ');
+const stopArea = (stop: Stop) => {
+  const labels: Record<string, string> = {
+    '0': 'רכבת קלה',
+    '2': 'רכבת',
+    '3': 'אוטובוס',
+    '5': 'רכבל',
+    '715': 'מונית שירות',
+  };
+  const modes = stop.modes
+    ?.split(',')
+    .map((m) => labels[m])
+    .filter(Boolean)
+    .join(' / ');
+  return [stop.city, modes].filter(Boolean).join(' · ');
+};
+const stopText = (s: Stop) => [stopArea(s), s.code && 'תחנה ' + s.code].filter(Boolean).join('  ·  ');
 const displayDate = (d: string) => d.split('-').reverse().join('/');
 const routeText = (name: string) => name.replace(/-\d+[^-]*$/, '').replace('<->', '  ←  ');
 function useRead<T>(load: () => Promise<T>, deps: React.DependencyList, delay = 0) {
@@ -234,6 +250,7 @@ function ScheduleResults({
   to,
   open,
   direct,
+  useStops,
 }: {
   db: Reader;
   meta: Schedule;
@@ -242,16 +259,16 @@ function ScheduleResults({
   to?: Stop;
   open: (ride: Ride) => void;
   direct: boolean;
+  useStops: (start: Stop, end: Stop) => void;
 }) {
   const s = useThemedStyles(styles);
-  const list = useRead(
-    async () =>
-      to
-        ? { trips: await q.plan(db, meta, from.id, to.id, time, !direct) }
-        : { departures: await q.departures(db, meta, from.id, time) },
-    [db, meta, time, from.id, to?.id, direct],
-  );
-  const { trips, departures } = list.value ?? {};
+  const list = useRead(async () => {
+    if (!to) return { departures: await q.departures(db, meta, from.id, time) };
+    const trips = await q.plan(db, meta, from.id, to.id, time, !direct);
+    const alternatives = trips.length ? [] : await q.nearbyDirect(db, meta, from, to, time);
+    return { trips, alternatives };
+  }, [db, meta, time, from.id, to?.id, direct]);
+  const { trips, departures, alternatives } = list.value ?? {};
   return (
     <View style={s.section}>
       <Text style={s.heading}>{to ? 'אפשרויות לפי שעת הגעה' : 'יציאות מתוכננות'}</Text>
@@ -263,11 +280,52 @@ function ScheduleResults({
         error={list.error}
         busy={!list.value}
         empty={
-          trips?.length === 0 || departures?.length === 0
-            ? 'לא נמצאה אפשרות בטווח הזה. אפשר לשנות את השעה או לבחור תחנה בכיוון ההפוך.'
-            : ''
+          trips?.length === 0
+            ? direct
+              ? 'אין נסיעה ישירה בין התחנות שבחרת בטווח הזה.'
+              : 'אין מסלול מתאים בין התחנות שבחרת בטווח הזה.'
+            : departures?.length === 0
+              ? 'אין יציאות מהתחנה בשש השעות הקרובות. אפשר לבחור שעה אחרת.'
+              : ''
         }
       />
+      {!!alternatives?.length && (
+        <>
+          <Text style={s.heading}>נסיעות ישירות מתחנות סמוכות</Text>
+          <Text style={s.detail}>המרחקים בקו אווירי. יש לבדוק את דרך ההגעה לתחנה ואת זמן ההליכה.</Text>
+          {alternatives.map(({ start, end, ride }) => (
+            <View key={start.id + '-' + end.id} style={s.card}>
+              <View style={s.between}>
+                <View style={s.badge}>
+                  <Text style={s.badgeText}>{serviceName(ride)}</Text>
+                </View>
+                <Text style={s.title}>יציאה {q.clock(ride.depart, time)}</Text>
+                <Text style={s.highlight}>הגעה {q.clock(ride.arrive, time)}</Text>
+              </View>
+              <Text style={s.small}>
+                עלייה · {start.id === from.id ? 'המוצא שבחרת' : start.meters + ' מ׳ מהמוצא'}
+              </Text>
+              <Text style={s.title}>
+                {start.name} · {start.code}
+              </Text>
+              <Text style={s.small}>
+                ירידה · {end.id === to?.id ? 'היעד שבחרת' : end.meters + ' מ׳ מהיעד'}
+              </Text>
+              <Text style={s.title}>
+                {end.name} · {end.code}
+              </Text>
+              <Action label="בחירת התחנות האלה" icon="check" on onPress={() => useStops(start, end)} />
+            </View>
+          ))}
+        </>
+      )}
+      {trips?.length === 0 && !alternatives?.length && (
+        <Text style={s.detail}>
+          {direct
+            ? 'אפשר לבטל את הסינון ״ישיר בלבד״ או לשנות את שעת היציאה.'
+            : 'אפשר לנסות שעת יציאה אחרת או תחנה בכיוון ההפוך.'}
+        </Text>
+      )}
       {trips?.map((r, i) => <JourneyCard key={i} item={r} time={time} open={open} />)}
       {!!departures?.length && (
         <View style={s.card}>
@@ -312,6 +370,17 @@ export default function TransitPane({ db, active = true }: Props) {
   const at = fixed ?? time;
   const valid = meta && q.inRange(meta, at);
   const plan = view === 'plan';
+  const departure = meta ? (
+    <DeparturePicker
+      meta={meta}
+      at={at}
+      live={fixed === undefined}
+      change={(seconds) => {
+        setTime(q.now());
+        fix(seconds);
+      }}
+    />
+  ) : null;
   const pick = plan ? !from || !to : view === 'station' && !station;
   const search = useRead(
     async () => {
@@ -511,6 +580,7 @@ export default function TransitPane({ db, active = true }: Props) {
           <Text style={s.title}>
             {value ? value.name + ' · ' + value.code : 'בחירת תחנת ' + (key === 'from' ? 'מוצא' : 'יעד')}
           </Text>
+          {value && !!stopArea(value) && <Text style={s.small}>{stopArea(value)}</Text>}
         </View>
         <Feather name="edit-2" size={16} color={c.muted} />
       </Pressable>
@@ -560,6 +630,7 @@ export default function TransitPane({ db, active = true }: Props) {
             <View style={s.card}>
               {endpoint('from', from)}
               {endpoint('to', to)}
+              {!input.trim() && departure}
               <View style={s.wrap}>
                 {from && to && (
                   <Action
@@ -717,27 +788,7 @@ export default function TransitPane({ db, active = true }: Props) {
                   </View>
                 </View>
               )}
-              <View style={s.between}>
-                <Text style={s.title}>יציאה · {displayDate(q.localDay(at))}</Text>
-                <Text style={s.time}>{q.clock(at)}</Text>
-              </View>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.strip}>
-                <Action
-                  label="עכשיו"
-                  on={!fixed}
-                  onPress={() => {
-                    setTime(q.now());
-                    fix(undefined);
-                  }}
-                />
-                {[-86400, -3600, 3600, 86400].map((delta, i) => (
-                  <Action
-                    key={i}
-                    label={['יום קודם', 'שעה קודם', 'עוד שעה', 'עוד יום'][i]}
-                    onPress={() => fix(at + delta)}
-                  />
-                ))}
-              </ScrollView>
+              {!plan && departure}
               {valid && meta && (plan ? from : station) && (
                 <ScheduleResults
                   db={db}
@@ -746,6 +797,11 @@ export default function TransitPane({ db, active = true }: Props) {
                   from={(plan ? from : station)!}
                   to={plan ? to : undefined}
                   direct={direct}
+                  useStops={(a, b) => {
+                    clear();
+                    setFrom(a);
+                    setTo(b);
+                  }}
                   open={(ride) => showLine({ ride })}
                 />
               )}

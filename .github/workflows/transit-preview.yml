@@ -2,7 +2,7 @@ name: Transit preview APK
 on:
   push:
     branches: ['feature/smart-transit']
-    paths: ['.github/workflows/transit-preview.yml']
+    paths: ['.github/workflows/transit-preview.yml', 'transit/preview/app.json']
 
 permissions:
   contents: read

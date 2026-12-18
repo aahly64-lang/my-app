@@ -111,3 +111,23 @@ if (process.env.CHECK_MOT) {
     }
   });
 }
+
+test('Nearby alternatives pair correct directions and permit drop-off-only destinations', async () => {
+  const [source] = await q.findStops(tiny, '010');
+  const [target] = await q.findStops(tiny, '013');
+  const origin = { ...source, id: 'other-platform', lat: source.lat - 0.0004 };
+  const dest = { ...target, id: 'other-exit', lat: target.lat + 0.0006 };
+  const choices = await q.nearbyDirect(tiny, m, origin, dest, tue);
+  assert.equal(choices.length, 1);
+  const [choice] = choices;
+  assert.equal(choice.start.code, source.code);
+  assert.equal(choice.end.code, target.code);
+  assert.equal(choice.ride.depart, tue);
+  assert.equal(choice.ride.arrive, wed + 300);
+  assert.ok(choice.start.meters > 35 && choice.start.meters < 50);
+  assert.deepEqual(await q.nearbyDirect(tiny, m, source, target, tue), []);
+  assert.deepEqual(await q.nearbyDirect(tiny, m, dest, origin, tue), []);
+  assert.deepEqual(await q.nearbyDirect(tiny, m, origin, dest, tue + 601), []);
+  assert.deepEqual(await q.nearbyDirect(tiny, m, { ...origin, lat: 31.9 }, dest, tue), []);
+  await assert.rejects(q.nearbyDirect(tiny, m, origin, dest, tue - 3 * 86400), RangeError);
+});

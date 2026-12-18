@@ -14,6 +14,7 @@ export interface Stop {
   city: string;
   lat: number;
   lon: number;
+  modes?: string;
 }
 export interface Route {
   id: string;
@@ -126,7 +127,8 @@ export async function findStops(db: Reader, q: string): Promise<Stop[]> {
   const words = terms(q);
   if (!words.length) return [];
   return db.getAllAsync<Stop>(
-    'SELECT id,name,city,code,lat,lon FROM stops s WHERE ' +
+    'SELECT id,name,city,code,lat,lon, ' +
+      '(SELECT group_concat(DISTINCT r.mode) FROM visits v JOIN patterns p ON p.id=v.pattern JOIN routes r ON r.id=p.route WHERE v.stop=s.id) modes FROM stops s WHERE ' +
       words.map(() => 'instr(search,?)>0').join(' AND ') +
       ' AND EXISTS (SELECT 1 FROM visits WHERE stop=s.id)' +
       ' ORDER BY code=? DESC, city=? DESC, instr(search,?)=1 DESC, length(name), name, id LIMIT 32',
@@ -149,29 +151,43 @@ export async function findRoutes(db: Reader, q: string): Promise<Route[]> {
     ...words,
   );
 }
-export async function nearby(db: Reader, lat: number, lon: number) {
+export function metersBetween(a: { lat: number; lon: number }, b: { lat: number; lon: number }) {
+  const rad = Math.PI / 180;
+  const n =
+    Math.sin(((b.lat - a.lat) * rad) / 2) ** 2 +
+    Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(((b.lon - a.lon) * rad) / 2) ** 2;
+  return Math.round(12742000 * Math.asin(Math.sqrt(Math.min(1, n))));
+}
+
+async function localStops(
+  db: Reader,
+  lat: number,
+  lon: number,
+  radius: number,
+  role: 'board' | 'alight',
+  limit: number,
+) {
   if (!(Math.abs(lat) < 89 && Math.abs(lon) <= 180)) throw RangeError('Invalid coordinates');
-  const rad = Math.PI / 180,
-    latDiff = 1.5 / 110,
-    lonDiff = latDiff / Math.cos(lat * rad);
+  const latDiff = radius / 110000,
+    lonDiff = latDiff / Math.cos((lat * Math.PI) / 180);
   const rows = await db.getAllAsync<Stop>(
     'SELECT id,name,city,code,lat,lon FROM stops s WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ? ' +
-      'AND EXISTS (SELECT 1 FROM visits WHERE stop=s.id AND board=0)',
+      'AND EXISTS (SELECT 1 FROM visits WHERE stop=s.id AND ' +
+      role +
+      '=0)',
     lat - latDiff,
     lat + latDiff,
     lon - lonDiff,
     lon + lonDiff,
   );
   return rows
-    .map((s) => {
-      const a =
-        Math.sin(((s.lat - lat) * rad) / 2) ** 2 +
-        Math.cos(lat * rad) * Math.cos(s.lat * rad) * Math.sin(((s.lon - lon) * rad) / 2) ** 2;
-      return { ...s, meters: Math.round(12742000 * Math.asin(Math.sqrt(a))) };
-    })
-    .filter((s) => s.meters <= 1500)
+    .map((s) => ({ ...s, meters: metersBetween({ lat, lon }, s) }))
+    .filter((s) => s.meters <= radius)
     .sort((a, b) => a.meters - b.meters)
-    .slice(0, 16);
+    .slice(0, limit);
+}
+export function nearby(db: Reader, lat: number, lon: number) {
+  return localStops(db, lat, lon, 1500, 'board', 16);
 }
 export function getStops(db: Reader, ids: string[]) {
   return ids.length
@@ -333,4 +349,68 @@ ORDER BY b.arrive,a.depart DESC,b.nextDepart,a.trip,b.trip,x.seq LIMIT 100`,
   return results
     .sort((a, b) => a.arrive - b.arrive || Number(!!a.change) - Number(!!b.change) || b.depart - a.depart)
     .slice(0, 12);
+}
+
+export type Suggestion = {
+  start: Stop & { meters: number };
+  end: Stop & { meters: number };
+  ride: Journey;
+};
+
+// Look for an actual direct ride near the selected platforms. Do not infer a walk or
+// silently replace the user's original stops. Drop-off-only platforms are valid ends.
+export async function nearbyDirect(
+  db: Reader,
+  meta: Schedule,
+  from: Stop,
+  to: Stop,
+  time: number,
+): Promise<Suggestion[]> {
+  const dates = span(meta, time, 6);
+  if (!dates.values.length || from.id === to.id) return [];
+  const radius = Math.min(300, Math.floor(metersBetween(from, to) / 3));
+  if (radius < 1) return [];
+  const [starts, ends] = await Promise.all([
+    localStops(db, from.lat, from.lon, radius, 'board', 64),
+    localStops(db, to.lat, to.lon, radius, 'alight', 64),
+  ]);
+  if (!starts.length || !ends.length) return [];
+  const slots = (stops: Stop[]) => stops.map(() => '?').join(',');
+  const rows = await db.getAllAsync<Journey & { startId: string; endId: string }>(
+    dates.sql +
+      'SELECT ' +
+      rideFields +
+      ',a.stop startId,b.stop endId,b.seq endSeq,d.base+u.start+b.arr arrive ' +
+      boarding +
+      'JOIN visits b ON b.pattern=a.pattern AND b.seq>a.seq ' +
+      'WHERE a.stop IN (' +
+      slots(starts) +
+      ') AND b.stop IN (' +
+      slots(ends) +
+      ') ' +
+      'AND (a.stop<>? OR b.stop<>?) AND a.board=0 AND b.alight=0 ' +
+      'AND d.base+u.start+a.dep BETWEEN ? AND ? AND d.base+u.start+b.arr<=? ' +
+      'ORDER BY arrive,depart DESC,u.trip LIMIT 200',
+    ...dates.values,
+    ...starts.map((s) => s.id),
+    ...ends.map((s) => s.id),
+    from.id,
+    to.id,
+    time,
+    time + 21600,
+    time + 21600,
+  );
+  const options: Suggestion[] = [];
+  for (const ride of rows) {
+    const start = starts.find((s) => s.id === ride.startId)!;
+    const end = ends.find((s) => s.id === ride.endId)!;
+    if (!options.some((v) => v.start.id === start.id && v.end.id === end.id))
+      options.push({ start, end, ride });
+  }
+  return options
+    .sort(
+      (a, b) =>
+        a.start.meters + a.end.meters - b.start.meters - b.end.meters || a.ride.arrive - b.ride.arrive,
+    )
+    .slice(0, 3);
 }

@@ -11,6 +11,7 @@ const { act, create } = require('react-test-renderer');
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const storage = new Map();
 let gpsQueries = 0;
+let picker;
 const stubs = {
   'react-native': {
     Pressable: 'Pressable',
@@ -24,6 +25,14 @@ const stubs = {
     Keyboard: { dismiss() {} },
   },
   '@expo/vector-icons/Feather': 'Feather',
+  '@react-native-community/datetimepicker': {
+    DateTimePickerAndroid: {
+      open(args) {
+        picker = args;
+      },
+    },
+  },
+
   '@react-native-async-storage/async-storage': {
     getItem: async (k) => storage.get(k),
     setItem: async (k, v) => storage.set(k, v),
@@ -53,7 +62,8 @@ function load(file) {
   const resolve = (name) => {
     if (Object.hasOwn(stubs, name)) return stubs[name];
     if (!name.startsWith('.')) throw Error('Unexpected dependency ' + name);
-    return load(path.resolve(path.dirname(file), name + '.ts'));
+    const target = path.resolve(path.dirname(file), name + '.ts');
+    return load(fs.existsSync(target) ? target : target + 'x');
   };
   new Function('require', 'exports', src)(resolve, exports);
   cache.set(file, exports);
@@ -98,6 +108,20 @@ test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
   async function type(value) {
     await act(async () => tree.root.findByType('TextInput').props.onChangeText(value));
   }
+  async function pickDateTime(mode, value) {
+    const control = tree.root
+      .findAllByType('Pressable')
+      .find(
+        (e) => e.props.accessibilityLabel === (mode === 'date' ? 'בחירת תאריך יציאה' : 'בחירת שעת יציאה'),
+      );
+    assert.ok(control, 'picker is accessible for ' + mode);
+    picker = null;
+    await act(async () => control.props.onPress());
+    assert.equal(picker.mode, mode);
+    assert.equal(picker.timeZoneName, 'Asia/Jerusalem');
+    if (mode === 'time') assert.equal(picker.is24Hour, true);
+    await act(async () => picker.onChange({ type: value ? 'set' : 'dismissed' }, value));
+  }
   mount();
   await type('63566');
   await press('מסוף בית אל');
@@ -106,8 +130,22 @@ test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
   await waitFor('שמור');
   assert.equal(storage.size, 1);
   await press('מסלול מכאן');
+  await waitFor('מתי יוצאים?');
+  await pickDateTime('date', new Date(start + 86400000));
+  assert.ok(picker.minimumDate && picker.maximumDate);
+  await pickDateTime('time', new Date(start + 86400000 + (94 * 60 + 48) * 1000));
+  const local = load(path.resolve('transit/src/queries.ts'));
+  const chosen = local.clock(start / 1000 + 86400 + 94 * 60);
+  await waitFor(chosen);
+  await pickDateTime('time', null);
+  assert.equal(picker.value.getSeconds(), 0);
+  assert.ok(contains(chosen));
   await type('4218');
   await press('בנייני האומה');
+  await waitFor('נסיעה ישירה');
+  assert.ok(contains(chosen));
+  await press('עכשיו');
+  await waitFor(local.clock(start / 1000));
   await waitFor('נסיעה ישירה');
   await press('ישיר בלבד');
   await waitFor('נסיעה ישירה');
