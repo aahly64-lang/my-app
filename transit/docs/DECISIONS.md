@@ -9,5 +9,5 @@
 
 The existing Build APK action publishes the latest release even when dispatched manually.
 Use the separate transit-preview workflow only. Its permissions are read only on repository
-contents. It responds to changes to its own workflow file on feature/smart-transit and uploads
+contents. It responds to changes to its own workflow file or transit/preview/app.json on feature/smart-transit and uploads
 a short-lived test artifact, without publishing a release. Other code pushes do not trigger it.

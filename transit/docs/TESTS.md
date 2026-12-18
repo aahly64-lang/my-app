@@ -64,3 +64,27 @@ No physical device or emulator was used.
 - Use a weekday morning within the timetable. Test one direct trip and one same-stop change.
 - Deny and grant foreground location independently, verify the fallback and distance ordering.
 - Save and remove a favorite, reopen the preview. Verify no changes in the primary app.
+
+## 0.2.0 departure selection and alternative platforms
+
+The isolated screen uses Android's native date and 24-hour time dialogs in Asia/Jerusalem.
+On commit d304b4d7 the importer, eight query tests, TypeScript checks, mounted screen smoke
+test and Android JS export passed. Native dialogs were simulated. Checked cancellation, clearing
+back to now, selecting before choosing both stops, minute precision and keeping the selected
+time when changing destination. Locally replayed a direct-only journey between two unsuitable
+platforms against the full schedule, including explicit acceptance of alternate stops,
+moving the departure past a scheduled trip, and rolling over midnight. Checked time display with
+the test machine outside the Israel time zone. Verify native Android dialogs on a real device.
+
+The fallback only runs after no exact itinerary was found. It searches for direct rides between
+nearby platforms and requires the user to select the proposed pair. The bounded search uses
+up to 64 stops at each end, no more than 300m or one third of the trip distance, and up to
+200 candidate departures. Distances are approximate straight-line distances. No pedestrian
+routing, accessibility guarantee, time allowance to reach a platform or live data is implied.
+
+[Preview build 50341071165](https://github.com/aahly64-lang/my-app/actions/runs/50341071165) passed.
+Downloaded archive and APK matched their build digests. APK SHA-256
+b1a17dcf135e193b24aa41b7dc72e175dd49fe5369be44c1b60feccefd66cac8.
+Android package com.avi.personalboard.transitpreview, version 0.2.0, code 2.
+Verified v2 signing certificate matches 0.1.0. Checked for native date/time picker classes in
+the packaged DEX, and confirmed the bundled schedule digest. The device upgrade is untested.
