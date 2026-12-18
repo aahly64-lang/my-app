@@ -34,3 +34,31 @@ tools/preview.py assembles a clean Expo project outside the checkout, copying th
 The packaged asset uses a content-derived database filename. Production refresh will need retirement
 of old snapshots. Favorites retain stop ID + code locally. Location is requested only on explicit tap.
 No location is sent to a transit server. Native location providers depend on device settings.
+
+## Preview rail and walking extensions
+
+The preview stages its own copy of the GTFS database. The prepared data maps numeric
+Israel Railways headsigns into route numbers for this feed and uses the final call as the
+direction. A missing light rail headsign also uses the final call. Numeric platform labels
+are station attributes, not real-time assignments. The staged file hash controls the Android
+SQLite database name. A fresh copy replaces stale preview data when upgrading from 0.3.0.
+AsyncStorage favorites are still associated with the original stop IDs and stop codes.
+
+The offline walks table is separate from the timetable. See tests/fixtures/README.md for
+source, licence, schema and regeneration. The generator builds a graph of mapped
+pedestrian ways and shared ways with explicit pedestrian access. It rejects selected
+barriers, restricted access, directional foot travel and indoor links. Bounded Dijkstra
+search uses nearby graph vertices (at most 45 m from a stop or mapped approach point).
+Its endpoints are approximations, not verified access points. Unmapped walking links
+get no path duration. The direct and one-change planners check boarding lead times,
+with extra transfer time for terminal interiors and national rail. A slow pace increases
+the estimated time. The no-walk setting excludes alternate stops and walking transfers,
+but a transfer inside the same station may still involve crossing a platform or stairs.
+
+The planner has a maximum of one change. It checks selected stops, then nearby direct
+rides, then nearby transfer options. Selecting a railway stop restricts that end's
+nearby suggestions to the same railway type. The other end can still be a bus stop.
+The Google Maps URL contains just two public stop coordinates and walking mode.
+Only an explicit tap launches the link. No position or account information is added.
+External directions can use a different entrance or path from the local estimate.
+No directions inside the station are computed. Do not infer that a transfer is accessible.

@@ -124,3 +124,34 @@ Package com.avi.personalboard.transitpreview, version 0.3.0, code 3. Verified th
 Android v2 test certificate matches 0.2.0, no new permissions, both ARM architectures,
 the bundled database SHA-256 and the presence of the new inline search and transfer
 strings in the packaged JS. No test on a physical phone or emulator for this version yet.
+
+## 0.4.0 rail search, platforms and walking links
+
+For 7ddba547, the 3 importer tests, 12 query tests including the national feed, both
+TypeScript checks, Android JS export and the mounted screen test passed locally.
+The screen test simulates native components and link opening. It covers mode selection,
+train number search, a bus-to-rail itinerary, walking opt-out, pace changes, a rejected
+map launch and correct coordinates on an explicit tap. The test did not contact Maps.
+
+Locally compared 61 SQL statement results with Expo SQLite 3.45.3. Verified 7 services
+against GTFS calendar, trips, stop_times and boarding rules, including Israel Railways,
+Jerusalem and Gush Dan light rail, Haifa Carmelit and a two-bus interchange.
+Replayed the reported transfer at regular and slower paces. Outdoor minutes increased
+and remaining time decreased. Checked map URL coordinates and direct-only suppression.
+The sample contains 17,094 pair estimates. This is sparse coverage. The outdoor estimate
+stops at the mapped plaza for Jerusalem CBS. No doorway, interior, stairs to a specific
+floor, security queue or platform walk was measured. Platform numbers must be checked
+on site. Android installation, GPS, offline launch, actual map response and transfer
+accessibility remain device and field tests.
+
+[Preview build 50360494881](https://github.com/aahly64-lang/my-app/actions/runs/50360494881) succeeded.
+APK SHA-256 8aac2d306aa8f2343fbf424591a0a791667011198d770ff480e57dd8945af479.
+Bundled database SHA-256 fb06956cac7544670a419a3705980fa66f9307ffc19e78a070cc15cf7900cb5d.
+The ZIP and APK matched their respective build digests. Verified package
+com.avi.personalboard.transitpreview, version 0.4.0, code 4, matching v2 signing
+certificate from 0.3.0, no new permissions, both ARM architectures and packaged strings.
+Database quick_check succeeded and rows in all seven tables matched the local staged
+data. Replayed rail and transfer cases with the extracted SQLite asset. A local sample
+of 130 searches resulted in 231 suggestions across 65 searches, all passing the
+service, timing, order, distance, pickup and alighting checks. This does not measure
+completeness and is distinct from a device test.
