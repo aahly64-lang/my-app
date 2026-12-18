@@ -117,7 +117,8 @@ test('Nearby alternatives pair correct directions and permit drop-off-only desti
   const [target] = await q.findStops(tiny, '013');
   const origin = { ...source, id: 'other-platform', lat: source.lat - 0.0004 };
   const dest = { ...target, id: 'other-exit', lat: target.lat + 0.0006 };
-  const choices = await q.nearbyDirect(tiny, m, origin, dest, tue);
+  const choices = await q.nearbyDirect(tiny, m, origin, dest, tue - 300);
+  assert.equal((await q.nearbyDirect(tiny, m, origin, dest, tue))[0].ride.depart, tue + 600);
   assert.equal(choices.length, 1);
   const [choice] = choices;
   assert.equal(choice.start.code, source.code);
@@ -178,3 +179,62 @@ test('Changing platforms after midnight requires two active legs, enough time an
     d.close();
   }
 });
+
+test('Walking guidance uses both selected pins, accepts no invalid coordinates and respects opt-out', async () => {
+  const [a] = await q.findStops(tiny, '010'),
+    [b] = await q.findStops(tiny, '014');
+  const url = new URL(q.walkingUrl(a, b));
+  assert.equal(url.origin, 'https://www.google.com');
+  assert.equal(url.searchParams.get('origin'), '32,35');
+  assert.equal(url.searchParams.get('destination'), '32.005,35');
+  assert.equal(url.searchParams.get('travelmode'), 'walking');
+  assert.throws(() => q.walkingUrl({ ...a, lat: NaN }, b), RangeError);
+  assert.deepEqual(await q.nearbyChanges(tiny, m, a, b, tue, 'none'), []);
+  assert.deepEqual(await q.nearbyDirect(tiny, m, a, b, tue, 'none'), []);
+});
+test('Walk estimates change transfer eligibility and unknown paths stay unmeasured', async () => {
+  const d = new DatabaseSync(':memory:');
+  try {
+    d.exec(
+      "ATTACH DATABASE '" +
+        new URL('../.cache/tiny.db', import.meta.url).pathname.replaceAll("'", "''") +
+        "' AS f",
+    );
+    for (const name of ['stops', 'routes', 'patterns', 'visits', 'runs'])
+      d.exec('CREATE TABLE ' + name + ' AS SELECT * FROM f.' + name);
+    const db = { getAllAsync: async (sql, ...args) => d.prepare(sql).all(...args) };
+    const [a] = await q.findStops(db, '010'),
+      [b] = await q.findStops(db, '014');
+    d.exec("INSERT INTO stops SELECT '5','015','מרכז ב',city,lat,lon+0.001,search FROM stops WHERE id='2'");
+    d.exec("UPDATE visits SET stop='5' WHERE pattern=(SELECT pattern FROM runs WHERE trip='t3') AND seq=1");
+    d.exec("UPDATE stops SET lon=35.02 WHERE id='3';UPDATE runs SET start=start+420 WHERE trip='t3'");
+    const find = (pace) => q.nearbyChanges(db, m, a, b, tue, pace);
+    assert.equal((await find('normal'))[0].transfer, undefined);
+    d.exec(
+      "CREATE TABLE walks(a TEXT,b TEXT,meters INTEGER,flags INTEGER); INSERT INTO walks VALUES('2','5',240,0)",
+    );
+    const [option] = await find('normal');
+    assert.equal(option.transfer.minutes, 4);
+    assert.equal(option.transfer.meters, 240);
+    assert.deepEqual(await find('slow'), []);
+    d.exec('UPDATE walks SET flags=4');
+    assert.deepEqual(await find('normal'), []);
+  } finally {
+    d.close();
+  }
+});
+if (process.env.CHECK_MOT) {
+  const db = connect('israel.db');
+  test('Train, light rail, Carmelit and bus station results are distinct', async () => {
+    assert.equal((await q.findStops(db, 'רכבת ישראל נבון'))[0].code, '17118');
+    assert.deepEqual(await q.findStops(db, '17118', 'bus'), []);
+    const light = await q.findStops(db, 'רכבת קלה יפו מרכז');
+    assert.equal(light.length, 2);
+    assert.ok(light.every((s) => s.modes === '0'));
+    assert.ok((await q.findStops(db, 'ארלוזורוב', 'light')).length >= 2);
+    const underground = await q.findStops(db, '', 'carmelit');
+    assert.ok(underground.length && underground.every((s) => s.modes === '-1'));
+    assert.ok((await q.findRoutes(db, '1', 'light')).every((r) => r.mode === 0));
+    assert.ok((await q.findStops(db, '63566', 'bus')).length);
+  });
+}

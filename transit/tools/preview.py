@@ -1,5 +1,6 @@
 """Create a standalone, disposable Expo project without modifying the parent app."""
 import hashlib
+from enrich import enrich
 import shutil
 from pathlib import Path
 from tempfile import mkdtemp
@@ -18,7 +19,8 @@ for name in ['theme.ts','colorUtil.ts']:
     shutil.copyfile(root.parent/'src'/name, dest/'src'/name)
 shutil.copytree(root/'src', dest/'transit/src')
 shutil.copyfile(db,dest/'israel.db')
-with db.open('rb') as f:
+enrich(dest/'israel.db')
+with (dest/'israel.db').open('rb') as f:
     tag = hashlib.file_digest(f,'sha256').hexdigest()[:16]
 (dest/'db-name.js').write_text(f"export default 'schedule-{tag}.db';\n")
 print(dest)

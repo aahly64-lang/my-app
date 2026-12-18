@@ -15,6 +15,7 @@ export interface Stop {
   lat: number;
   lon: number;
   modes?: string;
+  direction?: string;
 }
 export interface Route {
   id: string;
@@ -123,32 +124,86 @@ function terms(q: string) {
   const word = normalize(q.slice(0, 100));
   return word ? [...new Set(word.split(' '))].slice(0, 8) : [];
 }
-export async function findStops(db: Reader, q: string): Promise<Stop[]> {
-  const words = terms(q);
-  if (!words.length) return [];
+export type Mode = 'any' | 'rail' | 'light' | 'bus' | 'carmelit';
+const modeWhere = {
+  any: '1',
+  rail: 'r.mode=2',
+  light: 'r.mode IN (0,1)',
+  bus: 'r.mode=3',
+  carmelit: "r.agency='כרמלית'",
+};
+const served =
+  ' FROM visits v JOIN patterns p ON p.id=v.pattern JOIN routes r ON r.id=p.route WHERE v.stop=s.id';
+const stopFields =
+  "s.id,s.name,s.city,s.code,s.lat,s.lon,(SELECT group_concat(DISTINCT CASE WHEN r.agency='כרמלית' THEN -1 ELSE r.mode END)" +
+  served +
+  ') modes';
+const direction =
+  '(SELECT group_concat(DISTINCT p.head)' +
+  served +
+  " AND v.board=0 AND (r.mode IN (0,1) OR r.agency='כרמלית')) direction";
+
+function searchMode(input: string, mode: Mode) {
+  let word = normalize(input.slice(0, 100));
+  const forms: [Mode, RegExp][] = [
+    ['light', /(^| )(רכבת קלה|הרכבת הקלה|רקל)(?= |$)/],
+    ['rail', /(^| )(רכבת ישראל|תחנת רכבת|רכבת)(?= |$)/],
+    ['carmelit', /(^| )כרמלית(?= |$)/],
+    ['bus', /(^| )אוטובוס(?= |$)/],
+  ];
+  for (const [kind, re] of forms)
+    if ((mode === 'any' || mode === kind) && re.test(word)) {
+      mode = kind;
+      word = word.replace(re, ' ').trim();
+      break;
+    }
+  if (mode === 'rail') word = word.replace(/(^| )תא(?= |$)/g, '$1תל אביב');
+  return { words: terms(word), mode };
+}
+export async function findStops(db: Reader, q: string, filter: Mode = 'any'): Promise<Stop[]> {
+  const { words, mode } = searchMode(q, filter);
+  if (!words.length && mode === 'any') return [];
   return db.getAllAsync<Stop>(
-    'SELECT id,name,city,code,lat,lon, ' +
-      '(SELECT group_concat(DISTINCT r.mode) FROM visits v JOIN patterns p ON p.id=v.pattern JOIN routes r ON r.id=p.route WHERE v.stop=s.id) modes FROM stops s WHERE ' +
-      words.map(() => 'instr(search,?)>0').join(' AND ') +
-      ' AND EXISTS (SELECT 1 FROM visits WHERE stop=s.id)' +
-      ' ORDER BY code=? DESC, city=? DESC, instr(search,?)=1 DESC, length(name), name, id LIMIT 32',
+    'SELECT ' +
+      stopFields +
+      ',' +
+      direction +
+      ' FROM stops s WHERE ' +
+      words.map(() => 'instr(s.search,?)>0 AND ').join('') +
+      'EXISTS(SELECT 1' +
+      served +
+      ' AND ' +
+      modeWhere[mode] +
+      ') ' +
+      'ORDER BY s.code=? DESC,s.city=? DESC,instr(s.search,?)=1 DESC,length(s.name),s.name,s.id LIMIT ' +
+      (mode === 'rail' || mode === 'light' ? 200 : 40),
     ...words,
     q.trim(),
     q.trim(),
     words.join(' '),
   );
 }
-export async function findRoutes(db: Reader, q: string): Promise<Route[]> {
-  const words = terms(q);
-  if (!words.length) return [];
-  const exact = /^\d+[א-תa-z]?$/.test(words[0]);
+export async function findRoutes(db: Reader, q: string, filter: Mode = 'any'): Promise<Route[]> {
+  const { words, mode } = searchMode(q, filter);
+  if (!words.length && mode === 'any') return [];
+  const exact = /^\d+[א-תa-z]?$/.test(words[0] ?? '');
   const rest = exact ? words.slice(1) : words;
+  const railStops = mode === 'rail' || mode === 'light' || mode === 'carmelit';
   return db.getAllAsync<Route>(
-    'SELECT id,line,name,agency,mode FROM routes r WHERE ' +
-      (exact ? 'lower(line)=? AND ' : '') +
-      rest.map(() => 'instr(search,?)>0 AND ').join('') +
+    'SELECT r.id,r.line,r.name,r.agency,r.mode FROM routes r WHERE ' +
+      modeWhere[mode] +
+      ' AND ' +
+      (exact ? 'lower(r.line)=? AND ' : '') +
+      rest
+        .map(() =>
+          railStops
+            ? '(instr(r.search,?)>0 OR EXISTS (SELECT 1 FROM patterns p JOIN visits v ON v.pattern=p.id JOIN stops s ON s.id=v.stop WHERE p.route=r.id AND instr(s.search,?)>0)) AND '
+            : 'instr(r.search,?)>0 AND ',
+        )
+        .join('') +
       'EXISTS (SELECT 1 FROM patterns WHERE route=r.id) ORDER BY length(line),line,name,id LIMIT 40',
-    ...words,
+    ...(exact ? [words[0]] : []),
+    ...rest.flatMap((v) => (railStops ? [v, v] : [v])),
   );
 }
 export function metersBetween(a: { lat: number; lon: number }, b: { lat: number; lon: number }) {
@@ -166,13 +221,22 @@ async function localStops(
   radius: number,
   role: 'board' | 'alight',
   limit: number,
+  mode: Mode = 'any',
 ) {
   if (!(Math.abs(lat) < 89 && Math.abs(lon) <= 180)) throw RangeError('Invalid coordinates');
   const latDiff = radius / 110000,
     lonDiff = latDiff / Math.cos((lat * Math.PI) / 180);
   const rows = await db.getAllAsync<Stop>(
-    'SELECT id,name,city,code,lat,lon FROM stops s WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ? ' +
-      'AND EXISTS (SELECT 1 FROM visits WHERE stop=s.id AND ' +
+    'SELECT ' +
+      stopFields +
+      ',' +
+      direction +
+      ' FROM stops s WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ? ' +
+      'AND EXISTS (SELECT 1' +
+      served +
+      ' AND ' +
+      modeWhere[mode] +
+      ' AND v.' +
       role +
       '=0)',
     lat - latDiff,
@@ -192,9 +256,13 @@ export function nearby(db: Reader, lat: number, lon: number) {
 export function getStops(db: Reader, ids: string[]) {
   return ids.length
     ? db.getAllAsync<Stop>(
-        'SELECT id,name,city,code,lat,lon FROM stops WHERE id IN (' +
+        'SELECT ' +
+          stopFields +
+          ',' +
+          direction +
+          ' FROM stops s WHERE s.id IN (' +
           ids.map(() => '?').join(',') +
-          ') AND EXISTS (SELECT 1 FROM visits WHERE stop=stops.id)',
+          ') AND EXISTS (SELECT 1 FROM visits WHERE stop=s.id)',
         ...ids,
       )
     : Promise.resolve([]);
@@ -207,7 +275,9 @@ export async function patterns(db: Reader, route: string) {
 }
 export function calls(db: Reader, pattern: number) {
   return db.getAllAsync<Call>(
-    'SELECT s.id,s.code,s.name,s.city,s.lat,s.lon,v.seq,v.board,v.alight FROM visits v ' +
+    'SELECT ' +
+      stopFields +
+      ',v.seq,v.board,v.alight FROM visits v ' +
       'JOIN stops s ON s.id=v.stop WHERE v.pattern=? ORDER BY v.seq',
     pattern,
   );
@@ -351,7 +421,63 @@ ORDER BY b.arrive,a.depart DESC,b.nextDepart,a.trip,b.trip,x.seq LIMIT 100`,
     .slice(0, 12);
 }
 
+export type Pace = 'normal' | 'slow' | 'none';
+export type Walk = { meters: number; minutes: number; stairs: boolean; offset: boolean; plaza: boolean };
+type Link = { a: string; b: string; meters: number; flags: number };
+const pairId = (a: string, b: string) => (a < b ? a + '|' + b : b + '|' + a);
+async function walkLookup(db: Reader, ids: string[], pace: Pace) {
+  const pairs = new Map<string, Walk>();
+  if (
+    pace !== 'none' &&
+    ids.length &&
+    (await db.getAllAsync("SELECT 1 FROM sqlite_master WHERE type='table' AND name='walks'")).length
+  ) {
+    const unique = [...new Set(ids)];
+    for (let k = 0; k < unique.length; k += 400) {
+      const batch = unique.slice(k, k + 400);
+      const slots = batch.map(() => '?').join(',');
+      const rows = await db.getAllAsync<Link>(
+        'SELECT a,b,meters,flags FROM walks WHERE a IN (' + slots + ') OR b IN (' + slots + ')',
+        ...batch,
+        ...batch,
+      );
+      for (const { a, b, meters, flags } of rows) {
+        const stairs = !!(flags & 1),
+          offset = !!(flags & 2),
+          plaza = !!(flags & 4);
+        const minutes = Math.ceil(meters / (pace === 'slow' ? 50 : 70)) + Number(stairs) + Number(offset);
+        pairs.set(pairId(a, b), { minutes, meters, stairs, offset, plaza });
+      }
+    }
+  }
+  return (a: string, b: string) => pairs.get(pairId(a, b));
+}
+export function walkingUrl(a: { lat: number; lon: number }, b: { lat: number; lon: number }) {
+  const point = (p: typeof a) => {
+    if (!Number.isFinite(p.lat) || !Number.isFinite(p.lon) || Math.abs(p.lat) > 90 || Math.abs(p.lon) > 180)
+      throw RangeError('Invalid stop');
+    return encodeURIComponent(p.lat + ',' + p.lon);
+  };
+  return (
+    'https://www.google.com/maps/dir/?api=1&origin=' +
+    point(a) +
+    '&destination=' +
+    point(b) +
+    '&travelmode=walking'
+  );
+}
+function railMode(s: Stop): Mode {
+  if (s.modes === '2') return 'rail';
+  if (s.modes === '0' || s.modes === '1') return 'light';
+  return s.modes === '-1' ? 'carmelit' : 'any';
+}
+function accessTime(dist: number, walk: Walk | undefined, pace: Pace) {
+  return 120 + (walk ? walk.minutes * 60 : Math.ceil(dist * (pace === 'slow' ? 1.5 : 1)));
+}
+
 export type Suggestion = {
+  approach?: Walk;
+  finish?: Walk;
   start: Stop & { meters: number };
   end: Stop & { meters: number };
   ride: Journey;
@@ -365,14 +491,16 @@ export async function nearbyDirect(
   from: Stop,
   to: Stop,
   time: number,
+  pace: Pace = 'normal',
 ): Promise<Suggestion[]> {
+  if (pace === 'none') return [];
   const dates = span(meta, time, 6);
   if (!dates.values.length || from.id === to.id) return [];
   const radius = Math.min(300, Math.floor(metersBetween(from, to) / 3));
   if (radius < 1) return [];
   const [starts, ends] = await Promise.all([
-    localStops(db, from.lat, from.lon, radius, 'board', 64),
-    localStops(db, to.lat, to.lon, radius, 'alight', 64),
+    localStops(db, from.lat, from.lon, radius, 'board', 64, railMode(from)),
+    localStops(db, to.lat, to.lon, radius, 'alight', 64, railMode(to)),
   ]);
   if (!starts.length || !ends.length) return [];
   const slots = (stops: Stop[]) => stops.map(() => '?').join(',');
@@ -400,12 +528,16 @@ export async function nearbyDirect(
     time + 21600,
     time + 21600,
   );
+  const walk = await walkLookup(db, [from.id, to.id], pace);
   const options: Suggestion[] = [];
   for (const ride of rows) {
     const start = starts.find((s) => s.id === ride.startId)!;
     const end = ends.find((s) => s.id === ride.endId)!;
+    const approach = walk(from.id, start.id),
+      finish = walk(end.id, to.id);
+    if (start.id !== from.id && ride.depart - time < accessTime(start.meters, approach, pace)) continue;
     if (!options.some((v) => v.start.id === start.id && v.end.id === end.id))
-      options.push({ start, end, ride });
+      options.push({ start, end, ride, approach, finish });
   }
   return options
     .sort(
@@ -422,6 +554,7 @@ export type Connection = Suggestion & {
   off: Platform;
   on: Platform;
   gap: number;
+  transfer?: Walk;
 };
 type Service = Omit<Ride, 'depart'> & { endpoint: string; base: number; at: number; route: string };
 type Event = { service: Service; at: number; seq: number };
@@ -433,16 +566,19 @@ export async function nearbyChanges(
   from: Stop,
   to: Stop,
   time: number,
+  pace: Pace = 'normal',
 ): Promise<Connection[]> {
+  if (pace === 'none') return [];
   const dates = span(meta, time, 6);
   if (!dates.values.length || from.id === to.id) return [];
   const radius = Math.min(300, Math.floor(metersBetween(from, to) / 3));
   const latest = time + 21600;
+  const accessWalk = await walkLookup(db, [from.id, to.id], pace);
   // Keep the explicitly selected platform even in dense stations. Fetch timings only
   // for trips active on the right service date and inside the six-hour horizon.
   async function side(endpoint: Stop, first: boolean) {
     const role = first ? 'board' : 'alight';
-    const nearby = await localStops(db, endpoint.lat, endpoint.lon, radius, role, 16);
+    const nearby = await localStops(db, endpoint.lat, endpoint.lon, radius, role, 16, railMode(endpoint));
     const stops = new Map(nearby.map((s) => [s.id, s]));
     stops.set(endpoint.id, { ...endpoint, meters: 0 });
     const ids = [...stops.keys()];
@@ -469,7 +605,12 @@ export async function nearbyChanges(
     const active = new Map<number, Service[]>();
     for (const run of services) {
       const access = stops.get(run.endpoint)!;
-      if (first && access.id !== from.id && run.at - time < 120 + access.meters) continue;
+      if (
+        first &&
+        access.id !== from.id &&
+        run.at - time < accessTime(access.meters, accessWalk(from.id, run.endpoint), pace)
+      )
+        continue;
       if (!active.has(run.pattern)) active.set(run.pattern, []);
       active.get(run.pattern)!.push(run);
     }
@@ -526,6 +667,11 @@ export async function nearbyChanges(
     if (!grid.has(key)) grid.set(key, []);
     grid.get(key)!.push(entry);
   }
+  const walking = await walkLookup(
+    db,
+    exits.size < entries.size ? [...exits.keys()] : [...entries.keys()],
+    pace,
+  );
   const best = new Map<string, { score: number; option: Connection }>();
   for (const { stop: off, events } of exits.values()) {
     const key = cell(off);
@@ -535,7 +681,13 @@ export async function nearbyChanges(
         for (const { stop: on, events: boardings } of grid.get(key + dx + dy) ?? []) {
           const gap = metersBetween(off, on);
           if (gap > 300) continue;
-          const buffer = on.id === off.id ? 300 : 600 + gap;
+          const transfer = walking(on.id, off.id);
+          const travel = Math.max(
+            transfer ? transfer.minutes * 60 : 0,
+            Math.ceil(gap * (pace === 'slow' ? 1.5 : 1)),
+          );
+          // Keep an extra five minutes for terminal interiors or national rail.
+          const buffer = on.id === off.id ? 300 : (transfer?.plaza ? 900 : 600) + travel;
           let first = 0;
           for (const exit of events) {
             while (first < boardings.length && boardings[first].at < exit.at + buffer) first++;
@@ -547,15 +699,38 @@ export async function nearbyChanges(
               if (a.route === b.route || a.trip === b.trip || a.endpoint === on.id || b.endpoint === off.id)
                 continue;
               if (a.at >= exit.at || entry.at >= b.at) continue;
+              if (
+                on.id !== off.id &&
+                !transfer?.plaza &&
+                (a.mode === 2 || b.mode === 2) &&
+                entry.at - exit.at < buffer + 300
+              )
+                continue;
               const end = ends.stops.get(b.endpoint)!;
               // Prefer short gaps and later departures for the same onward trip.
-              const score = (start.meters + end.meters + gap) * 3 + (b.at - a.at);
+              const score =
+                (start.meters + end.meters + (transfer?.meters ?? gap)) * 3 +
+                (b.at - a.at) +
+                (on.id !== off.id && !transfer ? 240 : 0);
               const id = b.trip + '@' + b.base;
               if ((best.get(id)?.score ?? Infinity) <= score) continue;
               const next: Ride = { ...b, seq: entry.seq, depart: entry.at };
               const change = { name: off.name, code: off.code, at: exit.at, next };
               const ride = { ...a, depart: a.at, arrive: b.at, endSeq: b.seq, change };
-              best.set(id, { score, option: { start, end, off, on, gap, ride } });
+              best.set(id, {
+                score,
+                option: {
+                  start,
+                  end,
+                  off,
+                  on,
+                  gap,
+                  ride,
+                  transfer,
+                  approach: accessWalk(from.id, start.id),
+                  finish: accessWalk(end.id, to.id),
+                },
+              });
             }
           }
         }

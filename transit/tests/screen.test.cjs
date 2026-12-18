@@ -12,8 +12,16 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const storage = new Map();
 let gpsQueries = 0;
 let picker;
+const opened = [];
+let mapFailure = false;
 const stubs = {
   'react-native': {
+    Linking: {
+      openURL: async (url) => {
+        if (mapFailure) throw Error('No maps');
+        opened.push(url);
+      },
+    },
     Pressable: 'Pressable',
     ScrollView: 'ScrollView',
     Text: 'Text',
@@ -207,4 +215,54 @@ test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
   await press('תחנות קרובות');
   await waitFor('אין הרשאת מיקום');
   assert.equal(gpsQueries, 0);
+  await press('רכבת ישראל');
+  await type('סבידור');
+  await press('תחנה 17038');
+  await waitFor('יציאות מתוכננות');
+  await press('תחנות');
+  await press('רכבת קלה');
+  await type('יפו מרכז');
+  await waitFor('לכיוון נווה יעקב');
+  await press('כרמלית');
+  await type('מסדה');
+  await press('תחנה 17304');
+  await waitFor('יציאות מתוכננות');
+  await press('קווים');
+  await press('רכבת ישראל');
+  await type('726');
+  await press('726');
+  await waitFor('תחנות לפי סדר הנסיעה');
+  await press('חזרה');
+  act(() => tree.unmount());
+  mount();
+  await press('מסלול');
+  await press('חיפוש תחנת מוצא');
+  await type('63566');
+  await press('תחנה 63566');
+  await press('רכבת ישראל');
+  await type('סבידור');
+  await press('תחנה 17038');
+  await waitFor('הליכה להחלפה');
+  await waitFor('יצחק נבון');
+  assert.ok(contains('רכבת ישראל') && contains('לרציף'));
+  assert.equal(opened.length, 0);
+  const link = tree.root
+    .findAllByType('Pressable')
+    .find((e) => e.props.accessibilityLabel?.endsWith('לתחנה 17118'));
+  assert.ok(link);
+  await act(async () => link.props.onPress());
+  const url = new URL(opened[0]);
+  assert.equal(url.searchParams.get('travelmode'), 'walking');
+  assert.equal(url.searchParams.get('destination'), '31.788062,35.202545');
+  mapFailure = true;
+  await act(async () => link.props.onPress());
+  await waitFor('לא ניתן לפתוח מפות');
+  mapFailure = false;
+  await press('הליכה');
+  await press('ללא הליכה');
+  await waitFor('אפשר לאפשר הליכה');
+  assert.ok(!contains('הליכה להחלפה'));
+  await press('ללא הליכה');
+  await press('נינוחה');
+  await waitFor('הליכה להחלפה');
 });
