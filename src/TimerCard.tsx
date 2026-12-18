@@ -36,6 +36,7 @@ import {
   saveTimers,
   scheduleTimer,
   secUntil,
+  setLeft,
   shortDur,
   simpleDef,
   startDef,
@@ -67,6 +68,7 @@ export default function TimerCard({ active, command }: Props) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
+  const [adjust, setAdjust] = useState<{ tid: string; sec: number } | null>(null); // tap on a running timer
 
   useEffect(() => {
     loadTimers().then((d) => {
@@ -256,7 +258,12 @@ export default function TimerCard({ active, command }: Props) {
         </View>
       </View>
 
-      {data.running.length === 0 ? <Text style={styles.timerText}>00:00</Text> : null}
+      {data.running.length === 0 ? (
+        <TouchableOpacity onPress={() => setPickOpen(true)} accessibilityLabel="בחר זמן לטיימר">
+          <Text style={styles.timerText}>00:00</Text>
+          <Text style={[styles.hintText, { textAlign: 'center', marginTop: -2 }]}>👆 לחץ כדי לבחור זמן</Text>
+        </TouchableOpacity>
+      ) : null}
 
       {data.running.map((t) => (
         <TimerRow
@@ -274,6 +281,7 @@ export default function TimerCard({ active, command }: Props) {
           }}
           onStop={() => stopOne(t)}
           onAgain={() => again(t)}
+          onTapTime={() => setAdjust({ tid: t.tid, sec: leftSec(t, Date.now()) })}
         />
       ))}
 
@@ -377,6 +385,39 @@ export default function TimerCard({ active, command }: Props) {
           ) : null}
         </PopupShell>
       </WhenOpen>
+      <WhenOpen open={!!adjust}>
+        {adjust ? (
+          <PopupShell
+            visible
+            title="🕒 שינוי הזמן שנשאר"
+            yellow={false}
+            onClose={() => setAdjust(null)}
+            footer={
+              <View style={styles.row}>
+                <TouchableOpacity
+                  style={[styles.darkBtn, styles.flex1]}
+                  onPress={() => {
+                    if (adjust.sec <= 0) return Alert.alert('⏱️ טיימר', 'בחר זמן.');
+                    setNow(Date.now());
+                    setOne(adjust.tid, (x) => (x.doneAt ? x : setLeft(x, data.settings, Math.min(MAX_SEC, adjust.sec))));
+                    setAdjust(null);
+                  }}
+                >
+                  <Text style={[styles.whiteBtnText, styles.centerText]}>✓ שנה</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={[styles.grayBtn, styles.flex1]} onPress={() => setAdjust(null)}>
+                  <Text style={[styles.grayBtnText, styles.centerText]}>ביטול</Text>
+                </TouchableOpacity>
+              </View>
+            }
+          >
+            <DurationWheels value={adjust.sec} onChange={(v) => setAdjust((a) => (a ? { ...a, sec: v } : a))} />
+            <Text style={[styles.hintText, { textAlign: 'center' }]}>הטיימר ממשיך לרוץ; הזמן החדש נספר מרגע הלחיצה על "✓ שנה".</Text>
+          </PopupShell>
+        ) : (
+          <View />
+        )}
+      </WhenOpen>
       <WhenOpen open={aiOpen}>
         <AiAskPopup
           visible={aiOpen}
@@ -412,6 +453,7 @@ function TimerRow({
   onAdd,
   onStop,
   onAgain,
+  onTapTime,
 }: {
   t: RunTimer;
   now: number;
@@ -420,6 +462,7 @@ function TimerRow({
   onAdd: () => void;
   onStop: () => void;
   onAgain: () => void;
+  onTapTime: () => void;
 }) {
   const styles = useAppStyles();
   const c = useTheme();
@@ -479,8 +522,10 @@ function TimerRow({
         opacity: paused ? 0.75 : 1,
       }}
     >
-      <Dial size={58} frac={frac} color={c.accent} track={c.border} />
-      <View style={{ flex: 1, marginStart: 10 }}>
+      <TouchableOpacity onPress={onTapTime} accessibilityLabel="שנה את הזמן" hitSlop={4}>
+        <Dial size={58} frac={frac} color={c.accent} track={c.border} />
+      </TouchableOpacity>
+      <TouchableOpacity style={{ flex: 1, marginStart: 10 }} onPress={onTapTime} activeOpacity={0.6}>
         <Text style={styles.itemTitle} numberOfLines={1}>
           {defTitle(t.def)}
         </Text>
@@ -492,7 +537,7 @@ function TimerRow({
             {sub.join(' · ')}
           </Text>
         ) : null}
-      </View>
+      </TouchableOpacity>
       {btn('+1', onAdd)}
       {btn(paused ? '▶' : '⏸', paused ? onResume : onPause)}
       {btn('⏹', onStop)}
@@ -523,6 +568,7 @@ function PickPopup({
   const [sleep, setSleep] = useState(false);
   useEffect(() => {
     if (!visible) return;
+    setMode('dur');
     setDur(0);
     setName('');
     setSleep(false);

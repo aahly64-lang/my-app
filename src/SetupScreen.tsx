@@ -36,7 +36,19 @@ import { isHex } from './colorUtil';
 import { ColorPicker } from './ColorPicker';
 import { AiSettings } from './AiUI';
 import { AiLinkSettings } from './AiLinkUI';
+import { AppUpdateCard } from './AppUpdate';
 import { SoundKind, SoundSettings, loadSounds, saveSounds } from './storage';
+
+type Page = 'alarms' | 'sounds' | 'backup' | 'look' | 'ai' | 'link' | 'adv';
+const PAGE_TITLES: Record<Page, string> = {
+  alarms: '⏰ שעונים והרשאות',
+  sounds: '🎵 צלילים',
+  backup: '💾 גיבוי ושחזור',
+  look: '🎨 מראה וצבעים',
+  ai: '✨ בינה מלאכותית',
+  link: '🔗 Claude ו-ChatGPT',
+  adv: '🛠 מתקדם',
+};
 
 const TAB_NAMES: Record<string, string> = {
   notes: 'פתקים',
@@ -280,11 +292,13 @@ export default function SetupScreen({
   onBg,
 }: Props) {
   const [picker, setPicker] = useState<null | 'accent' | 'bg'>(null);
+  const [page, setPage] = useState<Page | null>(null);
   const frame = useScreenFrame();
   const [autoList, setAutoList] = useState<{ uri: string; date: string }[] | null>(null);
   const [driveList, setDriveList] = useState<{ id: string; date: string }[] | null>(null);
   useEffect(() => {
     if (!visible) {
+      setPage(null);
       setAutoList(null);
       setDriveList(null);
     }
@@ -376,18 +390,66 @@ export default function SetupScreen({
 
   const allOk =
     status.notifications && status.locationFg && status.locationBg && status.fullScreen && status.battery && status.exact;
+  const missing = [status.notifications, status.locationFg, status.locationBg, status.fullScreen, status.battery, status.exact].filter((x) => !x).length;
+
+  // 1.55.0: the main page is a short menu; each row opens its own page with the same content as before
+  const lastBackup = Math.max(driveBackup.enabled ? driveBackup.lastAt ?? 0 : 0, autoBackup.folderUri ? autoBackup.lastAt ?? 0 : 0);
+  const backupSub =
+    (driveBackup.enabled && driveBackup.lastError) || (autoBackup.folderUri && autoBackup.lastError)
+      ? '⚠️ יש בעיה בגיבוי – לחץ לפרטים'
+      : lastBackup
+        ? `גיבוי אחרון: ${new Date(lastBackup).toLocaleDateString('he-IL')} ${new Date(lastBackup).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' })}`
+        : 'גוגל דרייב, תיקייה בטלפון, קובץ';
+  const menuRow = (key: Page, icon: string, title: string, sub: string, badge?: string, ok?: boolean) => (
+    <TouchableOpacity key={key} style={styles.menuRow} onPress={() => setPage(key)} activeOpacity={0.7}>
+      <Text style={styles.menuIcon}>{icon}</Text>
+      <View style={{ flex: 1 }}>
+        <Text style={styles.menuTitle}>{title}</Text>
+        <Text style={styles.menuSub}>{sub}</Text>
+      </View>
+      {badge ? <Text style={[styles.badge, ok ? styles.badgeOk : styles.badgeTodo]}>{badge}</Text> : null}
+      <Text style={styles.menuArrow}>‹</Text>
+    </TouchableOpacity>
+  );
 
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
+    <Modal visible={visible} animationType="slide" onRequestClose={() => (page ? setPage(null) : onClose())}>
       <SafeAreaView style={[styles.safe, frame.root]}>
         <View style={styles.header}>
-          <Text style={styles.headerTitle}>הגדרות וגיבוי</Text>
-          <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
-            <Text style={styles.closeText}>✕</Text>
-          </TouchableOpacity>
+          {page ? (
+            <>
+              <Text style={[styles.headerTitle, { fontSize: 21, flex: 1 }]} numberOfLines={1}>
+                {PAGE_TITLES[page]}
+              </Text>
+              <TouchableOpacity onPress={() => setPage(null)} style={styles.backBtn} hitSlop={8}>
+                <Text style={styles.backText}>→ חזרה</Text>
+              </TouchableOpacity>
+            </>
+          ) : (
+            <>
+              <Text style={styles.headerTitle}>הגדרות וגיבוי</Text>
+              <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
+                <Text style={styles.closeText}>✕</Text>
+              </TouchableOpacity>
+            </>
+          )}
         </View>
-        <ScrollView contentContainerStyle={[styles.content, { paddingBottom: frame.bottomSpace }]}>
-          <Text style={styles.section}>מראה</Text>
+        <ScrollView key={page ?? 'main'} contentContainerStyle={[styles.content, { paddingBottom: frame.bottomSpace }]}>
+          {page === null ? (
+            <>
+              <AppUpdateCard visible={visible} />
+              {menuRow('alarms', '⏰', 'שעונים והרשאות', '7 שלבים · 🔧 בדיקת שעונים · 🔔 בדיקת צלצול', allOk ? '✓ הכול תקין' : `חסרים ${missing}`, allOk)}
+              {menuRow('sounds', '🎵', 'צלילים', 'שעון מעורר, תזכורות, מיקום')}
+              {menuRow('backup', '💾', 'גיבוי ושחזור', backupSub)}
+              {menuRow('look', '🎨', 'מראה וצבעים', 'בהיר/כהה, צבע כפתורים, רקע')}
+              {menuRow('ai', '✨', 'בינה מלאכותית', 'מפתח Gemini חינמי')}
+              {menuRow('link', '🔗', 'חיבור ל-Claude ו-ChatGPT', 'גישה לנתוני האפליקציה מהצ\'אט')}
+              {menuRow('adv', '🛠', 'מתקדם', 'מהירות מעבר בין טאבים')}
+            </>
+          ) : null}
+
+          {page === 'look' ? (
+            <>
           <View style={[styles.themeRow, isHex(bg) && styles.themeRowOff]}>
             {(
               [
@@ -511,6 +573,11 @@ export default function SetupScreen({
             onClose={() => setPicker(null)}
           />
 
+            </>
+          ) : null}
+
+          {page === 'alarms' ? (
+            <>
           <Text style={styles.section}>הרשאות לשעון המעורר לפי מיקום</Text>
           <Text style={styles.intro}>
             כדי שהשעון יצלצל גם כשהאפליקציה סגורה, צריך לאשר את כל השלבים. מספיק לעשות את זה פעם אחת.
@@ -584,7 +651,11 @@ export default function SetupScreen({
             <Text style={styles.testBtnText}>🔔 בדיקת צלצול</Text>
           </TouchableOpacity>
 
-          <Text style={styles.section}>צלילים</Text>
+            </>
+          ) : null}
+
+          {page === 'sounds' ? (
+            <>
           <Text style={styles.intro}>
             בחר צליל לכל סוג צלצול מתוך הצלילים של הטלפון. ברירת המחדל: צליל השעון המעורר של הטלפון.
           </Text>
@@ -597,11 +668,15 @@ export default function SetupScreen({
             </TouchableOpacity>
           ))}
 
-          <AiSettings styles={styles} visible={visible} />
+            </>
+          ) : null}
 
-          <AiLinkSettings styles={styles} visible={visible} />
+          {page === 'ai' ? <AiSettings styles={styles} visible={visible} /> : null}
 
-          <Text style={styles.section}>גיבוי ושחזור</Text>
+          {page === 'link' ? <AiLinkSettings styles={styles} visible={visible} /> : null}
+
+          {page === 'backup' ? (
+            <>
           <Text style={styles.intro}>
             כל המידע (משימות, פתקים, שעונים, אזורים, סרטונים) שמור רק בטלפון. הגיבוי האוטומטי שומר עותק פעם ביום – בגוגל
             דרייב, בתיקייה בטלפון, או בשניהם. 7 הגיבויים האחרונים נשמרים בכל מקום.
@@ -715,6 +790,11 @@ export default function SetupScreen({
             <Text style={[styles.backupBtnText, styles.restoreText]}>⬇️ שחזר מקובץ גיבוי</Text>
           </TouchableOpacity>
 
+            </>
+          ) : null}
+
+          {page === 'adv' ? (
+            <>
           <Text style={styles.section}>⏱ מהירות מעבר בין טאבים</Text>
           <Text style={styles.intro}>
             הזמן מהלחיצה על טאב עד שהוא מוצג, ב-15 המעברים האחרונים (החדש למעלה). 1000 = שנייה.
@@ -728,6 +808,8 @@ export default function SetupScreen({
               </Text>
             ))
           )}
+            </>
+          ) : null}
         </ScrollView>
       </SafeAreaView>
     </Modal>
@@ -759,6 +841,23 @@ const makeStyles = (c: Palette) =>
         justifyContent: 'center',
       },
       closeText: { fontSize: 16, fontWeight: '700', color: c.text },
+      backBtn: { paddingVertical: 8, paddingStart: 12 },
+      backText: { fontSize: 16, fontWeight: '700', color: c.accentText },
+      menuRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        backgroundColor: c.card,
+        borderWidth: 1,
+        borderColor: c.cardEdge,
+        borderRadius: 14,
+        paddingVertical: 13,
+        paddingHorizontal: 14,
+        marginBottom: 9,
+      },
+      menuIcon: { fontSize: 22, width: 34, textAlign: 'center', marginEnd: 8 },
+      menuTitle: { fontSize: 16, fontWeight: '700', color: c.text },
+      menuSub: { fontSize: 12.5, color: c.muted, marginTop: 2 },
+      menuArrow: { fontSize: 20, color: c.muted, marginStart: 8 },
       content: { padding: 16, paddingBottom: 56 },
       section: { fontSize: 19, fontWeight: '700', color: c.text, marginTop: 12, marginBottom: 6 },
       intro: { fontSize: 14, color: c.muted, marginBottom: 12, lineHeight: 21 },

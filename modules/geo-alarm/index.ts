@@ -364,6 +364,10 @@ type GeoAlarmNative = {
   requestIgnoreBatteryOptimizations(): void;
   openAutoStartSettings(): boolean;
   openAppSettings(): void;
+  appVersion(): { name: string; code: number };
+  canInstallApps(): boolean;
+  openInstallAppsSettings(): boolean;
+  installApk(contentUri: string): boolean;
   getInitialSharedText(): string | null;
   audioDuration(src: string): number;
   audioWaveform(src: string, buckets: number): Promise<{ peaks: number[]; durationMs: number }>;
@@ -748,6 +752,10 @@ export const GeoAlarm = {
   requestIgnoreBatteryOptimizations: () => safe(() => native!.requestIgnoreBatteryOptimizations(), undefined),
   openAutoStartSettings: () => safe(() => native!.openAutoStartSettings(), false),
   openAppSettings: () => safe(() => native!.openAppSettings(), undefined),
+  appVersion: () => safe(() => native!.appVersion(), { name: '', code: 0 }),
+  canInstallApps: () => safe(() => native!.canInstallApps(), false),
+  openInstallAppsSettings: () => safe(() => native!.openInstallAppsSettings(), false),
+  installApk: (contentUri: string) => safe(() => native!.installApk(contentUri), false),
   getInitialSharedText: () => safe(() => native!.getInitialSharedText(), null),
   audioDuration: (src: string) => safe(() => native!.audioDuration(src), 0),
   /** Cuts [startMs,endMs] with optional fade-in; throws a Hebrew message on failure. */

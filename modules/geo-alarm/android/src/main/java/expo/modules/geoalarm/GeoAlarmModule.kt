@@ -908,6 +908,41 @@ class GeoAlarmModule : Module() {
       Unit
     }
 
+    // 📲 update the app (1.55.0): the installed version, and handing a downloaded APK to Android's installer.
+    Function("appVersion") {
+      try {
+        val pi = context.packageManager.getPackageInfo(context.packageName, 0)
+        val code = if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode else @Suppress("DEPRECATION") pi.versionCode.toLong()
+        mapOf("name" to (pi.versionName ?: ""), "code" to code.toDouble())
+      } catch (e: Exception) {
+        mapOf("name" to "", "code" to 0.0)
+      }
+    }
+
+    Function("canInstallApps") {
+      if (Build.VERSION.SDK_INT >= 26) context.packageManager.canRequestPackageInstalls() else true
+    }
+
+    Function("openInstallAppsSettings") {
+      if (Build.VERSION.SDK_INT >= 26) {
+        startSettingsIntent(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + context.packageName)))
+      } else false
+    }
+
+    /** contentUri: a content:// uri of the downloaded APK (FileSystem.getContentUriAsync). */
+    Function("installApk") { contentUri: String ->
+      try {
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+          setDataAndType(Uri.parse(contentUri), "application/vnd.android.package-archive")
+          addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        (appContext.currentActivity ?: context).startActivity(intent)
+        true
+      } catch (e: Exception) {
+        false
+      }
+    }
+
     Function("getInitialSharedText") {
       val intent = appContext.currentActivity?.intent
       val hash = intent?.let { System.identityHashCode(it) }

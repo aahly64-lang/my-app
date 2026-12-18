@@ -253,6 +253,15 @@ export function addTime(t: RunTimer, s: TimerSettings, sec: number): RunTimer {
   return next;
 }
 
+/** Sets what's left of the current stage (tap on a running timer → wheels), without stopping it. */
+export function setLeft(t: RunTimer, s: TimerSettings, sec: number): RunTimer {
+  const v = Math.max(1, Math.round(sec));
+  if (t.pausedMs !== null) return { ...t, pausedMs: v * 1000, segSec: Math.max(t.segSec, v) };
+  const next = { ...t, endAt: Date.now() + v * 1000, segSec: Math.max(t.segSec, v) };
+  scheduleTimer(next, s);
+  return next;
+}
+
 /** Remaining seconds of the current stage. */
 export function leftSec(t: RunTimer, now: number): number {
   if (t.pausedMs !== null) return Math.ceil(t.pausedMs / 1000);

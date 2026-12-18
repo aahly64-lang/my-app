@@ -59,10 +59,14 @@ jobs:
           name: personal-board-apk
           path: personal-board.apk
 
+      - name: Read app version
+        id: ver
+        run: echo "version=$(node -p "require('./app.json').expo.version")" >> "$GITHUB_OUTPUT"
+
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
-          name: Build ${{ github.run_number }}
+          name: ${{ steps.ver.outputs.version }} · Build ${{ github.run_number }}
           make_latest: true
           files: personal-board.apk
