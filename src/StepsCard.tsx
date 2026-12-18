@@ -31,6 +31,7 @@ import {
 import { Palette, useTheme } from './theme';
 import { useScreenFrame } from './ui';
 import { setupStepsBackground } from './stepsTask';
+import { RacePaceOptions, RaceLive, RocketSection, autoGoalUpdate, ghostFor } from './StepsRocket';
 import { ActivityCard, CalorieBalance, NameRoutePopup, RouteLine, SavedRoutes, WalkOptions, WeatherInsights, exportCsv } from './StepsPro';
 import { Badges, Calibration, HeatMap, Insights, MonthCalendar, RouteMap, SuggestedGoal, WeeklyChallenge, shareDay } from './StepsMore';
 
@@ -211,6 +212,8 @@ function StepsScreen({
       targetM: settings.walkTargetM || 0,
       intervalSec: settings.walkInterval || 0,
       saver: settings.saver !== false,
+      paceSec: settings.walkPace || 0,
+      ...(ghostFor(settings, history) ?? {}),
     });
   };
   const deleteWalk = (w: WalkRecord) =>
@@ -242,6 +245,15 @@ function StepsScreen({
     if (ok) onSettings({ ...settings, healthConnect: true });
     else Alert.alert('אין הרשאה', 'Health Connect לא אישר קריאת צעדים. אפשר לאשר בתוך Health Connect ← הרשאות אפליקציות.');
   };
+
+  // 🎯 the goal adjusts itself once a week (opt-in, 1.51.0)
+  const hasDays = Object.keys(days).length > 0;
+  useEffect(() => {
+    if (!hasDays) return;
+    const n = autoGoalUpdate(settings, days, goalOf);
+    if (n) onSettings(n);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasDays, settings.autoGoal]);
 
   const num = (v: string) => Math.max(0, Math.round(Number(v.replace(/[^\d.]/g, '')) || 0));
 
@@ -343,6 +355,7 @@ function StepsScreen({
                     {live.fastPhase ? '⚡ עכשיו: מהר' : '🐢 עכשיו: לאט'} (כל {live.intervalSec >= 60 ? `${live.intervalSec / 60} דק'` : `${live.intervalSec} שנ'`})
                   </Text>
                 ) : null}
+                <RaceLive ghostDiff={live.ghostDiff} ghostMs={live.ghostMs} paceSec={live.paceSec} climbM={live.climbM} />
                 {live.briskMs ? <Text style={styles.itemSub}>⚡ זמן בקצב מהיר: {durText(live.briskMs)}</Text> : null}
                 {live.lowBattery ? <Text style={styles.itemSub}>🔋 סוללה נמוכה – חיסכון פעיל (מדידה קצת פחות צפופה)</Text> : null}
                 {live.kind ? <Text style={styles.itemSub}>כנראה: {KIND_LABEL[live.kind]}</Text> : null}
@@ -396,6 +409,7 @@ function StepsScreen({
                   </TouchableOpacity>
                 ) : null}
                 <WalkOptions settings={settings} onSettings={onSettings} />
+                <RacePaceOptions settings={settings} onSettings={onSettings} walks={history} />
                 <TouchableOpacity style={[styles.darkBtn, { marginTop: 8 }]} onPress={startWalk}>
                   <Text style={styles.whiteBtnTextBig}>{walkRun ? '▶️ התחל ריצה' : '▶️ התחל הליכה'}</Text>
                 </TouchableOpacity>
@@ -535,6 +549,7 @@ function StepsScreen({
           ) : null}
 
           <SavedRoutes walks={history} settings={settings} onSettings={onSettings} />
+          <RocketSection days={days} walks={history} settings={settings} onSettings={onSettings} />
 
           <Text style={[styles.itemSub, { marginTop: 14 }]}>
             הצעדים נספרים בחיישן של הטלפון, גם כשהאפליקציה סגורה, ונשמרים כאן לפי שעות. אחרי כיבוי והדלקה של הטלפון עלולים ללכת
@@ -587,6 +602,15 @@ function StepsScreen({
             onChange={(v) => onSettings({ ...settings, weeklyTarget: v })}
             parse={num}
           />
+          <TouchableOpacity style={[styles.row, { marginTop: 10, marginBottom: 2 }]} onPress={() => onSettings({ ...settings, autoGoal: !settings.autoGoal, autoGoalWeek: undefined })}>
+            <Text style={{ fontSize: 18 }}>{settings.autoGoal ? '☑' : '☐'}</Text>
+            <Text style={[styles.grayBtnText, styles.flex1]}>🎯 יעד שמתעדכן לבד כל שבוע</Text>
+          </TouchableOpacity>
+          <Text style={styles.itemSub}>
+            {settings.autoGoal && settings.autoGoalNote
+              ? settings.autoGoalNote
+              : 'ביום ראשון: עמדת ביעד 5 ימים ומעלה בשבוע שעבר – עולה ב-500. 2 ימים או פחות – יורד ב-500.'}
+          </Text>
             </Section>
             <Section
               title="📐 גובה, צעד ומשקל"
@@ -609,13 +633,37 @@ function StepsScreen({
             </Section>
             <Section
               title="🔔 התראות"
-              summary={settings.goalNotify || settings.moveOn ? [settings.goalNotify ? 'יעד הושג' : '', settings.moveOn ? 'תזכורת לזוז' : ''].filter(Boolean).join(' · ') + ' (דלוק)' : 'יעד הושג · תזכורת לזוז (כבויות)'}
+              summary={
+                settings.goalNotify || settings.moveOn || settings.eveningOn
+                  ? [settings.goalNotify ? 'יעד הושג' : '', settings.moveOn ? 'תזכורת לזוז' : '', settings.eveningOn ? 'התראת ערב' : ''].filter(Boolean).join(' · ') + ' (דלוק)'
+                  : 'יעד הושג · תזכורת לזוז · ערב (כבויות)'
+              }
             >
           <Text style={[styles.label, { marginTop: 0 }]}>🔔 התראות (כבויות עד שמדליקים)</Text>
           <TouchableOpacity style={[styles.row, { marginBottom: 2 }]} onPress={() => onSettings({ ...settings, goalNotify: !settings.goalNotify })}>
             <Text style={{ fontSize: 18 }}>{settings.goalNotify ? '☑' : '☐'}</Text>
             <Text style={[styles.grayBtnText, styles.flex1]}>🎉 התראה כשמגיעים ליעד היומי</Text>
           </TouchableOpacity>
+          <TouchableOpacity style={[styles.row, { marginBottom: 2 }]} onPress={() => onSettings({ ...settings, eveningOn: !settings.eveningOn })}>
+            <Text style={{ fontSize: 18 }}>{settings.eveningOn ? '☑' : '☐'}</Text>
+            <Text style={[styles.grayBtnText, styles.flex1]}>⏰ התראת ערב אחת אם אתה רחוק מהיעד</Text>
+          </TouchableOpacity>
+          {settings.eveningOn ? (
+            <>
+              <View style={[styles.row, { flexWrap: 'wrap' }]}>
+                {[18, 19, 20, 21].map((h) => (
+                  <TouchableOpacity
+                    key={h}
+                    style={[styles.segment, { flex: 0, paddingHorizontal: 12 }, (settings.eveningAt ?? 19) === h && styles.segmentOn]}
+                    onPress={() => onSettings({ ...settings, eveningAt: h })}
+                  >
+                    <Text style={[styles.segmentText, (settings.eveningAt ?? 19) === h && styles.segmentTextOn]}>{h}:00</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+              <Text style={styles.itemSub}>רק אם עד השעה הזאת עשית פחות מ-80% מהיעד. פעם אחת ביום לכל היותר.</Text>
+            </>
+          ) : null}
           <TouchableOpacity style={[styles.row, { marginBottom: 2 }]} onPress={() => onSettings({ ...settings, moveOn: !settings.moveOn })}>
             <Text style={{ fontSize: 18 }}>{settings.moveOn ? '☑' : '☐'}</Text>
             <Text style={[styles.grayBtnText, styles.flex1]}>🚶 תזכורת לקום ולזוז אחרי זמן ארוך בלי צעדים</Text>
@@ -787,6 +835,8 @@ function WalkRow({
         {w.floors && w.floors > 0 ? ` · 🏢 ${w.floors} קומות` : ''}
         {w.targetMin || w.targetM ? (w.targetDone ? ' · 🎯 ✓' : ' · 🎯 לא הושגה') : ''}
         {w.intervalSec ? ' · ⏱ אינטרוולים' : ''}
+        {w.climbM && w.climbM >= 3 ? ` · ⛰ ${w.climbM} מ' עלייה` : ''}
+        {w.ghostMs ? ((w.ghostDiff ?? 0) >= 0 ? ' · 🏁 ניצחת את השיא' : ' · 🏁 מאחורי השיא') : ''}
       </Text>
       {w.gps ? (
         <TouchableOpacity onPress={() => onMap(w)} hitSlop={6}>
