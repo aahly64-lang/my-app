@@ -227,9 +227,23 @@ function RingHealth({ refreshKey }: { refreshKey: number }) {
           השעון הבא לא רשום אצל אנדרואיד. סגור ופתח את האפליקציה; אם זה חוזר – בדוק את שלב 6 (ניהול הפעלה).
         </Text>
       ) : null}
+      <TouchableOpacity
+        style={[styles.stepBtn, { marginTop: 10 }]}
+        onPress={async () => {
+          const snd = (await loadSounds()).alarm ?? '';
+          GeoAlarm.testRing(60, snd);
+          Alert.alert(
+            '🔔 בדיקה במסך נעול',
+            'בעוד דקה השעון יצלצל כמו שעון מעורר אמיתי.\n\nנעל עכשיו את המסך (ואפשר גם לשים את הטלפון במצב שקט) וחכה. אם לא שמעת צליל – צלם את היומן כאן ושלח לי.',
+          );
+          setTimeout(() => setSt(GeoAlarm.ringStatus()), 500);
+        }}
+      >
+        <Text style={styles.stepBtnText}>🔔 בדיקה במסך נעול (צלצול בעוד דקה)</Text>
+      </TouchableOpacity>
       <TouchableOpacity onPress={() => setOpen((o) => !o)}>
         <Text style={[styles.stepText, { marginTop: 8, fontWeight: '700' }]}>
-          {open ? '▴ הסתר יומן צלצולים' : '▾ יומן צלצולים (מה צלצל ומה הוחמץ)'}
+          {open ? '▴ הסתר יומן צלצולים'  : '▾ יומן צלצולים (מה צלצל ומה הוחמץ)'}
         </Text>
       </TouchableOpacity>
       {open ? (

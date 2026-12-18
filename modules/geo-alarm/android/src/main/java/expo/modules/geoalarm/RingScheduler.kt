@@ -23,20 +23,67 @@ object RingScheduler {
   const val ACTION_RING = "expo.modules.geoalarm.RING"
   const val EXTRA_RING_ID = "ringId"
 
+  private const val PREFS_BAK = "geo_alarm_rings_v1_bak"
+  private const val META_PREFS = "geo_alarm_meta_v1"
+  @Volatile private var migrated = false
+
+  /**
+   * 1.54.0: the rings, the log and "✓ בוצע הפעם" live in device-protected storage, which can be read right
+   * after the phone restarts – before it is unlocked (direct boot). Until 1.53 they were in ordinary storage,
+   * so after a night restart (a system update) nothing was registered until the phone was unlocked.
+   * The old files are moved over once, the first time the phone is unlocked.
+   */
+  fun storage(ctx: Context): Context {
+    if (android.os.Build.VERSION.SDK_INT < 24) return ctx
+    val de = ctx.createDeviceProtectedStorageContext()
+    if (!migrated) {
+      try {
+        val um = ctx.getSystemService(android.os.UserManager::class.java)
+        if (um == null || um.isUserUnlocked) {
+          val meta = de.getSharedPreferences(META_PREFS, Context.MODE_PRIVATE)
+          if (!meta.getBoolean("moved", false)) {
+            for (name in listOf(PREFS, LOG_PREFS, DONE_PREFS)) {
+              try { de.moveSharedPreferencesFrom(ctx, name) } catch (e: Exception) {}
+            }
+            meta.edit().putBoolean("moved", true).commit()
+          }
+          migrated = true
+        }
+      } catch (e: Exception) {
+      }
+    }
+    return de
+  }
+
+  private fun prefs(ctx: Context, name: String) = storage(ctx).getSharedPreferences(name, Context.MODE_PRIVATE)
+
+  /** All rings. A damaged file falls back to the copy kept next to it (1.54.0) instead of losing every ring. */
+  @Synchronized
   private fun load(ctx: Context): JSONObject {
-    val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null) ?: return JSONObject()
-    return try { JSONObject(raw) } catch (e: Exception) { JSONObject() }
+    val raw = prefs(ctx, PREFS).getString(KEY, null)
+    if (raw != null) {
+      try { return JSONObject(raw) } catch (e: Exception) { log(ctx, "⚠️ קובץ השעונים נפגם – שוחזר מהעותק") }
+    }
+    val bak = prefs(ctx, PREFS_BAK).getString(KEY, null) ?: return JSONObject()
+    return try { JSONObject(bak) } catch (e: Exception) { JSONObject() }
   }
 
+  /** Written at once (commit), twice: the rings and a spare copy. */
+  @Synchronized
   private fun store(ctx: Context, all: JSONObject) {
-    ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, all.toString()).apply()
+    val text = all.toString()
+    val ok = prefs(ctx, PREFS).edit().putString(KEY, text).commit()
+    prefs(ctx, PREFS_BAK).edit().putString(KEY, text).commit()
+    if (!ok) log(ctx, "⚠️ שמירת השעונים נכשלה (אולי הזיכרון מלא)")
   }
 
+  @Synchronized
   fun get(ctx: Context, id: String): JSONObject? {
     val all = load(ctx)
     return if (all.has(id)) all.getJSONObject(id) else null
   }
 
+  @Synchronized
   fun ids(ctx: Context): List<String> {
     val all = load(ctx)
     val out = ArrayList<String>()
@@ -138,9 +185,17 @@ object RingScheduler {
       stringSet(ring, "offDays"), stringSet(ring, "onDays"), from
     )
 
+  @Synchronized
   fun schedule(ctx: Context, ring: JSONObject) {
     val id = ring.getString("id")
     val all = load(ctx)
+    val before = all.optJSONObject(id)
+    val src = ring.optString("src", "")
+    ring.remove("src")
+    // 1.54.0: every new / changed alarm-clock time is written to the log, with who set it
+    if (isAlarmId(id) && before?.optLong("at", 0L) != ring.optLong("at", 0L)) {
+      log(ctx, "📝 נקבע: " + label(ring) + " → " + timeText(ring.optLong("at", 0L)) + srcText(src))
+    }
     all.put(id, ring)
     store(ctx, all)
     setAlarm(ctx, id, ring.getLong("at"))
@@ -148,25 +203,74 @@ object RingScheduler {
   }
 
   /** Cancels a ring (and a timer's minute-before warning with it). */
-  fun cancel(ctx: Context, id: String) {
-    cancelOnly(ctx, id)
+  @Synchronized
+  fun cancel(ctx: Context, id: String, src: String = "") {
+    cancelOnly(ctx, id, src)
     if (!id.endsWith(":warn") && get(ctx, "$id:warn") != null) cancelOnly(ctx, "$id:warn")
   }
 
-  fun cancelOnly(ctx: Context, id: String) {
+  @Synchronized
+  fun cancelOnly(ctx: Context, id: String, src: String = "") {
     val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
     am.cancel(firePendingIntent(ctx, id))
     val all = load(ctx)
+    val was = all.optJSONObject(id)
     all.remove(id)
     store(ctx, all)
+    if (was != null && isAlarmId(id)) log(ctx, "🗑 בוטל: " + label(was) + " (" + timeText(was.optLong("at", 0L)) + ")" + srcText(src))
   }
+
+  /** An alarm clock's ring (or its snooze) – these are logged when set / cancelled. Timers and tasks are not. */
+  fun isAlarmId(id: String) = id.startsWith("alarm:") && !id.endsWith(":warn")
+
+  private fun srcText(src: String) = if (src.isNotEmpty()) " · $src" else ""
 
   /**
    * Called when an alarm fires. The next occurrence is registered BEFORE the ring is shown (1.49.2), so a
    * failure while showing can't end a repeating alarm.
    */
   fun fire(ctx: Context, id: String) {
-    val ring = get(ctx, id) ?: return
+    val shown = fireUpdate(ctx, id) ?: return
+    try {
+      when (shown.optString("kind")) {
+        "timer" -> TimerRing.onFire(ctx, shown)
+        "timerwarn" -> TimerRing.onWarn(ctx, shown)
+        else -> AlarmNotifier.show(ctx, shown)
+      }
+    } catch (e: Exception) {
+      log(ctx, "⚠️ שגיאה בהצגת הצלצול: " + (e.message ?: e.javaClass.simpleName))
+      // 1.54.0: a safety net – an alarm clock rings in the simplest way rather than not at all
+      if (shown.optString("kind") == "alarm") {
+        try { AlarmNotifier.showWithSystemSound(ctx, shown) } catch (e2: Exception) {}
+      }
+    }
+  }
+
+  /**
+   * The bookkeeping of a ring that fired; returns the ring to show (null = nothing to ring).
+   * 1.54.0: when an alarm clock's details are missing (the phone woke the app but the ring isn't stored),
+   * it rings anyway with a general title instead of staying silent.
+   */
+  @Synchronized
+  private fun fireUpdate(ctx: Context, id: String): JSONObject? {
+    val ring = get(ctx, id)
+    if (ring == null) {
+      if (!isAlarmId(id)) {
+        log(ctx, "⚠️ התעורר בלי פרטי צלצול ($id)")
+        return null
+      }
+      log(ctx, "⚠️ פרטי השעון חסרו – מצלצל בכל זאת")
+      return JSONObject()
+        .put("id", id)
+        .put("kind", "alarm")
+        .put("title", "⏰ שעון מעורר")
+        .put("body", java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).format(java.util.Date()))
+        .put("durationMs", 10L * 60_000L)
+        .put("snoozeMin", 5)
+        .put("snoozeLeft", 3)
+        .put("daysMask", 0)
+        .put("at", System.currentTimeMillis())
+    }
     val shown = JSONObject(ring.toString())
     log(ctx, "🔔 צלצל: " + label(ring))
     val daysMask = ring.optInt("daysMask", 0)
@@ -188,15 +292,7 @@ object RingScheduler {
       // 1.50.1: a recurring task's reminder sets its next occurrence itself, checked off or not.
       if (!id.endsWith(":snooze")) nextTaskRing(ring, System.currentTimeMillis() + 1000)?.let { schedule(ctx, it) }
     }
-    try {
-      when (ring.optString("kind")) {
-        "timer" -> TimerRing.onFire(ctx, shown)
-        "timerwarn" -> TimerRing.onWarn(ctx, shown)
-        else -> AlarmNotifier.show(ctx, shown)
-      }
-    } catch (e: Exception) {
-      log(ctx, "⚠️ שגיאה בהצגת הצלצול: " + (e.message ?: e.javaClass.simpleName))
-    }
+    return shown
   }
 
   /**
@@ -234,11 +330,12 @@ object RingScheduler {
    * (takeDoneTasks), and the next occurrence's reminder is scheduled now, so it rings next time even
    * if the app isn't opened in between.
    */
+  @Synchronized
   fun markTaskDone(ctx: Context, ring: JSONObject) {
     val taskId = ring.optString("taskId")
     val due = ring.optString("taskDue")
     if (taskId.isEmpty() || due.isEmpty()) return
-    val prefs = ctx.getSharedPreferences(DONE_PREFS, Context.MODE_PRIVATE)
+    val prefs = prefs(ctx, DONE_PREFS)
     val arr = try { org.json.JSONArray(prefs.getString(KEY, "[]")) } catch (e: Exception) { org.json.JSONArray() }
     for (i in 0 until arr.length()) {
       val o = arr.optJSONObject(i) ?: continue
@@ -265,14 +362,16 @@ object RingScheduler {
   }
 
   /** Tasks marked "✓ בוצע הפעם" outside the app, as a JSON array; clears the list. */
+  @Synchronized
   fun takeDoneTasks(ctx: Context): String {
-    val prefs = ctx.getSharedPreferences(DONE_PREFS, Context.MODE_PRIVATE)
+    val prefs = prefs(ctx, DONE_PREFS)
     val raw = prefs.getString(KEY, "[]") ?: "[]"
     prefs.edit().remove(KEY).commit()
     return raw
   }
 
   /** Snooze the ring that is currently sounding. */
+  @Synchronized
   fun snooze(ctx: Context, ring: JSONObject) {
     val snoozeMin = ring.optInt("snoozeMin", 0)
     if (snoozeMin <= 0) return
@@ -294,9 +393,13 @@ object RingScheduler {
    * e.g. HONOR stopped the app): missed by under 10 minutes = ring shortly, otherwise a "⚠️ פספסת" notification
    * (one-time rings are removed, repeating ones move to their next time). Returns how many were missed.
    */
+  @Synchronized
   fun rescheduleAll(ctx: Context, source: String = "boot"): Int {
     val all = load(ctx)
     val now = System.currentTimeMillis()
+    // 1.54.0: after a time / time-zone change a repeating ring keeps its hour on the clock (it kept the old
+    // absolute time until the app was opened)
+    val clockChanged = source == "android.intent.action.TIME_SET" || source == "android.intent.action.TIMEZONE_CHANGED"
     val it = all.keys()
     val toRemove = ArrayList<String>()
     val toSet = ArrayList<Pair<String, Long>>()
@@ -306,6 +409,20 @@ object RingScheduler {
       val ring = all.getJSONObject(id)
       var at = ring.getLong("at")
       val daysMask = ring.optInt("daysMask", 0)
+      if (clockChanged && daysMask != 0 && at > now && !id.endsWith(":snooze")) {
+        // same day on the calendar, the alarm's own hour (keeps a "skip once" the app worked out)
+        val c = Calendar.getInstance().apply { timeInMillis = at }
+        if (c.get(Calendar.HOUR_OF_DAY) != ring.optInt("hour") || c.get(Calendar.MINUTE) != ring.optInt("minute")) {
+          c.set(Calendar.HOUR_OF_DAY, ring.optInt("hour"))
+          c.set(Calendar.MINUTE, ring.optInt("minute"))
+          c.set(Calendar.SECOND, 0)
+          c.set(Calendar.MILLISECOND, 0)
+          val fresh = if (c.timeInMillis > now) c.timeInMillis else computeNext(ring, now)
+          log(ctx, "🌍 שינוי אזור זמן – " + label(ring) + " → " + timeText(fresh))
+          at = fresh
+          ring.put("at", at)
+        }
+      }
       if (at <= now && now - at < 60_000L && source == "app") {
         // Due right now – the system is about to deliver it; just make sure it is registered.
         toSet.add(Pair(id, at))
@@ -359,17 +476,21 @@ object RingScheduler {
     "android.intent.action.BOOT_COMPLETED", "android.intent.action.LOCKED_BOOT_COMPLETED" -> "הפעלת הטלפון"
     "android.intent.action.MY_PACKAGE_REPLACED" -> "עדכון האפליקציה"
     "android.intent.action.TIME_SET", "android.intent.action.TIMEZONE_CHANGED" -> "שינוי שעה"
+    "check" -> "בדיקה ברקע"
+    "steps" -> "בדיקה ברקע – מד צעדים"
+    "ride" -> "בדיקה ברקע – נסיעה"
+    "ring" -> "בדיקה אחרי צלצול"
     else -> source
   }
 
   // ---------- ring log (🔧 in settings) ----------
 
   private const val LOG_PREFS = "geo_alarm_ring_log_v1"
-  private const val LOG_MAX = 40
+  private const val LOG_MAX = 120
 
   fun log(ctx: Context, text: String) {
     try {
-      val prefs = ctx.getSharedPreferences(LOG_PREFS, Context.MODE_PRIVATE)
+      val prefs = prefs(ctx, LOG_PREFS)
       val arr = try { org.json.JSONArray(prefs.getString(KEY, "[]")) } catch (e: Exception) { org.json.JSONArray() }
       arr.put(timeText(System.currentTimeMillis()) + " · " + text)
       val out = org.json.JSONArray()
@@ -380,7 +501,7 @@ object RingScheduler {
   }
 
   fun readLog(ctx: Context): List<String> {
-    val raw = ctx.getSharedPreferences(LOG_PREFS, Context.MODE_PRIVATE).getString(KEY, "[]") ?: "[]"
+    val raw = try { prefs(ctx, LOG_PREFS).getString(KEY, "[]") ?: "[]" } catch (e: Exception) { "[]" }
     val arr = try { org.json.JSONArray(raw) } catch (e: Exception) { org.json.JSONArray() }
     val out = ArrayList<String>()
     for (i in arr.length() - 1 downTo 0) out.add(arr.optString(i))
@@ -398,6 +519,61 @@ object RingScheduler {
     java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.US).format(java.util.Date(at))
 
   private fun minutesAgo(ms: Long): String = "" + maxOf(1L, ms / 60_000L) + " דק'"
+
+  /**
+   * 1.54.0: a quick check whenever the app wakes in the background (steps every ~15 min, a ring, a ride):
+   * every future ring must still be registered with Android. One that isn't (the phone dropped it) is set
+   * again and logged; a ring whose time passed without ringing goes through rescheduleAll (missed notice).
+   */
+  @Synchronized
+  fun ensureRegistered(ctx: Context, source: String): Int {
+    return try {
+      val all = load(ctx)
+      val now = System.currentTimeMillis()
+      var earliest = 0L
+      var missed = false
+      val lost = ArrayList<Pair<String, Long>>()
+      val it = all.keys()
+      while (it.hasNext()) {
+        val id = it.next()
+        val at = all.getJSONObject(id).optLong("at", 0L)
+        if (at <= 0L) continue
+        if (at < now - 90_000L) { missed = true; continue }
+        if (at <= now) continue
+        if (earliest == 0L || at < earliest) earliest = at
+        val intent = Intent(ctx, RingReceiver::class.java).apply {
+          action = ACTION_RING
+          putExtra(EXTRA_RING_ID, id)
+          data = android.net.Uri.parse("geoalarm://ring/" + android.net.Uri.encode(id))
+        }
+        val exists = PendingIntent.getBroadcast(
+          ctx, id.hashCode(), intent, PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (exists == null) lost.add(Pair(id, at))
+      }
+      if (missed) {
+        rescheduleAll(ctx, "check")
+        return -1
+      }
+      // Android's own "next alarm" must be at or before our earliest ring; later / none = ours is gone.
+      val sysNext = try {
+        (ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager).nextAlarmClock?.triggerTime ?: 0L
+      } catch (e: Exception) { 0L }
+      if (earliest > 0L && canExact(ctx) && (sysNext == 0L || sysNext > earliest + 1000L) && lost.isEmpty()) {
+        val it2 = all.keys()
+        while (it2.hasNext()) {
+          val id = it2.next()
+          val at = all.getJSONObject(id).optLong("at", 0L)
+          if (at > now) lost.add(Pair(id, at))
+        }
+      }
+      for ((id, at) in lost) setAlarm(ctx, id, at)
+      if (lost.isNotEmpty()) log(ctx, "🩹 " + lost.size + " צלצולים לא היו רשומים – נרשמו מחדש (" + sourceText(source) + ")")
+      lost.size
+    } catch (e: Exception) {
+      0
+    }
+  }
 
   /** Can the app set exact alarms (Android 12+ "alarms & reminders")? */
   fun canExact(ctx: Context): Boolean {

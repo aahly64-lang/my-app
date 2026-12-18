@@ -133,6 +133,43 @@ class GeoAlarmModule : Module() {
       Unit
     }
 
+    // 1.54.0: cancel with who did it (logged for alarm clocks), and cancel without touching a waiting snooze
+    Function("cancelRingFrom") { id: String, src: String, keepSnooze: Boolean ->
+      RingScheduler.cancel(context, id, src)
+      if (!keepSnooze) RingScheduler.cancel(context, "$id:snooze", src)
+      Unit
+    }
+
+    // 🔔 1.54.0: a real alarm in [seconds] – to test with the screen locked
+    Function("testRing") { seconds: Int, sound: String ->
+      val ring = JSONObject()
+        .put("id", "alarm:__test")
+        .put("at", System.currentTimeMillis() + Math.max(5, seconds) * 1000L)
+        .put("title", "🔔 בדיקת שעון")
+        .put("body", "אם אתה שומע את זה – השעון עובד")
+        .put("kind", "alarm")
+        .put("sound", sound)
+        .put("durationMs", 60_000L)
+        .put("snoozeMin", 0)
+        .put("snoozeLeft", 0)
+        .put("autoLeft", 0)
+        .put("daysMask", 0)
+        .put("hour", 0)
+        .put("minute", 0)
+      RingScheduler.schedule(context, ring)
+      Unit
+    }
+
+    // 1.54.0: force stops by the phone since the last look ([{at, why}]); ack = the user saw the warning
+    Function("appKills") {
+      AppKills.pending(context).toString()
+    }
+
+    Function("ackAppKills") {
+      AppKills.ack(context)
+      Unit
+    }
+
     Function("takeDoneTasks") {
       RingScheduler.takeDoneTasks(context)
     }
@@ -162,6 +199,13 @@ class GeoAlarmModule : Module() {
 
     // 1.49.2: re-register every ring on each app open (HONOR can drop them); returns how many were missed.
     Function("rescheduleRings") {
+      // a ring sounding without a notification (notifications off) can't be stopped on screen –
+      // opening the app stops it (1.54.0)
+      try {
+        if (AlarmRingService.isRinging() && !androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+          AlarmNotifier.stop(context)
+        }
+      } catch (e: Exception) {}
       RingScheduler.rescheduleAll(context, "app")
     }
 

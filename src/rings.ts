@@ -38,8 +38,24 @@ export async function scheduleSimpleRing(id: string, kind: SoundKind, at: number
   });
 }
 
+/** Who is changing rings now, for the ring log (1.54.0): '' = the user in the app. */
+let ringSource = '';
+export function setRingSource(src: string) {
+  ringSource = src;
+}
+
+/** Cancels a ring and its waiting snooze (deleted / switched off). */
 export function cancelRing(id: string) {
-  GeoAlarm.cancelRing(id);
+  if (ringSource) GeoAlarm.cancelRingFrom(id, ringSource, false);
+  else GeoAlarm.cancelRing(id);
+}
+
+/**
+ * 1.54.0: before setting a ring again – its waiting snooze stays. Until 1.53 every app open re-set the
+ * alarms through cancelRing, which also deleted a snooze: snooze, open the app, and it never rang again.
+ */
+function cancelKeepSnooze(id: string) {
+  GeoAlarm.cancelRingFrom(id, ringSource, true);
 }
 
 export function daysMask(days: number[]): number {
@@ -145,11 +161,18 @@ export function alarmRingsOnWeekday(a: AlarmClock, d: Date): boolean {
 
 /** Schedules the alarm; returns when it will ring (0 = not scheduled). */
 export async function scheduleAlarmClock(a: AlarmClock): Promise<number> {
-  cancelRing(alarmRingId(a.id));
-  if (!a.enabled) return 0;
+  if (!a.enabled) {
+    cancelRing(alarmRingId(a.id));
+    return 0;
+  }
   const at = alarmNextAt(a);
-  if (!at) return 0;
+  if (!at) {
+    cancelRing(alarmRingId(a.id));
+    return 0;
+  }
+  // the same id replaces the old time; a waiting snooze stays
   GeoAlarm.scheduleRing({
+    ...(ringSource ? { src: ringSource } : {}),
     id: alarmRingId(a.id),
     at,
     title: a.label || 'שעון מעורר',
@@ -215,7 +238,7 @@ export interface ReminderSpec {
 
 /** Schedules a reminder. Returns false when there is no future occurrence. */
 export async function scheduleReminder(spec: ReminderSpec): Promise<boolean> {
-  cancelRing(spec.id);
+  cancelKeepSnooze(spec.id);
   let at = 0;
   if (spec.once) at = spec.once.at;
   if (spec.repeat) at = nextAlarmTime(spec.repeat.hour, spec.repeat.minute, spec.repeat.days);

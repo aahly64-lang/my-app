@@ -136,6 +136,7 @@ class VehicleReceiver : BroadcastReceiver() {
         try {
           VehicleWatch.onResult(context, intent)
         } catch (_: Exception) {}
+        try { RingScheduler.ensureRegistered(context, "ride") } catch (_: Exception) {} // 1.54.0
         pending.finish()
       }
     } catch (_: Exception) {

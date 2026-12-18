@@ -45,7 +45,10 @@ class AlarmStopReceiver : BroadcastReceiver() {
         try { RingScheduler.snooze(context, JSONObject(raw)) } catch (e: Exception) {}
       }
     }
-    AlarmNotifier.stop(context)
-    AlarmActivity.finishIfShowing()
+    // 1.54.0: stops only this ring (others ringing at the same time go on)
+    val ring = try { intent.getStringExtra(AlarmNotifier.EXTRA_RING)?.let { JSONObject(it) } } catch (e: Exception) { null }
+    if (ring != null) AlarmNotifier.cancelMissed(context, ring)
+    AlarmNotifier.stopOne(context, ring)
+    if (ring == null || ring.optString("kind") == "timer") AlarmActivity.finishIfShowing() else AlarmActivity.onRingsChanged()
   }
 }

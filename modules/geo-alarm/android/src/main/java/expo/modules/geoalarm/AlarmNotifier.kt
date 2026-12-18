@@ -29,7 +29,7 @@ object AlarmNotifier {
       ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
   }
 
-  private fun soundUri(ring: JSONObject): Uri {
+  fun soundUri(ring: JSONObject): Uri {
     val s = ring.optString("sound", "")
     return if (s.isNotBlank()) Uri.parse(s) else defaultSoundUri()
   }
@@ -58,7 +58,7 @@ object AlarmNotifier {
     return id
   }
 
-  private fun maxAlarmVolume(context: Context) {
+  fun maxAlarmVolume(context: Context) {
     try {
       val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
       val max = audio.getStreamMaxVolume(AudioManager.STREAM_ALARM)
@@ -182,7 +182,7 @@ object AlarmNotifier {
   private const val MISSED_BASE_ID = 48000
 
   /** "⚠️ פספסת שעון" – a ring that the phone dropped and never fired (1.49.2). */
-  fun showMissed(context: Context, ring: JSONObject) {
+  fun showMissed(context: Context, ring: JSONObject, unanswered: Boolean = false) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
       if (manager.getNotificationChannel(MISSED_CHANNEL) == null) {
@@ -194,25 +194,41 @@ object AlarmNotifier {
       }
     }
     val kind = ring.optString("kind", "")
-    val what = when (kind) { "alarm" -> "שעון מעורר לא צלצל"; "timer" -> "טיימר לא צלצל"; else -> "תזכורת לא צלצלה" }
     val at = ring.optLong("at", 0L)
-    val text = RingScheduler.label(ring) + " – היה אמור לצלצל ב-" + RingScheduler.timeText(at) +
-      ". כנראה הטלפון עצר את האפליקציה. כדאי לבדוק בהגדרות ⚙️ את \"ניהול הפעלת אפליקציות\"."
+    val what: String
+    val text: String
+    if (unanswered) {
+      // 1.54.0: it rang, nobody stopped it
+      what = if (kind == "alarm") "לא עצרת את השעון" else "לא ענית לתזכורת"
+      text = RingScheduler.label(ring) + " – צלצל ב-" + RingScheduler.timeText(at) + " ולא נעצר."
+    } else {
+      what = when (kind) { "alarm" -> "שעון מעורר לא צלצל"; "timer" -> "טיימר לא צלצל"; else -> "תזכורת לא צלצלה" }
+      text = RingScheduler.label(ring) + " – היה אמור לצלצל ב-" + RingScheduler.timeText(at) +
+        ". כנראה הטלפון עצר את האפליקציה. כדאי לבדוק בהגדרות ⚙️ את \"ניהול הפעלת אפליקציות\"."
+    }
     val launch = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: Intent()
     val pi = PendingIntent.getActivity(context, 10, launch, pendingFlags())
-    val n = NotificationCompat.Builder(context, MISSED_CHANNEL)
+    val nb = NotificationCompat.Builder(context, MISSED_CHANNEL)
       .setSmallIcon(context.applicationInfo.icon)
-      .setContentTitle("⚠️ $what")
+      .setContentTitle((if (unanswered) "⏰ " else "⚠️ ") + what)
       .setContentText(text)
       .setStyle(NotificationCompat.BigTextStyle().bigText(text))
       .setContentIntent(pi)
       .setAutoCancel(true)
-      .build()
+    if (unanswered && RingScheduler.isRepeatTask(ring)) nb.addAction(0, "✓ בוצע הפעם", taskDonePi(context, ring.toString()))
+    val n = nb.build()
     try {
       NotificationManagerCompat.from(context)
         .notify(MISSED_BASE_ID + (ring.optString("id").substringBefore(":snooze").hashCode() and 0xFFF), n)
     } catch (e: SecurityException) {
     }
+  }
+
+  fun cancelMissed(context: Context, ring: JSONObject) {
+    try {
+      NotificationManagerCompat.from(context)
+        .cancel(MISSED_BASE_ID + (ring.optString("id").substringBefore(":snooze").hashCode() and 0xFFF))
+    } catch (e: Exception) {}
   }
 
   private const val TIMER_CHANNEL = "timer_beep_v2"
@@ -293,27 +309,61 @@ object AlarmNotifier {
       TimerRing.onFire(context, ring)
       return
     }
-    val sound = soundUri(ring)
-    val channelId = ensureChannel(context, sound)
-    maxAlarmVolume(context)
-
-    val title = ring.optString("title", "שעון מעורר")
-    val body = ring.optString("body", "")
     val durationMs = ring.optLong("durationMs", DEFAULT_DURATION_MS).let { if (it <= 0) DEFAULT_DURATION_MS else it }
     ring.put("durationMs", durationMs)
+    maxAlarmVolume(context)
+    if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+      RingScheduler.log(context, "⚠️ ההתראות של האפליקציה כבויות – מצלצל בלי מסך: " + RingScheduler.label(ring))
+    }
+    // 1.54.0: the app plays the sound itself (AlarmRingService), like the timer since 1.53.0 and like
+    // Google's clock – it doesn't depend on the notification's sound, which the phone can mute.
+    if (AlarmRing.start(context, ring)) return
+    showWithSystemSound(context, ring)
+  }
+
+  /** Notification id of one ring – each ring has its own (1.54.0), so two rings don't replace each other. */
+  fun ringNotifId(ring: JSONObject): Int = 46100 + (AlarmRing.key(ring).hashCode() and 0x3FF)
+
+  private const val QUIET_RING_CHANNEL = "ring_quiet_v1"
+
+  /** The ring's notification when the app plays the sound: high importance (full screen), no sound of its own. */
+  fun quietRingChannel(context: Context): String {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return QUIET_RING_CHANNEL
+    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    if (manager.getNotificationChannel(QUIET_RING_CHANNEL) == null) {
+      val ch = NotificationChannel(QUIET_RING_CHANNEL, "שעון מעורר ותזכורות (מסך)", NotificationManager.IMPORTANCE_HIGH)
+      ch.setShowBadge(false)
+      ch.description = "המסך של שעון מעורר ותזכורת. הצליל מושמע על ידי האפליקציה."
+      ch.setSound(null, null)
+      ch.enableVibration(false)
+      ch.vibrationPattern = null
+      ch.lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
+      manager.createNotificationChannel(ch)
+    }
+    return QUIET_RING_CHANNEL
+  }
+
+  /**
+   * The ring's notification: full screen, stop / snooze / "✓ בוצע הפעם". Every ring has its own id and
+   * request codes, so the buttons of one ring never act on another.
+   */
+  fun buildRingNotification(context: Context, ring: JSONObject, channelId: String, sound: Uri?): Notification {
+    val title = ring.optString("title", "שעון מעורר")
+    val body = ring.optString("body", "")
     val json = ring.toString()
+    val base = ringNotifId(ring) * 8
 
     val activityIntent = Intent(context, AlarmActivity::class.java).apply {
       putExtra(EXTRA_RING, json)
       addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
     }
-    val fullScreenPi = PendingIntent.getActivity(context, 1, activityIntent, pendingFlags())
+    val fullScreenPi = PendingIntent.getActivity(context, base + 1, activityIntent, pendingFlags())
 
     val stopIntent = Intent(context, AlarmStopReceiver::class.java).apply {
       action = ACTION_STOP
       putExtra(EXTRA_RING, json)
     }
-    val stopPi = PendingIntent.getBroadcast(context, 2, stopIntent, pendingFlags())
+    val stopPi = PendingIntent.getBroadcast(context, base + 2, stopIntent, pendingFlags())
 
     val builder = NotificationCompat.Builder(context, channelId)
       .setSmallIcon(context.applicationInfo.icon)
@@ -326,9 +376,12 @@ object AlarmNotifier {
       .setContentIntent(fullScreenPi)
       .setOngoing(true)
       .setAutoCancel(false)
-      .setTimeoutAfter(durationMs)
-      .setSound(sound, AudioManager.STREAM_ALARM)
       .setVibrate(null)
+    if (sound != null) {
+      builder.setSound(sound, AudioManager.STREAM_ALARM).setTimeoutAfter(ring.optLong("durationMs", DEFAULT_DURATION_MS))
+    } else {
+      builder.setSilent(true)
+    }
 
     // An alarm with a wake-up challenge is stopped only on its screen (tapping the notification opens it).
     val challenge = ring.optString("kind") == "alarm" && ring.optString("challenge", "none") != "none"
@@ -340,28 +393,71 @@ object AlarmNotifier {
         action = ACTION_SNOOZE
         putExtra(EXTRA_RING, json)
       }
-      val snoozePi = PendingIntent.getBroadcast(context, 4, snoozeIntent, pendingFlags())
+      val snoozePi = PendingIntent.getBroadcast(context, base + 4, snoozeIntent, pendingFlags())
       builder.addAction(0, "נודניק " + ring.optInt("snoozeMin") + " דק'", snoozePi)
     }
-
     val notification = builder.build()
-    notification.flags = notification.flags or Notification.FLAG_INSISTENT
+    if (sound != null) notification.flags = notification.flags or Notification.FLAG_INSISTENT
+    return notification
+  }
 
+  /**
+   * The way rings worked until 1.53: the notification's own sound, played by the system. Now only a fallback
+   * for when the app's ring service can't start.
+   */
+  fun showWithSystemSound(context: Context, ring: JSONObject) {
+    val sound = soundUri(ring)
+    val channelId = ensureChannel(context, sound)
+    val durationMs = ring.optLong("durationMs", DEFAULT_DURATION_MS).let { if (it <= 0) DEFAULT_DURATION_MS else it }
+    ring.put("durationMs", durationMs)
+    val notification = buildRingNotification(context, ring, channelId, sound)
     try {
-      NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
+      NotificationManagerCompat.from(context).notify(ringNotifId(ring), notification)
       startVibration(context, longArrayOf(800, 600), durationMs)
     } catch (e: SecurityException) {
-      // Notification permission not granted.
+      RingScheduler.log(context, "⚠️ ההתראות כבויות – הצלצול לא הוצג: " + RingScheduler.label(ring))
     }
   }
 
+  /** Stops everything that rings: every alarm / reminder and the timer. */
   fun stop(context: Context) {
     TimerRing.stop(context)
+    AlarmRingService.stopAll()
     NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID)
     stopVibration(context)
     // Once more a moment later, in case the system was mid-pattern when the notification was removed.
     val app = context.applicationContext
     android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ stopVibration(app) }, 600L)
+  }
+
+  /** The timer's ring only (alarms / reminders ringing at the same time go on). */
+  fun stopTimer(context: Context) {
+    TimerRing.stop(context)
+    NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID)
+    if (!AlarmRingService.isRinging()) stopVibration(context)
+  }
+
+  /** 1.54.0: stops one ring only (its notification's / screen's "עצור"); others go on ringing. */
+  fun stopOne(context: Context, ring: JSONObject?) {
+    if (ring == null) {
+      stop(context)
+      return
+    }
+    if (ring.optString("kind") == "timer") {
+      stopTimer(context)
+      return
+    }
+    val key = AlarmRing.key(ring)
+    AlarmRingService.stopRing(key)
+    NotificationManagerCompat.from(context).cancel(ringNotifId(ring))
+    if (!AlarmRingService.isRinging()) {
+      NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID)
+      stopVibration(context)
+      val app = context.applicationContext
+      android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+        if (!AlarmRingService.isRinging()) stopVibration(app)
+      }, 600L)
+    }
   }
 
   /**

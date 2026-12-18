@@ -31,7 +31,7 @@ import {
   saveBoard,
   saveTasks,
 } from './storage';
-import { alarmNextAt, alarmRingId, cancelRing, scheduleAlarmClock, scheduleReminder, taskRingId } from './rings';
+import { alarmNextAt, alarmRingId, cancelRing, scheduleAlarmClock, scheduleReminder, setRingSource, taskRingId } from './rings';
 import { GeoAlarm } from '../modules/geo-alarm';
 import { DOC_META_KEY, DocMeta, loadDocFolders, loadDocMeta, saveDocMeta, newId } from './storage';
 import { loadDocText } from './docText';
@@ -411,7 +411,17 @@ interface Command {
 const DAYS = ['א׳', 'ב׳', 'ג׳', 'ד׳', 'ה׳', 'ו׳', 'ש׳'];
 const daysText = (d: number[]) => (d.length ? ' · ' + d.map((x) => DAYS[x]).join(' ') : '');
 
+/** 1.54.0: alarm changes made here are written to the ring log as coming from Claude / ChatGPT. */
 async function apply(cmds: Command[]): Promise<{ results: { id: number; result: string }[]; changed: AiChanged; notices: AiNotice[] }> {
+  setRingSource('Claude/ChatGPT');
+  try {
+    return await applyCommands(cmds);
+  } finally {
+    setRingSource('');
+  }
+}
+
+async function applyCommands(cmds: Command[]): Promise<{ results: { id: number; result: string }[]; changed: AiChanged; notices: AiNotice[] }> {
   let tasks = await loadTasks();
   const lists = await loadTaskLists();
   const board = (await loadBoard()) ?? {};

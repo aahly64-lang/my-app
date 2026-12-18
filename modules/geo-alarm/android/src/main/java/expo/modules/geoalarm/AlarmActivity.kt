@@ -3,6 +3,7 @@ package expo.modules.geoalarm
 import android.app.Activity
 import android.app.KeyguardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -40,14 +41,47 @@ class AlarmActivity : Activity() {
   private var shakeListener: SensorEventListener? = null
   private var tts: TextToSpeech? = null
   private var finishing = false
+  private var speaking = false
 
   companion object {
     private var current: WeakReference<AlarmActivity>? = null
 
+    /** Closes the screen – unless it shows an alarm / reminder that is still ringing (1.54.0: a timer's end
+     *  mustn't close an alarm's screen). */
     fun finishIfShowing() {
-      current?.get()?.finish()
+      val a = current?.get() ?: return
+      if (a.ring.optString("kind") != "timer" && AlarmRingService.isActive(AlarmRing.key(a.ring))) return
+      a.finish()
       current = null
     }
+
+    /**
+     * 1.54.0: the rings sounding now changed (one stopped / timed out / a new one came). The screen shows the
+     * newest ring still sounding, and closes when none is left.
+     */
+    fun onRingsChanged() {
+      val a = current?.get() ?: return
+      a.handler.post { a.refresh() }
+    }
+  }
+
+  private fun refresh() {
+    if (finishing || speaking || isFinishing) return
+    if (ring.optString("kind") == "timer") return
+    if (AlarmRingService.isActive(AlarmRing.key(ring))) return
+    val next = AlarmRingService.newest()
+    if (next != null && next.optString("kind") != "timer") showRing(next) else closeNow()
+  }
+
+  private fun showRing(r: JSONObject) {
+    bind(Intent(this, AlarmActivity::class.java).putExtra(AlarmNotifier.EXTRA_RING, r.toString()))
+  }
+
+  /** A new ring while this screen is open (singleInstance): show it instead of ignoring it. */
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    bind(intent)
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -68,7 +102,15 @@ class AlarmActivity : Activity() {
       )
     }
     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    bind(intent)
+  }
 
+  private fun bind(intent: Intent?) {
+    handler.removeCallbacksAndMessages(null)
+    shakeListener?.let { sensorManager?.unregisterListener(it) }
+    shakeListener = null
+    finishing = false
+    speaking = false
     ring = try {
       JSONObject(intent?.getStringExtra(AlarmNotifier.EXTRA_RING) ?: "{}")
     } catch (e: Exception) {
@@ -88,8 +130,12 @@ class AlarmActivity : Activity() {
 
     setContentView(buildLayout(title, body))
 
-    val duration = ring.optLong("durationMs", AlarmNotifier.DEFAULT_DURATION_MS)
-    handler.postDelayed({ stopAndClose() }, if (duration > 0) duration else AlarmNotifier.DEFAULT_DURATION_MS)
+    // 1.54.0: the ring service times the ring (and snoozes it when unanswered); this timeout is only for
+    // the fallback ring that the system plays.
+    if (!AlarmRingService.isActive(AlarmRing.key(ring))) {
+      val duration = ring.optLong("durationMs", AlarmNotifier.DEFAULT_DURATION_MS)
+      handler.postDelayed({ stopAndClose() }, if (duration > 0) duration else AlarmNotifier.DEFAULT_DURATION_MS)
+    }
   }
 
   private fun buildTimerLayout(title: String): LinearLayout {
@@ -413,7 +459,8 @@ class AlarmActivity : Activity() {
   }
 
   private fun speakThenClose() {
-    AlarmNotifier.stop(this)
+    speaking = true
+    AlarmNotifier.stopOne(this, ring)
     handler.removeCallbacksAndMessages(null)
     val text = WakeSpeech.text(this)
     val status = label("🔊", 40f)
@@ -468,7 +515,19 @@ class AlarmActivity : Activity() {
   }
 
   private fun stopAndClose() {
-    AlarmNotifier.stop(this)
+    if (ring.optString("kind") == "timer") {
+      AlarmNotifier.stopTimer(this)
+      finish()
+      return
+    }
+    AlarmNotifier.stopOne(this, ring)
+    // another ring still sounding: show it rather than close
+    val next = AlarmRingService.newest()
+    if (next != null && next.optString("kind") != "timer" && AlarmRing.key(next) != AlarmRing.key(ring)) {
+      showRing(next)
+      return
+    }
+    finishing = true
     finish()
   }
 

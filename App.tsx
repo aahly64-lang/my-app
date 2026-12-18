@@ -33,6 +33,7 @@ import WorkoutsTab, { SharedLink, extractUrl } from './src/WorkoutsTab';
 import { applyRemindersDone, upgradeRepeatReminders } from './src/repeat';
 import TasksTab, { countDueToday } from './src/TasksTab';
 import { AlarmWhen, NextAlarmLine } from './src/AlarmBits';
+import AlarmHealthBanner from './src/AlarmHealth';
 import OffDaysCalendar from './src/OffDaysCalendar';
 import SearchScreen from './src/SearchScreen';
 import { openDoc } from './src/docLinks';
@@ -1671,6 +1672,11 @@ function AppInner({
               </View>
               <Text style={styles.ringtoneCtaChev}>‹</Text>
             </TouchableOpacity>
+            <AlarmHealthBanner
+              active={activeTab === 'alarms'}
+              hasAlarms={alarms.some((a) => a.enabled)}
+              onFix={() => setSetupVisible(true)}
+            />
             <View style={styles.card}>
               <View style={styles.cardHeaderRow}>
                 <Text style={styles.subTitle}>⏰ שעון מעורר</Text>

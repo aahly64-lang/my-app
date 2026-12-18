@@ -24,6 +24,8 @@ export type RingKind = 'alarm' | 'timer' | 'reminder' | 'geo';
 
 export interface RingSpec {
   id: string;
+  /** who set it, for the ring log (1.54.0) */
+  src?: string;
   at: number;
   title: string;
   body: string;
@@ -291,6 +293,10 @@ type GeoAlarmNative = {
   keepScreenOn(on: boolean): void;
   quietNotifications(taskName: string): void;
   cancelRing(id: string): void;
+  cancelRingFrom?(id: string, src: string, keepSnooze: boolean): void;
+  testRing?(seconds: number, sound: string): void;
+  appKills?(): string;
+  ackAppKills?(): void;
   takeDoneTasks(): string;
   getScheduledRingIds(): string[];
   getRingJson?(id: string): string | null;
@@ -457,6 +463,15 @@ export const GeoAlarm = {
   keepScreenOn: (on: boolean) => safe(() => native!.keepScreenOn(on), undefined),
   scheduleRing: (spec: RingSpec) => safe(() => native!.scheduleRing(JSON.stringify(spec)), undefined),
   cancelRing: (id: string) => safe(() => native!.cancelRing(id), undefined),
+  /** 1.54.0: cancel with who did it (ring log); keepSnooze = only the ring itself, a waiting snooze stays. */
+  cancelRingFrom: (id: string, src: string, keepSnooze: boolean) =>
+    safe(() => (native!.cancelRingFrom ? native!.cancelRingFrom(id, src, keepSnooze) : keepSnooze ? undefined : native!.cancelRing(id)), undefined),
+  /** 🔔 1.54.0: a real alarm ring in [seconds] (to test with the screen locked). */
+  testRing: (seconds: number, sound: string) => safe(() => native!.testRing?.(seconds, sound), undefined),
+  /** 1.54.0: times the phone force-stopped the app (that deletes alarms) since the warning was last seen. */
+  appKills: (): { at: number; why: string }[] =>
+    safe(() => (native!.appKills ? (JSON.parse(native!.appKills()) as { at: number; why: string }[]) : []), [] as { at: number; why: string }[]),
+  ackAppKills: () => safe(() => native!.ackAppKills?.(), undefined),
   /** Recurring tasks marked "✓ בוצע הפעם" from a reminder outside the app (the list is cleared). */
   takeDoneTasks: (): { taskId: string; due: string }[] =>
     safe(() => JSON.parse(native!.takeDoneTasks() || '[]'), [] as { taskId: string; due: string }[]),

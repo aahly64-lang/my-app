@@ -26,6 +26,7 @@
     <activity
       android:name="expo.modules.geoalarm.AlarmActivity"
       android:exported="false"
+      android:directBootAware="true"
       android:showWhenLocked="true"
       android:turnScreenOn="true"
       android:launchMode="singleInstance"
@@ -35,10 +36,12 @@
       android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
     <receiver
       android:name="expo.modules.geoalarm.AlarmStopReceiver"
-      android:exported="false" />
+      android:exported="false"
+      android:directBootAware="true" />
     <receiver
       android:name="expo.modules.geoalarm.RingReceiver"
-      android:exported="false" />
+      android:exported="false"
+      android:directBootAware="true" />
     <receiver
       android:name="expo.modules.geoalarm.RestReceiver"
       android:exported="false" />
@@ -52,6 +55,11 @@
       android:name="expo.modules.geoalarm.WalkService"
       android:exported="false"
       android:foregroundServiceType="health|location" />
+    <service
+      android:name="expo.modules.geoalarm.AlarmRingService"
+      android:exported="false"
+      android:directBootAware="true"
+      android:foregroundServiceType="mediaPlayback" />
     <service
       android:name="expo.modules.geoalarm.TimerRingService"
       android:exported="false"
@@ -87,7 +95,8 @@
     </activity-alias>
     <receiver
       android:name="expo.modules.geoalarm.BootReceiver"
-      android:exported="true">
+      android:exported="true"
+      android:directBootAware="true">
       <intent-filter>
         <action android:name="android.intent.action.BOOT_COMPLETED" />
         <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
