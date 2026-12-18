@@ -209,7 +209,8 @@ export interface ReminderSpec {
   silent: boolean;
   once?: { at: number };
   repeat?: { days: number[]; hour: number; minute: number; endAt: number };
-  task?: { id: string; due: string; nextAt: number }; // recurring task: "✓ בוצע הפעם" button
+  // recurring task: "✓ בוצע הפעם" button; queue = the following occurrences (the phone sets the next one when this rings)
+  task?: { id: string; due: string; nextAt: number; queue?: { due: string; at: number }[] };
 }
 
 /** Schedules a reminder. Returns false when there is no future occurrence. */
@@ -235,7 +236,9 @@ export async function scheduleReminder(spec: ReminderSpec): Promise<boolean> {
     minute: spec.repeat?.minute ?? 0,
     endAt: spec.repeat?.endAt ?? 0,
     silent: spec.silent,
-    ...(spec.task ? { taskId: spec.task.id, taskDue: spec.task.due, taskNextAt: spec.task.nextAt } : {}),
+    ...(spec.task
+      ? { taskId: spec.task.id, taskDue: spec.task.due, taskNextAt: spec.task.nextAt, taskQueue: spec.task.queue ?? [] }
+      : {}),
   });
   return true;
 }

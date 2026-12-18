@@ -1,7 +1,7 @@
 import { GeoAlarm } from '../modules/geo-alarm';
 import { daysSummary, parseHHMM, parseYMD } from './pickers';
 import { cancelRing, scheduleReminder, taskRingId } from './rings';
-import { Task, loadTasks, localDateString, readJson, saveTasks, writeJson } from './storage';
+import { Task, loadTasks, localDateString, saveTasks } from './storage';
 
 /**
  * Recurring tasks. A task repeats by one of:
@@ -109,6 +109,7 @@ function reminderAt(t: Task, ymd: string): number {
 export async function scheduleTaskReminder(t: Task) {
   cancelRing(taskRingId(t.id));
   if (t.done || !t.reminder || !t.due || !t.reminderTime) return;
+  if (hasRepeat(t)) return scheduleRepeatReminder(t);
   const at = reminderAt(t, t.due);
   if (!at) return;
   await scheduleReminder({
@@ -117,8 +118,35 @@ export async function scheduleTaskReminder(t: Task) {
     body: t.notes || 'הגיע הזמן לבצע את המשימה',
     silent: t.reminderMode === 'silent',
     once: { at },
-    // recurring: "✓ בוצע הפעם" on the reminder, and the next one is ready even if the app isn't opened
-    task: hasRepeat(t) ? { id: t.id, due: t.due, nextAt: reminderAt(t, nextRepeatDue(t, t.due)) } : undefined,
+  });
+}
+
+const QUEUE_LEN = 30;
+
+/**
+ * 1.50.1: a recurring task rings on EVERY occurrence, also when the last one wasn't checked off (before,
+ * the next reminder was set only by "✓ בוצע הפעם", so an unchecked task went silent). An overdue task
+ * stays overdue in the list but rings on its next occurrence; the phone gets the following 30 occurrences
+ * and sets the next one by itself each time it rings (the app re-fills the list whenever it opens).
+ */
+async function scheduleRepeatReminder(t: Task) {
+  const now = Date.now();
+  let due = t.due!;
+  for (let i = 0; i < 2000 && reminderAt(t, due) <= now; i++) due = nextRepeatDue(t, due);
+  const occ: { due: string; at: number }[] = [];
+  for (let i = 0; i < QUEUE_LEN + 1; i++) {
+    const at = reminderAt(t, due);
+    if (!at) return;
+    occ.push({ due, at });
+    due = nextRepeatDue(t, due);
+  }
+  await scheduleReminder({
+    id: taskRingId(t.id),
+    title: `משימה: ${t.title}`,
+    body: t.notes || 'הגיע הזמן לבצע את המשימה',
+    silent: t.reminderMode === 'silent',
+    once: { at: occ[0].at },
+    task: { id: t.id, due: occ[0].due, nextAt: occ[1].at, queue: occ.slice(1) },
   });
 }
 
@@ -133,7 +161,8 @@ export async function applyRemindersDone(): Promise<boolean> {
   let changed = false;
   const next = tasks.map((t) => {
     const m = marks.find((x) => x.taskId === t.id);
-    if (!m || t.done || !hasRepeat(t) || t.due !== m.due) return t;
+    // 1.50.1: also from a later occurrence's reminder while the task is still on an older (missed) date
+    if (!m || t.done || !hasRepeat(t) || !t.due || t.due > m.due) return t;
     changed = true;
     return doneThisTime(t, localDateString());
   });
@@ -143,11 +172,11 @@ export async function applyRemindersDone(): Promise<boolean> {
   return true;
 }
 
-/** Once after updating to 1.29.3: re-schedule recurring tasks' reminders so they get "✓ בוצע הפעם". */
+/**
+ * On every app start (since 1.50.1): re-schedule recurring tasks' reminders – revives ones that went silent
+ * and refills the list of upcoming occurrences the phone keeps.
+ */
 export async function upgradeRepeatReminders() {
-  const KEY = '@avi_task_rings_once_v1';
-  if (await readJson<boolean>(KEY)) return;
   const tasks = await loadTasks();
-  for (const t of tasks) if (!t.done && hasRepeat(t) && t.reminder) await scheduleTaskReminder(t);
-  await writeJson(KEY, true);
+  for (const t of tasks) if (!t.done && hasRepeat(t) && t.reminder) await scheduleTaskReminder(t).catch(() => {});
 }

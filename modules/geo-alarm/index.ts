@@ -46,6 +46,7 @@ export interface RingSpec {
   taskId?: string; // recurring task reminder (1.29.3): shows "✓ בוצע הפעם"
   taskDue?: string; // YYYY-MM-DD of this occurrence
   taskNextAt?: number; // the next occurrence's reminder time (0 = unknown)
+  taskQueue?: { due: string; at: number }[]; // 1.50.1: the following occurrences – the next one is set when this one rings
 }
 
 /** Rest timer sounds (1.29.0). */

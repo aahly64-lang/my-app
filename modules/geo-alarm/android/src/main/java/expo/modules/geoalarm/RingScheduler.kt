@@ -178,12 +178,38 @@ object RingScheduler {
       val all = load(ctx)
       all.remove(id)
       store(ctx, all)
+      // 1.50.1: a recurring task's reminder sets its next occurrence itself, checked off or not.
+      if (!id.endsWith(":snooze")) nextTaskRing(ring, System.currentTimeMillis() + 1000)?.let { schedule(ctx, it) }
     }
     try {
       AlarmNotifier.show(ctx, shown)
     } catch (e: Exception) {
       log(ctx, "⚠️ שגיאה בהצגת הצלצול: " + (e.message ?: e.javaClass.simpleName))
     }
+  }
+
+  /**
+   * The next occurrence of a recurring task's reminder after [after], from the list of following occurrences
+   * the app gave it (taskQueue), or null when the list is used up / it isn't a recurring task.
+   */
+  fun nextTaskRing(ring: JSONObject, after: Long): JSONObject? {
+    if (!isRepeatTask(ring)) return null
+    val queue = ring.optJSONArray("taskQueue") ?: return null
+    for (i in 0 until queue.length()) {
+      val o = queue.optJSONObject(i) ?: continue
+      val at = o.optLong("at", 0L)
+      if (at <= after) continue
+      val rest = org.json.JSONArray()
+      for (j in i + 1 until queue.length()) rest.put(queue.get(j))
+      return JSONObject(ring.toString()).apply {
+        put("id", ring.optString("id").substringBefore(":snooze"))
+        put("at", at)
+        put("taskDue", o.optString("due"))
+        put("taskNextAt", rest.optJSONObject(0)?.optLong("at", 0L) ?: 0L)
+        put("taskQueue", rest)
+      }
+    }
+    return null
   }
 
   private const val DONE_PREFS = "geo_alarm_task_done_v1"
@@ -212,6 +238,8 @@ object RingScheduler {
     val baseId = ring.optString("id").substringBefore(":snooze")
     cancel(ctx, "$baseId:snooze")
     val nextAt = ring.optLong("taskNextAt", 0L)
+    val already = get(ctx, baseId)
+    if (already != null && already.optLong("at", 0L) > System.currentTimeMillis()) return // set when it rang (1.50.1)
     if (nextAt > System.currentTimeMillis()) {
       val c = Calendar.getInstance().apply { timeInMillis = nextAt }
       val next = JSONObject(ring.toString()).apply {
@@ -280,6 +308,12 @@ object RingScheduler {
         } else {
           missed.add(JSONObject(ring.toString()))
           log(ctx, "⚠️ הוחמץ: " + label(ring) + " (" + timeText(at) + ")")
+          val nextTask = if (daysMask == 0) nextTaskRing(ring, now) else null
+          if (nextTask != null) {
+            all.put(id, nextTask)
+            toSet.add(Pair(id, nextTask.getLong("at")))
+            continue
+          }
           if (daysMask != 0) {
             at = computeNext(ring, now)
             val endAt = ring.optLong("endAt", 0L)
