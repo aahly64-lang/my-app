@@ -182,3 +182,32 @@ Verified APK version 0.5.0, code 5, unchanged preview package, permissions and v
 both ARM architectures, the bundled JS strings, the stored database and the archive
 and package digests. Repeated the 120 searches and the mounted route replay against
 the extracted SQLite database. This did not involve a physical device or emulator.
+
+## 0.6.0 default rail results and foreground location
+
+At 3702ac0a all three importer tests, fifteen query tests including the national
+schedule, both TypeScript checks, mounted screen tests and the Android JS export
+passed. Mocked location and map APIs checked explicit invocation, refusal, opening
+the settings option, disabled location services, a successful fix, no stops in
+range, manual fallback, reversal, an updated fix, cancellation, no changes to
+stored favorites and no automatic launch of external directions.
+
+With a simulated point near the reported origin, default results displayed a
+national rail itinerary and the bus option together. The rail view also showed
+an urban option. Confirmed changes in the selected time and direct-only filter.
+A late Friday search returned no immediate rail connection and the later button
+offered a Saturday itinerary without changing the original date or time.
+Cross-checked three legs of that later itinerary against the GTFS source.
+In 120 additional searches from simulated points, 85 yielded results. All 470
+suggestions (912 legs) passed scheduling, distance, origin lead-time, boarding
+and transfer checks. Fourteen captured SQL results matched Expo SQLite 3.45.3.
+These checks do not validate device permissions, time to obtain a fix, physical
+walking routes, or live vehicle operation.
+
+[Preview build 50395379424](https://github.com/aahly64-lang/my-app/actions/runs/50395379424) passed.
+APK SHA-256 a7362586a29420b70abdd02356d5d9a0e510267524167c7b57cc98d6c9c90c87.
+Bundled database SHA-256 fb06956cac7544670a419a3705980fa66f9307ffc19e78a070cc15cf7900cb5d.
+Verified code 6, version 0.6.0, package name, both ARM architectures, expected
+interface strings, v2 signer matching 0.5.0, unchanged permission set, no background
+location permission, digest checks, SQLite integrity and table contents.
+Repeated the 120 searches and the mounted screen replay on the extracted asset.

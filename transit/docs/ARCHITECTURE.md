@@ -82,3 +82,24 @@ Per-stop times are computed from the exact selected departure and its pattern
 offset, including trips that cross midnight. For a route lookup, actual runs
 on the chosen local date provide the candidate timings. A day with no scheduled
 service does not borrow times from another day.
+
+## Combined results and one-time origin in 0.6.0
+
+The default search runs the conventional and rail queries independently. A rail preview
+prefers a national railway journey when available. The expanded rail list is ordered by
+scheduled arrival. It reserves representation for both national and urban rail where
+possible. Identical first and onward trips are suppressed in the conventional list.
+An explicit later search probes overlapping six-hour windows in three-hour steps,
+up to 36 hours from the selected time. It respects the original filters and schedule
+range. It can miss a connection and does not guarantee the first possible departure.
+
+The current origin uses a foreground fix requested only by tapping the location
+control. A virtual endpoint has no timetable calls. It is expanded to nearby boarding
+platforms with a one-kilometre radial bound, reserving candidates for rail services.
+Allow at least two minutes plus a walking allowance based on 1.35 times the radial
+distance at the selected pace. Adjacent national rail also reserves ten minutes.
+This heuristic does not establish walkability. Only radial distance is shown for
+unknown paths. A reversal can put the virtual endpoint at the destination.
+No precise location is written to favorites, analytics or persistent storage.
+Opening external walking directions for a segment using this point sends its
+coordinates to Google Maps only when the user taps that explicitly labelled link.
