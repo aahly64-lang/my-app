@@ -17,3 +17,14 @@ Current contract is the MOT feed in Asia/Jerusalem, up to 62 dates and stop time
 Requests requiring notice are excluded. Out-of-order times or missing stops quarantine the whole trip.
 Stop descriptions are parsed for the optional Hebrew city. Directly served location_type=1 stations
 are valid in this feed. Review rejects and coverage before distributing a new snapshot.
+
+The TypeScript reader uses bound SQLite parameters through getAllAsync. It works on Expo and
+in tests on node:sqlite. Each query expands only the relevant service days and includes night
+trips from the preceding day. Time is based on noon minus twelve hours in Asia/Jerusalem.
+Search is normalized Hebrew and Latin text, not address geocoding. GPS distances are radial.
+
+The bounded planner joins visits and calendar-valid runs, excluding same-route connections,
+request-only services, and transfers on a first pattern already serving the destination.
+It considers up to 100 one-transfer candidates, consolidates duplicate run pairs and removes
+changes dominated by a direct ride. Return at most 12 options ordered by scheduled arrival.
+No guarantee of optimality, transfer accessibility, disruption coverage, or actual operation.

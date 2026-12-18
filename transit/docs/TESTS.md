@@ -13,3 +13,7 @@ Official archive fetched from MOT, dated 2026-12-17. SHA-256
 templates and 11,073,080 corresponding stop events. 35,690 templates had no active day in range,
 380 had inconsistent sequence/times. Output 29,556,736 bytes. No missing stops after retaining
 terminals referenced directly by trips. Counts describe this snapshot only.
+
+Node 24: six fixture tests passed plus a national feed test exercising line and stop lookup,
+direct travel and same-stop changes. Cross-checked trip 50090936_181226 against raw stop_times,
+23 calls from 06:00:00 to 07:01:59. These are timetable values, not observations.

@@ -1,0 +1,97 @@
+import { DatabaseSync } from 'node:sqlite';
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import * as q from '../src/queries.ts';
+
+function connect(file) {
+  const sqlite = new DatabaseSync(new URL('../.cache/'+file, import.meta.url), {readOnly: true});
+  after(() => sqlite.close());
+  return {getAllAsync:async (sql,...args) => sqlite.prepare(sql).all(...args)};
+}
+const tiny = connect('tiny.db');
+const m = await q.metadata(tiny);
+const epoch = iso => Date.parse(iso)/1000;
+const tue = epoch('2027-01-05T21:55:00Z');
+const wed = tue+600;
+test('Gregorian dates, Israel summer and winter clocks', () => {
+  assert.equal(q.localDay(wed),'2027-01-06');
+  assert.equal(q.clock(tue),'23:55');
+  assert.equal(q.clock(wed,tue),'00:05 · 06/01');
+  assert.equal(q.clock(epoch('2027-07-01T04:30Z')),'07:30');
+});
+test('Hebrew normalization, exact codes, ordered stop list and location', async () => {
+  assert.equal(q.normalize('ת״א / בֵּית-אל'),'תא בית אל');
+  assert.equal((await q.findStops(tiny,'ת"א צפון'))[0].code,'010');
+  assert.equal((await q.findStops(tiny,'010'))[0].id,'1');
+  assert.deepEqual(await q.findStops(tiny,'%_'),[]);
+  assert.equal((await q.findRoutes(tiny,'10 צפון'))[0].id,'b');
+  assert.deepEqual(await q.findRoutes(tiny,'1'),[]);
+  assert.deepEqual((await q.calls(tiny,1)).map(s=>s.code),['010','012','013']);
+  assert.deepEqual((await q.nearby(tiny,32,35)).map(s=>s.id),['1','2']);
+  assert.equal((await q.nearby(tiny,32,35))[0].meters,0);
+  assert.equal((await q.getStops(tiny,['2','1'])).length,2);
+});
+test('Calendar removal, exception, no stale schedules', async () => {
+  assert.deepEqual(await q.departures(tiny,m,'1',tue-86400),[]);
+  assert.equal((await q.departures(tiny,m,'1',tue)).length,2);
+  await assert.rejects(q.departures(tiny,m,'1',tue+172800),RangeError);
+  await assert.rejects(q.plan(tiny,m,'1','1',tue),RangeError);
+});
+test('Yesterday after midnight, departure distinct from arrival, route filter', async () => {
+  const result=await q.departures(tiny,m,'2',wed,'b');
+  assert.deepEqual(result.map(r=>r.depart),[wed+60,wed+660]);
+  assert.deepEqual(await q.departures(tiny,m,'3',wed),[]);
+  assert.equal((await q.departures(tiny,m,'1',wed))[0].trip,'t2');
+});
+test('Direct routing and station transfer obey order, buffers and boarding', async () => {
+  const direct = await q.plan(tiny,m,'1','3',tue);
+  assert.equal(direct[0].arrive,wed+300);
+  assert.equal(direct.length,2);
+  assert.deepEqual(await q.plan(tiny,m,'3','1',tue),[]);
+  assert.deepEqual(await q.plan(tiny,m,'1','4',tue,false),[]);
+  const via = await q.plan(tiny,m,'1','4',tue);
+  assert.equal(via.length,1);
+  assert.equal(via[0].change.code,'012');
+  assert.equal(via[0].change.next.depart-via[0].change.at,420);
+  assert.equal(via[0].arrive,wed+900);
+  assert.deepEqual(await q.plan(tiny,m,'1','4',tue+60),[]);
+});
+test('Connections under five minutes and request-only stops are excluded', async () => {
+  const d=new DatabaseSync(':memory:');
+  try {
+    d.exec("ATTACH DATABASE '"+new URL('../.cache/tiny.db',import.meta.url).pathname.replaceAll("'","''")+"' AS f");
+    for (const name of ['stops','routes','patterns','visits','runs']) d.exec('CREATE TABLE '+name+' AS SELECT * FROM f.'+name);
+    const db = {getAllAsync:async (sql,...args) => d.prepare(sql).all(...args)};
+    d.exec("UPDATE runs SET start=start-180 WHERE trip='t3'");
+    assert.deepEqual(await q.plan(db,m,'1','4',tue),[]);
+    d.exec('UPDATE visits SET board=2 WHERE stop=1 OR stop=\'1\'');
+    assert.deepEqual(await q.plan(db,m,'1','3',tue),[]);
+    d.exec('UPDATE visits SET board=0,alight=1');
+    assert.deepEqual(await q.plan(db,m,'1','3',tue),[]);
+  } finally { d.close(); }
+});
+if (process.env.CHECK_MOT) {
+  const real = connect('israel.db');
+  const meta = await q.metadata(real);
+  test('MOT feed has national coverage and directions',async()=>{
+    assert.ok((await real.getAllAsync('SELECT count(distinct stop) n FROM visits'))[0].n>25000);
+    const [r] = await q.findRoutes(real,'140 בית אל');
+    assert.ok(r);
+    const [p] = await q.patterns(real,r.id);
+    assert.ok((await q.calls(real,p.id)).length>5);
+    const [a]=await q.findStops(real,'63566');
+    const [b]=await q.findStops(real,'4218');
+    const [c]=await q.findStops(real,'3014');
+    // First Sunday in range. Use a local morning independent of machine TZ.
+    let t = epoch(meta.firstDay+'T04:00:00Z');
+    while (new Date(t*1000).getUTCDay()!==0) t+=86400;
+    const rides=await q.departures(real,meta,a.id,t);
+    const direct=await q.plan(real,meta,a.id,b.id,t,false);
+    const changes=await q.plan(real,meta,a.id,c.id,t);
+    assert.ok(rides.length && direct.length && changes.some(r=>r.change));
+    for (const r of [...direct,...changes]) {
+      assert.ok(r.depart>=t && r.arrive>=r.depart);
+      if (r.change) assert.ok(r.change.next.depart-r.change.at>=300);
+    }
+  });
+}
