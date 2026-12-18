@@ -28,3 +28,10 @@ Manifest build check confirmed location is foreground only and backup is disable
 
 These checks do not establish Android rendering, SQLite asset import on device, actual GPS,
 TalkBack behavior, smoothness on busy routes, device battery use or APK installation.
+
+Query performance pass after the first preview build request. Compared the two planners across
+172 origin/destination pairs at a fixed Sunday departure. All departure and arrival lists matched.
+171 pairs also matched by trip and transfer ID. For the final place of one result, two onward trips
+shared identical times and stop. The new ordering breaks ties by trip ID. In a single desktop run,
+the central Tel Aviv station pair went from about 863 ms to 31 ms. No device benchmark yet.
+Re-ran engine tests, screen test, preview typecheck and Expo export after this optimization.

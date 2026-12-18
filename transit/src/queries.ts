@@ -263,33 +263,47 @@ export async function plan(
     nextMode: number;
     nextDepart: number;
   };
+  // Bound both ends by date and time *before* expanding through interchange
+  // stations. SQLite 3.35+ supports MATERIALIZED (our Expo build ships 3.45).
   const via = await db.getAllAsync<Change>(
     dates.sql +
-      ', connections AS (' +
-      ' SELECT a.pattern p1,a.seq,a.dep,x.arr,x.stop,y.pattern p2,y.seq nextSeq,y.dep nextDep,b.arr finalArr,b.seq endSeq' +
-      ' FROM visits a JOIN visits x ON x.pattern=a.pattern AND x.seq>a.seq' +
-      ' JOIN visits y ON y.stop=x.stop JOIN visits b ON b.pattern=y.pattern AND b.seq>y.seq' +
-      ' WHERE a.stop=? AND b.stop=? AND a.board=0 AND x.alight=0 AND y.board=0 AND b.alight=0' +
-      ' AND x.stop NOT IN (a.stop,b.stop) AND a.pattern<>b.pattern' +
-      ' AND NOT EXISTS (SELECT 1 FROM visits v WHERE v.pattern=a.pattern AND v.seq>a.seq AND v.stop=b.stop AND v.alight=0)' +
-      ') SELECT ' +
-      rideFields +
-      ',s.name,s.code,d.base+u.start+a.arr AS at, a.endSeq,a.nextSeq,' +
-      ' p2.id nextPattern,p2.head nextHead,r2.line nextLine,r2.agency nextAgency,r2.mode nextMode,' +
-      ' w.trip nextTrip,e.base+w.start+a.nextDep nextDepart,e.base+w.start+a.finalArr arrive' +
-      ' FROM connections a JOIN runs u ON u.pattern=a.p1 JOIN dates d ON (u.days & (1 << d.bit))<>0' +
-      ' JOIN patterns p ON p.id=a.p1 JOIN routes r ON r.id=p.route JOIN stops s ON s.id=a.stop' +
-      ' JOIN patterns p2 ON p2.id=a.p2 JOIN routes r2 ON r2.id=p2.route' +
-      ' JOIN dates e JOIN runs w ON w.pattern=a.p2 AND (w.days & (1 << e.bit))<>0' +
-      ' AND w.start BETWEEN d.base+u.start+a.arr+300-e.base-a.nextDep AND d.base+u.start+a.arr+2700-e.base-a.nextDep' +
-      ' WHERE d.base+u.start+a.dep BETWEEN ? AND ? AND e.base+w.start+a.finalArr<=?' +
-      ' AND p.route<>p2.route ORDER BY arrive,depart DESC,nextDepart LIMIT 100',
+      `, starts AS MATERIALIZED (
+  SELECT u.pattern, u.trip, a.seq, d.base + u.start AS base, d.base + u.start + a.dep AS depart
+  FROM visits a JOIN runs u ON u.pattern=a.pattern
+  JOIN dates d ON (u.days & (1 << d.bit))<>0
+  WHERE a.stop=? AND a.board=0 AND d.base+u.start+a.dep BETWEEN ? AND ?
+    AND NOT EXISTS (SELECT 1 FROM visits v WHERE v.pattern=a.pattern
+       AND v.seq>a.seq AND v.stop=? AND v.alight=0)
+), ends AS MATERIALIZED (
+  SELECT w.pattern, w.trip, b.seq, e.base + w.start AS base, e.base + w.start + b.arr AS arrive
+  FROM visits b JOIN runs w ON w.pattern=b.pattern
+  JOIN dates e ON (w.days & (1 << e.bit))<>0
+  WHERE b.stop=? AND b.alight=0 AND e.base+w.start+b.arr BETWEEN ? AND ?
+), onward AS MATERIALIZED (
+  SELECT y.stop, b.pattern, b.trip, b.arrive, b.seq endSeq, y.seq nextSeq, b.base+y.dep nextDepart
+  FROM ends b JOIN visits y ON b.pattern=y.pattern AND b.seq>y.seq
+  WHERE y.board=0 AND y.stop<>?
+)
+SELECT r.line,r.agency,r.mode,p.head,p.id pattern,a.trip,a.seq,a.depart,s.name,s.code,
+       a.base+x.arr AS at, b.endSeq,b.nextSeq,p2.id nextPattern,p2.head nextHead,
+       r2.line nextLine,r2.agency nextAgency,r2.mode nextMode,b.trip nextTrip,b.nextDepart,b.arrive
+FROM starts a JOIN visits x ON x.pattern=a.pattern AND x.seq>a.seq
+JOIN onward b ON b.stop=x.stop AND b.nextDepart BETWEEN a.base+x.arr+300 AND a.base+x.arr+2700
+JOIN patterns p ON p.id=a.pattern JOIN routes r ON r.id=p.route
+JOIN patterns p2 ON p2.id=b.pattern JOIN routes r2 ON r2.id=p2.route
+JOIN stops s ON s.id=x.stop
+WHERE x.alight=0 AND x.stop<>? AND p.route<>p2.route
+ORDER BY b.arrive,a.depart DESC,b.nextDepart,a.trip,b.trip,x.seq LIMIT 100`,
     ...dates.values,
     from,
+    time,
+    latest,
+    to,
     to,
     time,
     latest,
-    latest,
+    to,
+    from,
   );
   const results = [...direct],
     seen = new Set<string>();
