@@ -250,3 +250,54 @@ export async function downloadDriveBackup(id: string): Promise<string> {
   const t = await token();
   return (await api(`/files/${id}?alt=media`, t)).text();
 }
+
+// ---------------------------------------------------------------- 1.56.0: other Google permissions (Gmail cleaning)
+
+export function hasScope(scope: string): boolean {
+  configure();
+  return !!GoogleSignin.getCurrentUser()?.scopes?.includes(scope);
+}
+
+/**
+ * Signs in to Google if needed (without turning the Drive backup on) and asks for one more permission.
+ * Throws with a Hebrew message.
+ */
+export async function requestScope(scope: string, denied: string): Promise<void> {
+  configure();
+  const signIn = async () => {
+    try {
+      await GoogleSignin.hasPlayServices();
+    } catch {
+      throw new Error('שירותי Google Play לא זמינים בטלפון.');
+    }
+    let res;
+    try {
+      res = await GoogleSignin.signIn();
+    } catch (e: any) {
+      throw new Error(signInError(e));
+    }
+    if (!isSuccessResponse(res)) throw new Error('ההתחברות בוטלה.');
+  };
+  if (!GoogleSignin.hasPreviousSignIn()) await signIn();
+  else {
+    try {
+      await GoogleSignin.signInSilently();
+    } catch {
+      await signIn();
+    }
+  }
+  if (hasScope(scope)) return;
+  let res;
+  try {
+    res = await GoogleSignin.addScopes({ scopes: [scope] });
+  } catch (e: any) {
+    throw new Error(signInError(e));
+  }
+  if (!res || !hasScope(scope)) throw new Error(denied);
+}
+
+/** Google account e-mail the app is signed in with (or ''). */
+export function signedInEmail(): string {
+  configure();
+  return GoogleSignin.getCurrentUser()?.user?.email ?? '';
+}

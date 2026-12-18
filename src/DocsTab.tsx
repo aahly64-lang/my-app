@@ -50,6 +50,7 @@ import { BackupFolder, docsDriveFolderName, listBackupFolders, restoreBackupFold
 import { OcrSuggestion, suggestFromText } from './ocrSuggest';
 import { AI_SETUP_MSG, AiDocSummary, aiAvailable, aiDocAsk, aiDocName, aiDocSummary, aiTranslate } from './aiTools';
 import DocPreview from './DocPreview';
+import CleanPane from './clean/CleanPane';
 import {
   DATE_FILTERS,
   DateFilter,
@@ -279,6 +280,9 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
   const [loading, setLoading] = useState(false);
   const [broken, setBroken] = useState(false);
   const [search, setSearch] = useState('');
+  // 1.56.0: "🧹 ניקוי" side of the tab (phone + Gmail). Mounted on first visit, then kept (scan results stay).
+  const [cleanMode, setCleanMode] = useState(false);
+  const [cleanSeen, setCleanSeen] = useState(false);
   const [results, setResults] = useState<DocEntry[] | null>(null);
   const [searching, setSearching] = useState(false);
   const [sortBy, setSortBy] = useState<'name' | 'date' | 'size' | 'manual'>('name');
@@ -3456,7 +3460,36 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
     const showingSearch = search.trim().length >= 2;
     return (
       <View style={styles.flex1} ref={rootRef} collapsable={false} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
-        <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" scrollEnabled={!drag}>
+        <View style={styles.modeBar}>
+          {(
+            [
+              [false, '📁 מסמכים'],
+              [true, '🧹 ניקוי'],
+            ] as [boolean, string][]
+          ).map(([k, label]) => (
+            <TouchableOpacity
+              key={label}
+              style={[styles.modeBtn, cleanMode === k && styles.modeBtnOn]}
+              onPress={() => {
+                setCleanMode(k);
+                if (k) setCleanSeen(true);
+              }}
+            >
+              <Text style={[styles.modeText, cleanMode === k && styles.chipTextOn]}>{label}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+        {cleanSeen ? (
+          <View style={cleanMode ? styles.flex1 : styles.hidden}>
+            <CleanPane />
+          </View>
+        ) : null}
+        <ScrollView
+          style={cleanMode ? styles.hidden : undefined}
+          contentContainerStyle={styles.content}
+          keyboardShouldPersistTaps="handled"
+          scrollEnabled={!drag}
+        >
           <View style={styles.headerRow}>
             <Text style={styles.title}>מסמכים</Text>
             {viewToggle}
@@ -3886,6 +3919,11 @@ const makeStyles = (c: Palette) => ({
   chipOn: { backgroundColor: c.accent, borderColor: c.accent },
   chipText: { fontSize: 13.5, color: c.text, fontWeight: '600' as const },
   chipTextOn: { color: c.onAccent, fontWeight: '800' as const },
+  modeBar: { flexDirection: 'row' as const, backgroundColor: c.subtle, borderRadius: 12, padding: 3, marginHorizontal: 16, marginTop: 10 },
+  modeBtn: { flex: 1, height: 38, borderRadius: 10, alignItems: 'center' as const, justifyContent: 'center' as const },
+  modeBtnOn: { backgroundColor: c.accent },
+  modeText: { fontSize: 15, color: c.text, fontWeight: '700' as const },
+  hidden: { display: 'none' as const },
   viewToggle: { flexDirection: 'row' as const, backgroundColor: c.subtle, borderRadius: 10, padding: 3 },
   viewBtn: { width: 38, height: 32, borderRadius: 8, alignItems: 'center' as const, justifyContent: 'center' as const },
   viewBtnOn: { backgroundColor: c.accent },

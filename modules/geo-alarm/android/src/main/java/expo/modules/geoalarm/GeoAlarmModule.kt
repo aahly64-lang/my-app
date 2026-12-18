@@ -33,6 +33,8 @@ class GeoAlarmModule : Module() {
   private val hcRequestCode = 4731
   private val speechRequestCode = 4723
   private val soundRequestCode = 46077
+  private var pendingTrashPromise: Promise? = null
+  private val trashRequestCode = 4741
 
   private fun soundTitle(uri: String?): String {
     return try {
@@ -455,6 +457,48 @@ class GeoAlarmModule : Module() {
       DocsExtra.protectPdf(context, src, password, name)
     }
 
+    // ---------- 1.56.0: 🧹 cleaning the phone ----------
+    Function("phoneStorage") { PhoneClean.storage() }
+    AsyncFunction("cleanMedia") { kind: String -> PhoneClean.media(context, kind) }
+    AsyncFunction("cleanAnalyze") { uris: List<String> -> PhoneClean.analyze(context, uris) }
+    AsyncFunction("cleanFingerprints") { uris: List<String> -> PhoneClean.fingerprints(context, uris) }
+    AsyncFunction("cleanThumb") { uri: String, px: Int -> PhoneClean.thumbFile(context, uri, px) }
+    Function("hasAllFilesAccess") { PhoneClean.hasAllFiles() }
+    Function("openAllFilesAccess") {
+      val intent = if (Build.VERSION.SDK_INT >= 30)
+        Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + context.packageName))
+      else appDetailsIntent()
+      if (!startSettingsIntent(intent) && Build.VERSION.SDK_INT >= 30) startSettingsIntent(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+      Unit
+    }
+    AsyncFunction("cleanFiles") { PhoneClean.files() }
+    AsyncFunction("cleanDeleteFiles") { paths: List<String> -> PhoneClean.deleteFiles(context, paths) }
+
+    /** Photos / videos → the phone's trash (Android asks once for the whole group). Resolves true when done. */
+    AsyncFunction("cleanTrashMedia") { uris: List<String>, promise: Promise ->
+      val activity = appContext.currentActivity
+      val list = uris.map { Uri.parse(it) }
+      if (activity == null || list.isEmpty()) {
+        promise.resolve(false)
+        return@AsyncFunction
+      }
+      try {
+        if (Build.VERSION.SDK_INT >= 30) {
+          val pi = android.provider.MediaStore.createTrashRequest(context.contentResolver, list, true)
+          pendingTrashPromise?.resolve(false)
+          pendingTrashPromise = promise
+          activity.startIntentSenderForResult(pi.intentSender, trashRequestCode, null, 0, 0, 0)
+        } else {
+          var n = 0
+          for (u in list) n += try { context.contentResolver.delete(u, null, null) } catch (e: Exception) { 0 }
+          promise.resolve(n > 0)
+        }
+      } catch (e: Exception) {
+        pendingTrashPromise = null
+        promise.resolve(false)
+      }
+    }
+
     // ---------- documents 1.51.0: pages, watermark, show at the counter, app-icon shortcuts ----------
     AsyncFunction("pdfKeepPages") { src: String, pages: List<Int>, dest: String? ->
       DocsPages.keepPages(context, src, pages, dest)
@@ -631,6 +675,12 @@ class GeoAlarmModule : Module() {
     }
 
     OnActivityResult { _, payload ->
+      if (payload.requestCode == trashRequestCode) {
+        val promise = pendingTrashPromise ?: return@OnActivityResult
+        pendingTrashPromise = null
+        promise.resolve(payload.resultCode == android.app.Activity.RESULT_OK)
+        return@OnActivityResult
+      }
       if (payload.requestCode == hcRequestCode) {
         val promise = pendingHcPromise ?: return@OnActivityResult
         pendingHcPromise = null

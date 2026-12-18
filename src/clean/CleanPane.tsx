@@ -1,0 +1,1249 @@
+// 🧹 ניקוי (1.56.0): the "🧹 ניקוי" side of the Documents tab – cleaning the phone (gallery, Downloads /
+// WhatsApp files) and the Gmail inbox. Everything is analysed on the phone; photos/videos go to the phone's
+// trash (Android asks once per batch), files outside the gallery are deleted for good (after a confirm),
+// mails go to Gmail's trash.
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  Animated,
+  AppState,
+  FlatList,
+  Image,
+  Linking,
+  PanResponder,
+  ScrollView,
+  Text,
+  TouchableOpacity,
+  View,
+  useWindowDimensions,
+} from 'react-native';
+import { PaneModal as Modal } from '../perf';
+import { CleanFile, CleanMedia, GeoAlarm } from '../../modules/geo-alarm';
+import { Palette, useThemedStyles } from '../theme';
+import { useScreenFrame } from '../ui';
+import * as P from './phone';
+import * as G from './gmail';
+
+type Styles = ReturnType<typeof useCleanStyles>;
+const useCleanStyles = () => useThemedStyles(makeStyles);
+
+const BIG_VIDEO = 30 * 1024 * 1024;
+const dateText = (t: number) => {
+  if (!t) return '';
+  const d = new Date(t);
+  return `${d.getDate()}/${d.getMonth() + 1}/${d.getFullYear()}`;
+};
+const durText = (ms?: number) => {
+  if (!ms) return '';
+  const s = Math.round(ms / 1000);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+};
+const errText = (e: any) => String(e?.message ?? e ?? 'שגיאה');
+
+// ---------------------------------------------------------------- thumbnails (4 at a time, cached)
+
+const thumbs = new Map<string, string | null>();
+let running = 0;
+const waiting: (() => void)[] = [];
+async function getThumb(uri: string): Promise<string | null> {
+  if (thumbs.has(uri)) return thumbs.get(uri)!;
+  if (running >= 4) await new Promise<void>((r) => waiting.push(r));
+  running++;
+  try {
+    const t = await GeoAlarm.cleanThumb(uri, 256);
+    thumbs.set(uri, t);
+    return t;
+  } finally {
+    running--;
+    waiting.shift()?.();
+  }
+}
+
+function Thumb({ uri, size, styles }: { uri: string; size: number; styles: Styles }) {
+  const [src, setSrc] = useState<string | null>(thumbs.get(uri) ?? null);
+  useEffect(() => {
+    let alive = true;
+    if (!thumbs.has(uri)) getThumb(uri).then((t) => alive && setSrc(t));
+    else setSrc(thumbs.get(uri) ?? null);
+    return () => {
+      alive = false;
+    };
+  }, [uri]);
+  const box = { width: size, height: size, borderRadius: 8 };
+  return src ? <Image source={{ uri: src }} style={box} /> : <View style={[box, styles.thumbEmpty]} />;
+}
+
+// ---------------------------------------------------------------- full-screen frame
+
+function Screen({
+  title,
+  onClose,
+  children,
+  footer,
+  styles,
+}: {
+  title: string;
+  onClose: () => void;
+  children: React.ReactNode;
+  footer?: React.ReactNode;
+  styles: Styles;
+}) {
+  const frame = useScreenFrame();
+  return (
+    <Modal visible animationType="slide" onRequestClose={onClose}>
+      <View style={[styles.root, frame.root]}>
+        <View style={styles.header}>
+          <TouchableOpacity onPress={onClose} hitSlop={12}>
+            <Text style={styles.hBtn}>✕</Text>
+          </TouchableOpacity>
+          <Text style={styles.hTitle} numberOfLines={1}>
+            {title}
+          </Text>
+        </View>
+        <View style={{ flex: 1 }}>{children}</View>
+        {footer ? <View style={styles.footer}>{footer}</View> : null}
+      </View>
+    </Modal>
+  );
+}
+
+// ---------------------------------------------------------------- one category of photos / videos
+
+interface Cat {
+  key: string;
+  title: string;
+  hint: string;
+  groups?: CleanMedia[][];
+  items?: CleanMedia[];
+  /** selected when the screen opens */
+  pre: (all: CleanMedia[][]) => string[];
+  best?: (g: CleanMedia[]) => string;
+}
+
+function MediaScreen({
+  cat,
+  onClose,
+  onDeleted,
+  onKeep,
+}: {
+  cat: Cat;
+  onClose: () => void;
+  onDeleted: (uris: string[]) => void;
+  onKeep: (uris: string[]) => void;
+}) {
+  const styles = useCleanStyles();
+  const { width } = useWindowDimensions();
+  const cols = 3;
+  const cell = Math.floor((width - 24 - (cols - 1) * 8) / cols);
+  const all = useMemo(() => cat.groups ?? (cat.items ?? []).map((x) => [x]), [cat]);
+  const flat = useMemo(() => all.flat(), [all]);
+  const [sel, setSel] = useState<Set<string>>(() => new Set(cat.pre(all)));
+  const [shown, setShown] = useState(25);
+  const [busy, setBusy] = useState(false);
+  const [preview, setPreview] = useState<CleanMedia | null>(null);
+
+  const toggle = (u: string) =>
+    setSel((s) => {
+      const n = new Set(s);
+      if (n.has(u)) n.delete(u);
+      else n.add(u);
+      return n;
+    });
+  const chosen = flat.filter((x) => sel.has(x.u));
+  const size = P.sumSize(chosen);
+
+  const del = async () => {
+    if (!chosen.length || busy) return;
+    setBusy(true);
+    const done: string[] = [];
+    try {
+      for (let k = 0; k < chosen.length; k += 1000) {
+        const part = chosen.slice(k, k + 1000).map((x) => x.u);
+        if (!(await GeoAlarm.cleanTrashMedia(part))) break;
+        done.push(...part);
+      }
+    } finally {
+      setBusy(false);
+    }
+    if (!done.length) return; // the user said no in Android's window
+    setSel(new Set());
+    onDeleted(done);
+    Alert.alert('🗑 נמחקו', `${done.length} פריטים (${P.sizeText(size)}).\nהם בסל של הטלפון 30 יום, אם תתחרט.`);
+  };
+
+  const cellView = (x: CleanMedia, best: boolean) => {
+    const on = sel.has(x.u);
+    return (
+      <TouchableOpacity
+        key={x.u}
+        style={[styles.cell, { width: cell }, on && styles.cellOn]}
+        onPress={() => toggle(x.u)}
+        onLongPress={() => setPreview(x)}
+        activeOpacity={0.8}
+      >
+        <Thumb uri={x.u} size={cell - 6} styles={styles} />
+        <View style={styles.badgeRow}>
+          <Text style={styles.cellSize}>{P.sizeText(x.s)}</Text>
+          {x.d ? <Text style={styles.cellSize}>▶ {durText(x.d)}</Text> : null}
+        </View>
+        {best ? <Text style={styles.bestTag}>⭐ הכי טובה</Text> : null}
+        <View style={[styles.check, on && styles.checkOn]}>
+          <Text style={styles.checkText}>{on ? '✓' : ''}</Text>
+        </View>
+      </TouchableOpacity>
+    );
+  };
+
+  const footer = (
+    <>
+      <View style={styles.row}>
+        <TouchableOpacity style={styles.btn} onPress={() => setSel(sel.size === flat.length ? new Set() : new Set(flat.map((x) => x.u)))}>
+          <Text style={styles.btnText}>{sel.size === flat.length ? '☐ נקה בחירה' : '☑ בחר הכול'}</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={styles.btn}
+          onPress={() =>
+            Alert.alert('✓ להשאיר הכול?', 'הפריטים כאן לא יוצעו שוב למחיקה.', [
+              { text: 'ביטול', style: 'cancel' },
+              {
+                text: 'השאר',
+                onPress: () => {
+                  onKeep(flat.map((x) => x.u));
+                  onClose();
+                },
+              },
+            ])
+          }
+        >
+          <Text style={styles.btnText}>✓ השאר הכול</Text>
+        </TouchableOpacity>
+      </View>
+      <TouchableOpacity style={[styles.dangerBtn, (!chosen.length || busy) && styles.off]} disabled={!chosen.length || busy} onPress={del}>
+        {busy ? (
+          <ActivityIndicator color={styles.dangerBtnText.color} />
+        ) : (
+          <Text style={styles.dangerBtnText}>🗑 מחק נבחרים ({chosen.length} · {P.sizeText(size)})</Text>
+        )}
+      </TouchableOpacity>
+    </>
+  );
+
+  return (
+    <Screen title={cat.title} onClose={onClose} footer={flat.length ? footer : undefined} styles={styles}>
+      <Text style={styles.hint}>{cat.hint}</Text>
+      {!flat.length ? (
+        <Text style={styles.empty}>✨ אין כאן כלום יותר</Text>
+      ) : cat.groups ? (
+        <ScrollView contentContainerStyle={styles.content}>
+          {all.slice(0, shown).map((g, gi) => {
+            const best = cat.best?.(g);
+            return (
+              <View key={g[0].u + gi} style={styles.group}>
+                <Text style={styles.groupHead}>
+                  {g.length} · {dateText(g[0].t)} · {P.sizeText(P.sumSize(g))}
+                </Text>
+                <View style={styles.grid}>{g.map((x) => cellView(x, x.u === best))}</View>
+              </View>
+            );
+          })}
+          {all.length > shown ? (
+            <TouchableOpacity style={styles.moreBtn} onPress={() => setShown(shown + 25)}>
+              <Text style={styles.btnText}>הצג עוד ({all.length - shown} קבוצות)</Text>
+            </TouchableOpacity>
+          ) : null}
+        </ScrollView>
+      ) : (
+        <FlatList
+          data={flat}
+          key={cols}
+          numColumns={cols}
+          keyExtractor={(x) => x.u}
+          columnWrapperStyle={{ gap: 8 }}
+          contentContainerStyle={[styles.content, { gap: 8 }]}
+          renderItem={({ item }) => cellView(item, false)}
+          initialNumToRender={18}
+          windowSize={7}
+        />
+      )}
+      {preview ? <Preview item={preview} onClose={() => setPreview(null)} styles={styles} /> : null}
+    </Screen>
+  );
+}
+
+function Preview({ item, onClose, styles }: { item: CleanMedia; onClose: () => void; styles: Styles }) {
+  const { width, height } = useWindowDimensions();
+  const [src, setSrc] = useState<string | null>(item.d ? null : item.u);
+  useEffect(() => {
+    if (item.d) GeoAlarm.cleanThumb(item.u, 900).then(setSrc);
+  }, [item.u]);
+  return (
+    <Modal visible transparent animationType="fade" onRequestClose={onClose}>
+      <TouchableOpacity style={styles.previewBg} activeOpacity={1} onPress={onClose}>
+        {src ? (
+          <Image source={{ uri: src }} resizeMethod="resize" resizeMode="contain" style={{ width: width - 24, height: height * 0.7 }} />
+        ) : (
+          <ActivityIndicator />
+        )}
+        <Text style={styles.previewText}>
+          {item.n} · {P.sizeText(item.s)} · {dateText(item.t)}
+          {item.d ? ` · ▶ ${durText(item.d)}` : ''}
+        </Text>
+      </TouchableOpacity>
+    </Modal>
+  );
+}
+
+// ---------------------------------------------------------------- 👆 swipe through photos one by one
+
+function SwipeScreen({
+  list,
+  onClose,
+  onDeleted,
+  onKeep,
+}: {
+  list: CleanMedia[];
+  onClose: () => void;
+  onDeleted: (uris: string[]) => void;
+  onKeep: (uris: string[]) => void;
+}) {
+  const styles = useCleanStyles();
+  const { width, height } = useWindowDimensions();
+  const [idx, setIdx] = useState(0);
+  const [marks, setMarks] = useState<{ u: string; del: boolean; s: number }[]>([]);
+  const [busy, setBusy] = useState(false);
+  const pan = useRef(new Animated.Value(0)).current;
+  const cur = list[idx];
+  const toDelete = marks.filter((m) => m.del);
+  const delSize = P.sumSize(toDelete);
+
+  const decide = useCallback(
+    (del: boolean) => {
+      const x = list[idx];
+      if (!x) return;
+      Animated.timing(pan, { toValue: del ? -width : width, duration: 160, useNativeDriver: true }).start(() => {
+        pan.setValue(0);
+        setMarks((m) => [...m, { u: x.u, del, s: x.s }]);
+        setIdx((i) => i + 1);
+      });
+    },
+    [idx, list, width]
+  );
+  const undo = () => {
+    if (!marks.length) return;
+    setMarks((m) => m.slice(0, -1));
+    setIdx((i) => Math.max(0, i - 1));
+  };
+
+  const decideRef = useRef(decide);
+  decideRef.current = decide;
+  const responder = useRef(
+    PanResponder.create({
+      onMoveShouldSetPanResponder: (_, g) => Math.abs(g.dx) > 10 && Math.abs(g.dx) > Math.abs(g.dy),
+      onPanResponderMove: (_, g) => pan.setValue(g.dx),
+      onPanResponderRelease: (_, g) => {
+        if (g.dx < -90) decideRef.current(true);
+        else if (g.dx > 90) decideRef.current(false);
+        else Animated.spring(pan, { toValue: 0, useNativeDriver: true }).start();
+      },
+      onPanResponderTerminate: () => Animated.spring(pan, { toValue: 0, useNativeDriver: true }).start(),
+    })
+  ).current;
+
+  const finish = async () => {
+    const keeps = marks.filter((m) => !m.del).map((m) => m.u);
+    if (keeps.length) onKeep(keeps);
+    if (!toDelete.length) return onClose();
+    setBusy(true);
+    let ok = false;
+    try {
+      ok = await GeoAlarm.cleanTrashMedia(toDelete.map((m) => m.u));
+    } finally {
+      setBusy(false);
+    }
+    if (!ok) return; // the user said no in Android's window – stay here
+    onDeleted(toDelete.map((m) => m.u));
+    Alert.alert('🗑 נמחקו', `${toDelete.length} תמונות (${P.sizeText(delSize)}).\nהן בסל של הטלפון 30 יום.`);
+    onClose();
+  };
+  const close = () => {
+    if (!toDelete.length) {
+      const keeps = marks.filter((m) => !m.del).map((m) => m.u);
+      if (keeps.length) onKeep(keeps);
+      return onClose();
+    }
+    Alert.alert('לצאת?', `סימנת ${toDelete.length} למחיקה.`, [
+      { text: 'ביטול', style: 'cancel' },
+      { text: 'צא בלי למחוק', style: 'destructive', onPress: onClose },
+      { text: '🗑 מחק וצא', onPress: finish },
+    ]);
+  };
+
+  const rotate = pan.interpolate({ inputRange: [-width, 0, width], outputRange: ['-12deg', '0deg', '12deg'] });
+  const delOpacity = pan.interpolate({ inputRange: [-120, -20, 0], outputRange: [1, 0, 0], extrapolate: 'clamp' });
+  const keepOpacity = pan.interpolate({ inputRange: [0, 20, 120], outputRange: [0, 0, 1], extrapolate: 'clamp' });
+
+  return (
+    <Screen
+      title={`👆 אחת-אחת · ${Math.min(idx + 1, list.length)}/${list.length}`}
+      onClose={close}
+      styles={styles}
+      footer={
+        <TouchableOpacity style={[styles.dangerBtn, (!marks.length || busy) && styles.off]} disabled={!marks.length || busy} onPress={finish}>
+          {busy ? (
+            <ActivityIndicator color={styles.dangerBtnText.color} />
+          ) : (
+            <Text style={styles.dangerBtnText}>
+              {toDelete.length ? `סיים ומחק (${toDelete.length} · ${P.sizeText(delSize)})` : '✓ סיים'}
+            </Text>
+          )}
+        </TouchableOpacity>
+      }
+    >
+      <Text style={styles.hint}>החלק שמאלה = מחק, ימינה = השאר. המחיקה קורית רק כשתלחץ "סיים".</Text>
+      {cur ? (
+        <View style={styles.swipeArea}>
+          <Animated.View {...responder.panHandlers} style={[styles.swipeCard, { transform: [{ translateX: pan }, { rotate }] }]}>
+            <Image
+              key={cur.u}
+              source={{ uri: cur.u }}
+              resizeMethod="resize"
+              resizeMode="contain"
+              style={{ width: width - 40, height: height * 0.5 }}
+            />
+            <Text style={styles.swipeInfo}>
+              {dateText(cur.t)} · {P.sizeText(cur.s)}
+            </Text>
+            <Animated.Text style={[styles.stamp, styles.stampDel, { opacity: delOpacity }]}>🗑 מחק</Animated.Text>
+            <Animated.Text style={[styles.stamp, styles.stampKeep, { opacity: keepOpacity }]}>✓ השאר</Animated.Text>
+          </Animated.View>
+          <View style={styles.swipeBtns}>
+            <TouchableOpacity style={[styles.roundBtn, styles.roundDel]} onPress={() => decide(true)}>
+              <Text style={styles.roundText}>🗑</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={[styles.roundBtn, !marks.length && styles.off]} disabled={!marks.length} onPress={undo}>
+              <Text style={styles.roundText}>↩</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={[styles.roundBtn, styles.roundKeep]} onPress={() => decide(false)}>
+              <Text style={styles.roundText}>✓</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      ) : (
+        <Text style={styles.empty}>🎉 עברת על הכול</Text>
+      )}
+    </Screen>
+  );
+}
+
+// ---------------------------------------------------------------- 📥 Downloads / WhatsApp files
+
+const KIND: Record<CleanFile['k'], string> = {
+  apk: '📦 התקנות',
+  doc: '📄 מסמכים',
+  voice: '🎤 הקלטות',
+  video: '🎬 סרטונים',
+  image: '🖼️ תמונות',
+  audio: '🎵 שמע',
+  other: '🗂️ אחר',
+};
+const AREA: Record<CleanFile['a'], string> = { downloads: '📥 הורדות', whatsapp: '💬 וואטסאפ', telegram: '✈️ טלגרם' };
+
+function FilesScreen({ files, onClose, onDeleted }: { files: CleanFile[]; onClose: () => void; onDeleted: () => void }) {
+  const styles = useCleanStyles();
+  const [area, setArea] = useState<CleanFile['a'] | ''>('');
+  const [kind, setKind] = useState<CleanFile['k'] | ''>('');
+  const [sel, setSel] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const list = useMemo(
+    () => files.filter((f) => (!area || f.a === area) && (!kind || f.k === kind)).sort((a, b) => b.s - a.s),
+    [files, area, kind]
+  );
+  const areas = [...new Set(files.map((f) => f.a))];
+  const kinds = [...new Set(files.map((f) => f.k))];
+  const chosen = files.filter((f) => sel.has(f.f));
+  const size = P.sumSize(chosen);
+  const toggle = (p: string) =>
+    setSel((s) => {
+      const n = new Set(s);
+      if (n.has(p)) n.delete(p);
+      else n.add(p);
+      return n;
+    });
+  const del = () =>
+    Alert.alert('🗑 למחוק לצמיתות?', `${chosen.length} קבצים (${P.sizeText(size)}).\nקבצים מחוץ לגלריה לא עוברים לסל – הם נמחקים לגמרי.`, [
+      { text: 'ביטול', style: 'cancel' },
+      {
+        text: 'מחק',
+        style: 'destructive',
+        onPress: async () => {
+          setBusy(true);
+          const n = await GeoAlarm.cleanDeleteFiles(chosen.map((f) => f.f));
+          setBusy(false);
+          setSel(new Set());
+          onDeleted();
+          Alert.alert('🗑 נמחקו', `${n} קבצים.`);
+        },
+      },
+    ]);
+  const chip = (on: boolean, label: string, press: () => void) => (
+    <TouchableOpacity key={label} style={[styles.chip, on && styles.chipOn]} onPress={press}>
+      <Text style={[styles.chipText, on && styles.chipTextOn]}>{label}</Text>
+    </TouchableOpacity>
+  );
+  const allShown = list.length > 0 && list.every((f) => sel.has(f.f));
+  return (
+    <Screen
+      title="📥 הורדות ווואטסאפ"
+      onClose={onClose}
+      styles={styles}
+      footer={
+        <>
+          <TouchableOpacity
+            style={styles.btn}
+            onPress={() =>
+              setSel((s) => {
+                const n = new Set(s);
+                list.forEach((f) => (allShown ? n.delete(f.f) : n.add(f.f)));
+                return n;
+              })
+            }
+          >
+            <Text style={styles.btnText}>{allShown ? '☐ נקה את המוצגים' : '☑ בחר את כל המוצגים'}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={[styles.dangerBtn, (!chosen.length || busy) && styles.off]} disabled={!chosen.length || busy} onPress={del}>
+            {busy ? (
+              <ActivityIndicator color={styles.dangerBtnText.color} />
+            ) : (
+              <Text style={styles.dangerBtnText}>🗑 מחק נבחרים ({chosen.length} · {P.sizeText(size)})</Text>
+            )}
+          </TouchableOpacity>
+        </>
+      }
+    >
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chips} contentContainerStyle={styles.chipsIn}>
+        {chip(!area, 'הכול', () => setArea(''))}
+        {areas.map((a) => chip(area === a, AREA[a], () => setArea(area === a ? '' : a)))}
+      </ScrollView>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chips} contentContainerStyle={styles.chipsIn}>
+        {chip(!kind, 'כל הסוגים', () => setKind(''))}
+        {kinds.map((k) => chip(kind === k, KIND[k], () => setKind(kind === k ? '' : k)))}
+      </ScrollView>
+      <Text style={styles.hint}>
+        {list.length} קבצים · {P.sizeText(P.sumSize(list))} · הגדולים למעלה
+      </Text>
+      <FlatList
+        data={list}
+        keyExtractor={(f) => f.f}
+        contentContainerStyle={styles.content}
+        initialNumToRender={20}
+        renderItem={({ item: f }) => {
+          const on = sel.has(f.f);
+          return (
+            <TouchableOpacity style={[styles.fileRow, on && styles.cellOn]} onPress={() => toggle(f.f)}>
+              <Text style={styles.fileCheck}>{on ? '☑' : '☐'}</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.fileName} numberOfLines={1}>
+                  {f.n}
+                </Text>
+                <Text style={styles.fileSub}>
+                  {KIND[f.k].split(' ')[0]} {P.sizeText(f.s)} · {dateText(f.m)} · {AREA[f.a]}
+                </Text>
+              </View>
+            </TouchableOpacity>
+          );
+        }}
+      />
+    </Screen>
+  );
+}
+
+// ---------------------------------------------------------------- ✉️ Gmail screens
+
+function SendersScreen({ senders, onClose }: { senders: G.Sender[]; onClose: () => void }) {
+  const styles = useCleanStyles();
+  const [list, setList] = useState(senders);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [unsubbed, setUnsubbed] = useState<Set<string>>(new Set());
+  const delAll = (s: G.Sender) =>
+    Alert.alert('🗑 למחוק הכול?', `כל המיילים מ-${s.name} (${s.email}), גם ישנים.\nהם עוברים לאשפה של ג׳ימייל (30 יום).`, [
+      { text: 'ביטול', style: 'cancel' },
+      {
+        text: 'מחק',
+        style: 'destructive',
+        onPress: async () => {
+          setBusy(s.email);
+          try {
+            const n = await G.trashFrom(s.email);
+            setList((l) => l.filter((x) => x.email !== s.email));
+            Alert.alert('🗑 נמחקו', `${n} מיילים מ-${s.name}.`);
+          } catch (e) {
+            Alert.alert('ג׳ימייל', errText(e));
+          } finally {
+            setBusy(null);
+          }
+        },
+      },
+    ]);
+  const unsub = async (s: G.Sender) => {
+    setBusy(s.email);
+    try {
+      const r = await G.unsubscribe(s);
+      if (r === 'done') {
+        setUnsubbed((u) => new Set(u).add(s.email));
+        Alert.alert('🚫 הוסרת', `ביקשתי מ-${s.name} להסיר אותך מהרשימה. זה יכול לקחת כמה ימים.`);
+      } else if (r) {
+        setUnsubbed((u) => new Set(u).add(s.email));
+        await Linking.openURL(r).catch(() => Alert.alert('ג׳ימייל', 'לא הצלחתי לפתוח את קישור ההסרה.'));
+      } else Alert.alert('🚫 הסרה', 'לשולח הזה אין קישור הסרה. אפשר למחוק את כל המיילים שלו.');
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <Screen title="📮 מי ממלא לי את התיבה" onClose={onClose} styles={styles}>
+      <Text style={styles.hint}>לפי 1,000 המיילים האחרונים. "מחק הכול" מוחק גם ישנים יותר מאותו שולח.</Text>
+      <FlatList
+        data={list}
+        keyExtractor={(s) => s.email}
+        contentContainerStyle={styles.content}
+        initialNumToRender={15}
+        ListEmptyComponent={<Text style={styles.empty}>✨ אין שולחים עם יותר ממייל אחד</Text>}
+        renderItem={({ item: s }) => (
+          <View style={styles.senderRow}>
+            <Text style={styles.fileName} numberOfLines={1}>
+              {s.name}
+            </Text>
+            <Text style={styles.fileSub} numberOfLines={1}>
+              {s.count} מיילים · {P.sizeText(s.size)} · {s.email}
+            </Text>
+            <View style={styles.row}>
+              <TouchableOpacity style={[styles.btn, busy === s.email && styles.off]} disabled={!!busy} onPress={() => delAll(s)}>
+                <Text style={[styles.btnText, styles.dangerText]}>🗑 מחק הכול</Text>
+              </TouchableOpacity>
+              {s.unsub ? (
+                <TouchableOpacity
+                  style={[styles.btn, (busy === s.email || unsubbed.has(s.email)) && styles.off]}
+                  disabled={!!busy || unsubbed.has(s.email)}
+                  onPress={() => unsub(s)}
+                >
+                  <Text style={styles.btnText}>{unsubbed.has(s.email) ? '✓ הוסר' : '🚫 הסר מרשימה'}</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+            {busy === s.email ? <ActivityIndicator style={{ marginTop: 6 }} /> : null}
+          </View>
+        )}
+      />
+    </Screen>
+  );
+}
+
+function BigMailsScreen({ mails, onClose }: { mails: G.MailMeta[]; onClose: () => void }) {
+  const styles = useCleanStyles();
+  const [list, setList] = useState(mails);
+  const [sel, setSel] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const chosen = list.filter((m) => sel.has(m.id));
+  const size = chosen.reduce((n, m) => n + m.size, 0);
+  const del = async () => {
+    setBusy(true);
+    try {
+      const n = await G.trashIds(chosen.map((m) => m.id));
+      setList((l) => l.filter((m) => !sel.has(m.id)));
+      setSel(new Set());
+      Alert.alert('🗑 נמחקו', `${n} מיילים (${P.sizeText(size)}). הם באשפה של ג׳ימייל 30 יום.`);
+    } catch (e) {
+      Alert.alert('ג׳ימייל', errText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Screen
+      title="📎 מיילים עם קבצים כבדים"
+      onClose={onClose}
+      styles={styles}
+      footer={
+        <TouchableOpacity style={[styles.dangerBtn, (!chosen.length || busy) && styles.off]} disabled={!chosen.length || busy} onPress={del}>
+          {busy ? (
+            <ActivityIndicator color={styles.dangerBtnText.color} />
+          ) : (
+            <Text style={styles.dangerBtnText}>🗑 מחק נבחרים ({chosen.length} · {P.sizeText(size)})</Text>
+          )}
+        </TouchableOpacity>
+      }
+    >
+      <Text style={styles.hint}>מיילים מעל 5 MB, הגדולים למעלה.</Text>
+      <FlatList
+        data={list}
+        keyExtractor={(m) => m.id}
+        contentContainerStyle={styles.content}
+        ListEmptyComponent={<Text style={styles.empty}>✨ אין מיילים כבדים</Text>}
+        renderItem={({ item: m }) => {
+          const on = sel.has(m.id);
+          return (
+            <TouchableOpacity
+              style={[styles.fileRow, on && styles.cellOn]}
+              onPress={() =>
+                setSel((s) => {
+                  const n = new Set(s);
+                  if (n.has(m.id)) n.delete(m.id);
+                  else n.add(m.id);
+                  return n;
+                })
+              }
+            >
+              <Text style={styles.fileCheck}>{on ? '☑' : '☐'}</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.fileName} numberOfLines={1}>
+                  {m.subject || '(בלי נושא)'}
+                </Text>
+                <Text style={styles.fileSub} numberOfLines={1}>
+                  {P.sizeText(m.size)} · {dateText(m.date)} · {m.name}
+                </Text>
+              </View>
+            </TouchableOpacity>
+          );
+        }}
+      />
+    </Screen>
+  );
+}
+
+// ---------------------------------------------------------------- the pane
+
+export default function CleanPane() {
+  const styles = useCleanStyles();
+  const [storage, setStorage] = useState(() => GeoAlarm.phoneStorage());
+  const refreshStorage = () => setStorage(GeoAlarm.phoneStorage());
+
+  // phone
+  const [perm, setPerm] = useState<'all' | 'partial' | 'denied' | null>(null);
+  const [photos, setPhotos] = useState<P.Photo[] | null>(null);
+  const [videos, setVideos] = useState<CleanMedia[]>([]);
+  const [dupes, setDupes] = useState<CleanMedia[][]>([]);
+  const [kept, setKept] = useState<Set<string>>(new Set());
+  const [prog, setProg] = useState<string | null>(null);
+  const stopRef = useRef(false);
+  const [open, setOpen] = useState<string | null>(null);
+  const [swipeList, setSwipeList] = useState<CleanMedia[] | null>(null);
+  const [allFiles, setAllFiles] = useState(() => GeoAlarm.hasAllFilesAccess());
+  const [files, setFiles] = useState<CleanFile[] | null>(null);
+  const [filesOpen, setFilesOpen] = useState(false);
+
+  // gmail
+  const [gOn, setGOn] = useState(() => G.gmailConnected());
+  const [gProg, setGProg] = useState<string | null>(null);
+  const [senders, setSenders] = useState<G.Sender[] | null>(null);
+  const [big, setBig] = useState<G.MailMeta[] | null>(null);
+  const [oldCounts, setOldCounts] = useState<Record<string, number>>({});
+
+  useEffect(() => {
+    P.loadKept().then(setKept);
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'active') {
+        setAllFiles(GeoAlarm.hasAllFilesAccess());
+        refreshStorage();
+      }
+    });
+    return () => sub.remove();
+  }, []);
+
+  const loadOld = useCallback(async () => {
+    const out: Record<string, number> = {};
+    try {
+      for (const g of G.OLD_GROUPS) out[g.key] = await G.countEstimate(g.q);
+      setOldCounts(out);
+    } catch (e) {
+      Alert.alert('ג׳ימייל', errText(e));
+    }
+  }, []);
+  useEffect(() => {
+    if (gOn) loadOld();
+  }, [gOn]);
+
+  const scan = async () => {
+    const p = await P.askMediaPermission();
+    setPerm(p);
+    if (p === 'denied') {
+      Alert.alert('📱 גישה לתמונות', 'בלי גישה לתמונות ולסרטונים אי אפשר לבדוק את הגלריה.', [
+        { text: 'סגור', style: 'cancel' },
+        { text: 'פתח הגדרות', onPress: () => Linking.openSettings() },
+      ]);
+      return;
+    }
+    stopRef.current = false;
+    setProg('קורא את הגלריה…');
+    try {
+      const [imgs, vids] = await Promise.all([GeoAlarm.cleanMedia('image'), GeoAlarm.cleanMedia('video')]);
+      setVideos(vids);
+      const analysed = await P.analysePhotos(
+        imgs,
+        (d, t) => setProg(t ? `בודק תמונות… ${d} / ${t}` : 'בודק תמונות…'),
+        () => stopRef.current
+      );
+      setPhotos(analysed);
+      setProg('מחפש כפולים…');
+      setDupes(await P.duplicateGroups([...imgs, ...vids], kept));
+    } catch (e) {
+      Alert.alert('🧹 ניקוי', errText(e));
+    } finally {
+      setProg(null);
+    }
+  };
+
+  const removeMedia = (uris: string[]) => {
+    const s = new Set(uris);
+    setPhotos((l) => l && l.filter((x) => !s.has(x.u)));
+    setVideos((l) => l.filter((x) => !s.has(x.u)));
+    setDupes((d) => d.map((g) => g.filter((x) => !s.has(x.u))).filter((g) => g.length > 1));
+    refreshStorage();
+  };
+  const keep = (uris: string[]) => {
+    P.addKept(uris);
+    setKept((k) => new Set([...k, ...uris]));
+  };
+
+  // categories (recomputed after every delete / keep)
+  const cats = useMemo<Cat[]>(() => {
+    if (!photos) return [];
+    const similar = P.similarGroups(photos, kept);
+    const dup = dupes.map((g) => g.filter((x) => !kept.has(x.u))).filter((g) => g.length > 1);
+    const blurry = P.blurryPhotos(photos, kept);
+    const shots = photos.filter((x) => P.isScreenshot(x) && !kept.has(x.u)).sort((a, b) => b.t - a.t);
+    const vids = videos.filter((x) => x.s >= BIG_VIDEO && !kept.has(x.u)).sort((a, b) => b.s - a.s);
+    const bestU = (g: CleanMedia[]) => P.bestOf(g as P.Photo[])?.u;
+    return [
+      {
+        key: 'similar',
+        title: '👯 תמונות דומות',
+        hint: 'תמונות שצולמו כמעט אותו דבר. מסומנות כולן חוץ מהטובה (⭐). לחיצה מסמנת/מבטלת, לחיצה ארוכה מגדילה.',
+        groups: similar,
+        pre: (all) => all.flatMap((g) => g.filter((x) => x.u !== bestU(g)).map((x) => x.u)),
+        best: bestU,
+      },
+      {
+        key: 'dupes',
+        title: '📑 כפולים',
+        hint: 'אותו קובץ בדיוק פעמיים ויותר. מסומנים כולם חוץ מהראשון.',
+        groups: dup,
+        pre: (all) => all.flatMap((g) => g.slice(1).map((x) => x.u)),
+      },
+      {
+        key: 'blurry',
+        title: '🌫️ מטושטשות וכהות',
+        hint: 'תמונות מטושטשות או כמעט שחורות. כדאי להציץ לפני שמוחקים (לחיצה ארוכה).',
+        items: blurry,
+        pre: () => [],
+      },
+      { key: 'shots', title: '📸 צילומי מסך', hint: 'כל צילומי המסך, החדשים למעלה.', items: shots, pre: () => [] },
+      { key: 'videos', title: '🎬 סרטונים כבדים', hint: 'סרטונים מעל 30 MB, הכבדים למעלה.', items: vids, pre: () => [] },
+    ];
+  }, [photos, videos, dupes, kept]);
+
+  const freeable = (c: Cat) =>
+    c.key === 'similar'
+      ? (c.groups ?? []).reduce((n, g) => n + P.sumSize(g) - (g.find((x) => x.u === c.best?.(g))?.s ?? 0), 0)
+      : c.key === 'dupes'
+      ? (c.groups ?? []).reduce((n, g) => n + P.sumSize(g.slice(1)), 0)
+      : P.sumSize(c.items ?? []);
+  const countOf = (c: Cat) => (c.groups ? c.groups.reduce((n, g) => n + g.length, 0) : c.items?.length ?? 0);
+  const totalFree = cats.filter((c) => c.key === 'similar' || c.key === 'dupes').reduce((n, c) => n + freeable(c), 0);
+
+  const openSwipe = () => {
+    if (!photos) return;
+    const first: CleanMedia[] = [];
+    const seen = new Set<string>();
+    const add = (x: CleanMedia) => {
+      if (!seen.has(x.u) && !kept.has(x.u)) {
+        seen.add(x.u);
+        first.push(x);
+      }
+    };
+    const sim = cats.find((c) => c.key === 'similar');
+    sim?.groups?.forEach((g) => g.forEach((x) => x.u !== sim.best?.(g) && add(x)));
+    cats.find((c) => c.key === 'blurry')?.items?.forEach(add);
+    cats.find((c) => c.key === 'shots')?.items?.forEach(add);
+    [...photos].sort((a, b) => b.t - a.t).forEach(add);
+    setSwipeList(first);
+  };
+
+  const loadFiles = async () => {
+    setProg('קורא קבצים…');
+    try {
+      setFiles(await GeoAlarm.cleanFiles());
+    } finally {
+      setProg(null);
+    }
+  };
+  const openFiles = async () => {
+    if (!allFiles) {
+      Alert.alert(
+        '📥 הורדות ווואטסאפ',
+        'כדי לראות קבצים מחוץ לגלריה (הורדות, הקלטות ומסמכים מוואטסאפ) אנדרואיד דורש "גישה לכל הקבצים". במסך שייפתח – הדלק את המתג לאפליקציה וחזור.',
+        [
+          { text: 'ביטול', style: 'cancel' },
+          { text: 'פתח הגדרה', onPress: () => GeoAlarm.openAllFilesAccess() },
+        ]
+      );
+      return;
+    }
+    await loadFiles();
+    setFilesOpen(true);
+  };
+
+  // gmail actions
+  const gRun = async (label: string, fn: (p: (t: string) => void) => Promise<void>) => {
+    setGProg(label);
+    try {
+      await fn(setGProg);
+    } catch (e) {
+      Alert.alert('ג׳ימייל', errText(e));
+    } finally {
+      setGProg(null);
+    }
+  };
+  const connect = () =>
+    gRun('מתחבר…', async () => {
+      await G.connectGmail();
+      setGOn(G.gmailConnected());
+    });
+  const scanSenders = () =>
+    gRun('קורא מיילים…', async (p) => setSenders(await G.topSenders(1000, (d, t) => p(`קורא מיילים… ${d} / ${t}`))));
+  const scanBig = () => gRun('מחפש מיילים כבדים…', async (p) => setBig(await G.bigMails(5, (d, t) => p(`קורא… ${d} / ${t}`))));
+  const delOld = (g: (typeof G.OLD_GROUPS)[number]) =>
+    Alert.alert(`🗑 ${g.label}`, `למחוק את כל המיילים הישנים בקטגוריה (≈${oldCounts[g.key] ?? 0})?\nמיילים עם כוכב לא נמחקים. הכול עובר לאשפה של ג׳ימייל (30 יום).`, [
+      { text: 'ביטול', style: 'cancel' },
+      {
+        text: 'מחק',
+        style: 'destructive',
+        onPress: () =>
+          gRun('מוצא מיילים…', async (p) => {
+            const ids = await G.listIds(g.q, 50000);
+            const n = await G.trashIds(ids, (d) => p(`מוחק… ${d} / ${ids.length}`));
+            setOldCounts((c) => ({ ...c, [g.key]: 0 }));
+            Alert.alert('🗑 נמחקו', `${n} מיילים.`);
+          }),
+      },
+    ]);
+
+  const used = storage.total - storage.free;
+  const frac = storage.total ? Math.min(1, used / storage.total) : 0;
+  const openCat = cats.find((c) => c.key === open);
+
+  const row = (icon: string, title: string, sub: string, onPress: () => void, disabled = false) => (
+    <TouchableOpacity key={title} style={[styles.catRow, disabled && styles.off]} disabled={disabled} onPress={onPress}>
+      <Text style={styles.catIcon}>{icon}</Text>
+      <View style={{ flex: 1 }}>
+        <Text style={styles.catTitle}>{title}</Text>
+        <Text style={styles.catSub}>{sub}</Text>
+      </View>
+      <Text style={styles.chev}>‹</Text>
+    </TouchableOpacity>
+  );
+
+  return (
+    <ScrollView contentContainerStyle={styles.pane} keyboardShouldPersistTaps="handled">
+      {/* storage */}
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>💾 אחסון בטלפון</Text>
+        <View style={styles.bar}>
+          <View style={[styles.barFill, { width: `${Math.round(frac * 100)}%` }]} />
+        </View>
+        <Text style={styles.catSub}>
+          תפוס {P.sizeText(used)} מתוך {P.sizeText(storage.total)} · פנוי {P.sizeText(storage.free)}
+        </Text>
+        {totalFree > 0 ? <Text style={styles.freeText}>✨ אפשר לפנות בערך {P.sizeText(totalFree)} מתמונות דומות וכפולות</Text> : null}
+      </View>
+
+      {/* phone */}
+      <Text style={styles.section}>📱 הטלפון</Text>
+      {prog ? (
+        <View style={styles.card}>
+          <View style={styles.progRow}>
+            <ActivityIndicator />
+            <Text style={styles.catSub}>{prog}</Text>
+          </View>
+          <TouchableOpacity style={styles.btn} onPress={() => (stopRef.current = true)}>
+            <Text style={styles.btnText}>⏹ עצור</Text>
+          </TouchableOpacity>
+        </View>
+      ) : !photos ? (
+        <View style={styles.card}>
+          <TouchableOpacity style={styles.bigBtn} onPress={scan}>
+            <Text style={styles.bigBtnText}>🔍 סרוק תמונות וסרטונים</Text>
+          </TouchableOpacity>
+          <Text style={styles.catSub}>הכול נבדק בטלפון עצמו, שום דבר לא נשלח. סריקה ראשונה יכולה לקחת כמה דקות, אחר כך מהירה.</Text>
+        </View>
+      ) : (
+        <>
+          {perm === 'partial' ? (
+            <TouchableOpacity style={styles.warn} onPress={() => Linking.openSettings()}>
+              <Text style={styles.warnText}>⚠️ נתת גישה רק לחלק מהתמונות. לחץ כאן ובחר "אפשר הכול" כדי לבדוק את כולן.</Text>
+            </TouchableOpacity>
+          ) : null}
+          {cats.map((c) => {
+            const n = countOf(c);
+            const groups = c.groups ? ` ב-${c.groups.length} קבוצות` : '';
+            return row(
+              c.title.split(' ')[0],
+              c.title.split(' ').slice(1).join(' '),
+              n ? `${n}${groups} · אפשר לפנות ${P.sizeText(freeable(c))}` : '✨ אין',
+              () => setOpen(c.key),
+              !n
+            );
+          })}
+          <TouchableOpacity style={styles.bigBtn} onPress={openSwipe}>
+            <Text style={styles.bigBtnText}>👆 עבור על התמונות אחת-אחת</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.linkBtn} onPress={scan}>
+            <Text style={styles.linkText}>🔄 סרוק שוב</Text>
+          </TouchableOpacity>
+        </>
+      )}
+      {row(
+        '📥',
+        'הורדות ווואטסאפ',
+        !allFiles
+          ? 'צריך "גישה לכל הקבצים" – לחץ להסבר'
+          : files
+          ? `${files.length} קבצים · ${P.sizeText(P.sumSize(files))}`
+          : 'קבצים שהורדת, הקלטות ומסמכים מוואטסאפ וטלגרם',
+        openFiles,
+        !!prog
+      )}
+
+      {/* gmail */}
+      <Text style={styles.section}>✉️ ג׳ימייל</Text>
+      {gProg ? (
+        <View style={[styles.card, styles.progRow]}>
+          <ActivityIndicator />
+          <Text style={styles.catSub}>{gProg}</Text>
+        </View>
+      ) : null}
+      {!gOn ? (
+        <View style={styles.card}>
+          <TouchableOpacity style={[styles.bigBtn, !!gProg && styles.off]} disabled={!!gProg} onPress={connect}>
+            <Text style={styles.bigBtnText}>✉️ התחבר לג׳ימייל</Text>
+          </TouchableOpacity>
+          <Text style={styles.catSub}>
+            גוגל תציג "האפליקציה לא אומתה" → מתקדם → המשך. המיילים נקראים רק בטלפון, ומחיקה עוברת לאשפה של ג׳ימייל (30 יום).
+          </Text>
+        </View>
+      ) : (
+        <>
+          {row('📮', 'מי ממלא לי את התיבה', senders ? `${senders.length} שולחים · לחץ לרשימה` : 'השולחים הכי תכופים, מחיקה של הכול והסרה מרשימות', () =>
+            senders ? setOpen('senders') : scanSenders().then(() => setOpen('senders')), !!gProg
+          )}
+          {row('📎', 'מיילים עם קבצים כבדים', big ? `${big.length} מיילים מעל 5 MB` : 'מיילים מעל 5 MB', () =>
+            big ? setOpen('big') : scanBig().then(() => setOpen('big')), !!gProg
+          )}
+          <Text style={styles.subSection}>🗓️ מיילים ישנים</Text>
+          {G.OLD_GROUPS.map((g) => (
+            <View key={g.key} style={styles.oldRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.catTitle}>{g.label}</Text>
+                <Text style={styles.catSub}>
+                  {oldCounts[g.key] === undefined ? '…' : oldCounts[g.key] ? `≈ ${oldCounts[g.key]} מיילים` : '✨ אין'} ·{' '}
+                  {g.key === 'updates' ? 'מעל שנתיים' : 'מעל שנה'}
+                </Text>
+              </View>
+              <TouchableOpacity style={[styles.smallBtn, (!oldCounts[g.key] || !!gProg) && styles.off]} disabled={!oldCounts[g.key] || !!gProg} onPress={() => delOld(g)}>
+                <Text style={[styles.btnText, styles.dangerText]}>🗑 מחק</Text>
+              </TouchableOpacity>
+            </View>
+          ))}
+        </>
+      )}
+
+      {openCat ? <MediaScreen cat={openCat} onClose={() => setOpen(null)} onDeleted={removeMedia} onKeep={keep} /> : null}
+      {swipeList ? <SwipeScreen list={swipeList} onClose={() => setSwipeList(null)} onDeleted={removeMedia} onKeep={keep} /> : null}
+      {filesOpen && files ? <FilesScreen files={files} onClose={() => setFilesOpen(false)} onDeleted={loadFiles} /> : null}
+      {open === 'senders' && senders ? <SendersScreen senders={senders} onClose={() => setOpen(null)} /> : null}
+      {open === 'big' && big ? <BigMailsScreen mails={big} onClose={() => setOpen(null)} /> : null}
+    </ScrollView>
+  );
+}
+
+// ---------------------------------------------------------------- styles
+
+const makeStyles = (c: Palette) => {
+  const white = c.dark ? c.text : c.card; // text on red / dark overlay
+  return {
+  pane: { padding: 16, paddingTop: 4, paddingBottom: 90, gap: 8 },
+  root: { flex: 1, backgroundColor: c.bg },
+  header: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 12,
+    padding: 12,
+    backgroundColor: c.card,
+    borderBottomWidth: 0.5,
+    borderBottomColor: c.border,
+  },
+  hBtn: { fontSize: 22, color: c.text, fontWeight: '800' as const },
+  hTitle: { flex: 1, fontSize: 16, fontWeight: '800' as const, color: c.text },
+  hint: { fontSize: 13, color: c.muted, paddingHorizontal: 14, paddingTop: 10, lineHeight: 19 },
+  empty: { fontSize: 16, color: c.muted, textAlign: 'center' as const, marginTop: 40 },
+  content: { padding: 12, paddingBottom: 30 },
+  footer: { padding: 12, gap: 8, backgroundColor: c.card, borderTopWidth: 0.5, borderTopColor: c.border },
+  row: { flexDirection: 'row' as const, gap: 8 },
+  btn: {
+    flex: 1,
+    minHeight: 42,
+    paddingHorizontal: 8,
+    borderRadius: 12,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+    backgroundColor: c.bg,
+    borderWidth: 1,
+    borderColor: c.border,
+  },
+  smallBtn: {
+    minHeight: 38,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+    borderWidth: 1,
+    borderColor: c.border,
+    backgroundColor: c.bg,
+  },
+  btnText: { fontSize: 13.5, fontWeight: '700' as const, color: c.text, textAlign: 'center' as const },
+  dangerText: { color: c.danger },
+  off: { opacity: 0.45 },
+  bigBtn: {
+    backgroundColor: c.accent,
+    minHeight: 48,
+    borderRadius: 14,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+    paddingHorizontal: 10,
+  },
+  bigBtnText: { color: c.onAccent, fontSize: 16, fontWeight: '800' as const },
+  dangerBtn: {
+    backgroundColor: c.danger,
+    minHeight: 48,
+    borderRadius: 14,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+    paddingHorizontal: 10,
+  },
+  dangerBtnText: { color: white, fontSize: 15.5, fontWeight: '800' as const },
+  linkBtn: { alignSelf: 'center' as const, padding: 6 },
+  linkText: { color: c.link, fontSize: 14, fontWeight: '700' as const },
+  card: { backgroundColor: c.card, borderRadius: 16, borderWidth: 1, borderColor: c.cardEdge, padding: 14, gap: 10 },
+  cardTitle: { fontSize: 16, fontWeight: '800' as const, color: c.text },
+  bar: { height: 12, borderRadius: 6, backgroundColor: c.subtle2, overflow: 'hidden' as const },
+  barFill: { height: 12, borderRadius: 6, backgroundColor: c.accent },
+  freeText: { fontSize: 14, fontWeight: '700' as const, color: c.okText },
+  section: { fontSize: 18, fontWeight: '800' as const, color: c.text, marginTop: 12 },
+  subSection: { fontSize: 15, fontWeight: '800' as const, color: c.text2, marginTop: 6 },
+  catRow: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 12,
+    backgroundColor: c.card,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: c.cardEdge,
+    padding: 12,
+  },
+  oldRow: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 10,
+    backgroundColor: c.card,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: c.cardEdge,
+    padding: 12,
+  },
+  catIcon: { fontSize: 26 },
+  catTitle: { fontSize: 15.5, fontWeight: '700' as const, color: c.text },
+  catSub: { fontSize: 13, color: c.muted, lineHeight: 18 },
+  chev: { fontSize: 22, color: c.muted },
+  progRow: { flexDirection: 'row' as const, alignItems: 'center' as const, gap: 10 },
+  warn: { backgroundColor: c.warnBg, borderRadius: 12, padding: 10 },
+  warnText: { color: c.warnText, fontSize: 13.5, lineHeight: 19 },
+  group: { marginBottom: 16 },
+  groupHead: { fontSize: 13, color: c.text2, fontWeight: '700' as const, marginBottom: 6 },
+  grid: { flexDirection: 'row' as const, flexWrap: 'wrap' as const, gap: 8 },
+  cell: { padding: 3, borderRadius: 10, borderWidth: 2, borderColor: 'transparent', backgroundColor: c.card },
+  cellOn: { borderColor: c.danger, backgroundColor: c.dangerSoft },
+  thumbEmpty: { backgroundColor: c.subtle2 },
+  badgeRow: { flexDirection: 'row' as const, justifyContent: 'space-between' as const, marginTop: 2 },
+  cellSize: { fontSize: 11, color: c.text2 },
+  bestTag: { fontSize: 11, color: c.okText, fontWeight: '800' as const },
+  check: {
+    position: 'absolute' as const,
+    top: 6,
+    left: 6,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: 2,
+    borderColor: c.card,
+    backgroundColor: c.overlay,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+  },
+  checkOn: { backgroundColor: c.danger },
+  checkText: { color: white, fontWeight: '900' as const, fontSize: 13 },
+  moreBtn: { padding: 12, alignItems: 'center' as const },
+  previewBg: { flex: 1, backgroundColor: c.overlay, alignItems: 'center' as const, justifyContent: 'center' as const, gap: 12 },
+  previewText: { color: white, fontSize: 13, paddingHorizontal: 16, textAlign: 'center' as const },
+  swipeArea: { flex: 1, alignItems: 'center' as const, justifyContent: 'center' as const, gap: 18 },
+  swipeCard: { backgroundColor: c.card, borderRadius: 18, borderWidth: 1, borderColor: c.cardEdge, padding: 10, alignItems: 'center' as const },
+  swipeInfo: { fontSize: 13, color: c.text2, marginTop: 6 },
+  stamp: {
+    position: 'absolute' as const,
+    top: 24,
+    fontSize: 24,
+    fontWeight: '900' as const,
+    paddingHorizontal: 12,
+    paddingVertical: 4,
+    borderRadius: 10,
+    borderWidth: 3,
+    overflow: 'hidden' as const,
+  },
+  stampDel: { right: 20, color: c.danger, borderColor: c.danger, backgroundColor: c.card },
+  stampKeep: { left: 20, color: c.success, borderColor: c.success, backgroundColor: c.card },
+  swipeBtns: { flexDirection: 'row' as const, gap: 28 },
+  roundBtn: {
+    width: 62,
+    height: 62,
+    borderRadius: 31,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+    backgroundColor: c.card,
+    borderWidth: 2,
+    borderColor: c.border,
+  },
+  roundDel: { borderColor: c.danger },
+  roundKeep: { borderColor: c.success },
+  roundText: { fontSize: 26, color: c.text },
+  chips: { flexGrow: 0, marginTop: 8 },
+  chipsIn: { paddingHorizontal: 12, gap: 8 },
+  chip: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 16, backgroundColor: c.subtle, borderWidth: 1, borderColor: c.border },
+  chipOn: { backgroundColor: c.accent, borderColor: c.accent },
+  chipText: { fontSize: 13.5, color: c.text, fontWeight: '600' as const },
+  chipTextOn: { color: c.onAccent },
+  fileRow: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 10,
+    padding: 10,
+    borderRadius: 12,
+    borderWidth: 2,
+    borderColor: 'transparent',
+    backgroundColor: c.card,
+    marginBottom: 6,
+  },
+  fileCheck: { fontSize: 20, color: c.text },
+  fileName: { fontSize: 14.5, fontWeight: '700' as const, color: c.text },
+  fileSub: { fontSize: 12.5, color: c.muted, marginTop: 2 },
+  senderRow: { backgroundColor: c.card, borderRadius: 14, borderWidth: 1, borderColor: c.cardEdge, padding: 12, marginBottom: 8, gap: 6 },
+};
+};

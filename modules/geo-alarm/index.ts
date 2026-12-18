@@ -106,6 +106,36 @@ export interface MoveResult {
   error?: string;
 }
 
+/** 1.56.0: a photo / video in the gallery (cleaner). t = taken, m = modified (ms), p = folder path, d = video ms. */
+export interface CleanMedia {
+  u: string;
+  i: number;
+  n: string;
+  s: number;
+  t: number;
+  m: number;
+  w: number;
+  h: number;
+  p: string;
+  d?: number;
+}
+/** h = similarity hash (hex), b = sharpness (low = blurry), l = brightness 0–255, x = couldn't read */
+export interface CleanAnalysis {
+  u: string;
+  h?: string;
+  b?: number;
+  l?: number;
+  x?: number;
+}
+export interface CleanFile {
+  f: string;
+  n: string;
+  s: number;
+  m: number;
+  k: 'apk' | 'doc' | 'voice' | 'video' | 'image' | 'audio' | 'other';
+  a: 'downloads' | 'whatsapp' | 'telegram';
+}
+
 export interface DocEntry {
   uri: string;
   name: string;
@@ -339,6 +369,16 @@ type GeoAlarmNative = {
   uploadToSession(src: string, sessionUrl: string, mime: string): Promise<{ status: number; body: string }>;
   protectPdf(src: string, password: string, name: string): Promise<string | null>;
   pdfKeepPages(src: string, pages: number[], dest: string | null): Promise<string | null>;
+  phoneStorage(): { total: number; free: number };
+  cleanMedia(kind: string): Promise<string>;
+  cleanAnalyze(uris: string[]): Promise<string>;
+  cleanFingerprints(uris: string[]): Promise<Record<string, string>>;
+  cleanThumb(uri: string, px: number): Promise<string | null>;
+  hasAllFilesAccess(): boolean;
+  openAllFilesAccess(): void;
+  cleanFiles(): Promise<string>;
+  cleanDeleteFiles(paths: string[]): Promise<number>;
+  cleanTrashMedia(uris: string[]): Promise<boolean>;
   watermarkDoc(src: string, mime: string, text: string, name: string): Promise<{ uri: string; mime: string } | null>;
   setFullBrightness(on: boolean): void;
   setDocShortcuts(items: string[][]): void;
@@ -615,6 +655,60 @@ export const GeoAlarm = {
       return native ? await native.protectPdf(src, password, name) : null;
     } catch {
       return null;
+    }
+  },
+  // ---------- 1.56.0: 🧹 cleaning the phone ----------
+  phoneStorage: () => safe(() => native!.phoneStorage(), { total: 0, free: 0 }),
+  cleanMedia: async (kind: 'image' | 'video'): Promise<CleanMedia[]> => {
+    try {
+      return native ? JSON.parse(await native.cleanMedia(kind)) : [];
+    } catch {
+      return [];
+    }
+  },
+  cleanAnalyze: async (uris: string[]): Promise<CleanAnalysis[]> => {
+    try {
+      return native ? JSON.parse(await native.cleanAnalyze(uris)) : [];
+    } catch {
+      return [];
+    }
+  },
+  cleanFingerprints: async (uris: string[]): Promise<Record<string, string>> => {
+    try {
+      return native ? await native.cleanFingerprints(uris) : {};
+    } catch {
+      return {};
+    }
+  },
+  cleanThumb: async (uri: string, px: number): Promise<string | null> => {
+    try {
+      return native ? await native.cleanThumb(uri, px) : null;
+    } catch {
+      return null;
+    }
+  },
+  hasAllFilesAccess: () => safe(() => native!.hasAllFilesAccess(), false),
+  openAllFilesAccess: () => safe(() => native!.openAllFilesAccess(), undefined),
+  cleanFiles: async (): Promise<CleanFile[]> => {
+    try {
+      return native ? JSON.parse(await native.cleanFiles()) : [];
+    } catch {
+      return [];
+    }
+  },
+  cleanDeleteFiles: async (paths: string[]): Promise<number> => {
+    try {
+      return native ? await native.cleanDeleteFiles(paths) : 0;
+    } catch {
+      return 0;
+    }
+  },
+  /** Photos / videos to the phone's trash; Android shows one confirmation. True when the user allowed it. */
+  cleanTrashMedia: async (uris: string[]): Promise<boolean> => {
+    try {
+      return native ? await native.cleanTrashMedia(uris) : false;
+    } catch {
+      return false;
     }
   },
   /** 1.51.0: a PDF with only these pages (0-based, in this order). dest = write into that document; null = new file. */
