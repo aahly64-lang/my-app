@@ -88,3 +88,39 @@ b1a17dcf135e193b24aa41b7dc72e175dd49fe5369be44c1b60feccefd66cac8.
 Android package com.avi.personalboard.transitpreview, version 0.2.0, code 2.
 Verified v2 signing certificate matches 0.1.0. Checked for native date/time picker classes in
 the packaged DEX, and confirmed the bundled schedule digest. The device upgrade is untested.
+
+## 0.3.0 inline search and one transfer between nearby stops
+
+For 338e46b0, 3 Python tests, 9 query tests including the national snapshot, both
+TypeScript checks, the mounted screen test and Android JS export passed locally.
+The screen test simulates native controls. It covers tapping each endpoint, requesting
+focus, choosing the next empty endpoint, rejecting duplicate stops, cancelling,
+retaining time and swapping direction. Test the soft keyboard and scrolling on Android.
+
+A separate local replay of the reported Sunday morning query went from zero results
+to four suggestions. It included an exact final stop and an earlier nearby drop-off.
+Checked direct-only suppression and recovery, editing both fields, opening the
+second line and returning. Cross-checked two journeys against the original GTFS trip,
+calendar and stop_times rows. All 13 SQL statement results matched Expo SQLite 3.45.3
+with numeric arguments bound as doubles. In a local sample of 130 searches across
+13 pairs and 10 times, 71 returned options. All 249 suggestions passed independent
+checks for active service, chronological order, pickup, drop-off, distances, transfer
+buffers and the six-hour horizon. These checks do not measure coverage or walkability.
+
+The new fallback runs only after both the exact planner and nearby direct search return
+no options and direct-only is off. Each side uses the selected stop plus up to 16 candidates
+within 300 m or one third of the trip distance, whichever is smaller, and up to 1,800
+timed events. The search allows 120 seconds plus one second per straight-line metre
+before boarding at a different origin. The transfer minimum is five minutes at the same
+stop or ten minutes plus one second per straight-line metre for gaps up to 300 m. The
+maximum is 45 minutes. These are search heuristics, not verified walking times. Show
+up to four distinct onward trips, keeping a match for the requested destination if
+available among ranked candidates. Arrival refers to the displayed alighting stop.
+
+[Preview build 50352988943](https://github.com/aahly64-lang/my-app/actions/runs/50352988943) passed.
+Archive and APK digests verified against GitHub. APK SHA-256
+79dc4a3694295c0d9220f33cc50473013502715a1cb4511589e3e09ee12ea28e.
+Package com.avi.personalboard.transitpreview, version 0.3.0, code 3. Verified the
+Android v2 test certificate matches 0.2.0, no new permissions, both ARM architectures,
+the bundled database SHA-256 and the presence of the new inline search and transfer
+strings in the packaged JS. No test on a physical phone or emulator for this version yet.
