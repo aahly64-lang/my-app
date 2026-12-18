@@ -34,3 +34,25 @@ CHECK_MOT=1 node --test transit/tests/queries.test.mjs
 
 החיפוש מחזיר עד 12 אפשרויות בטווח שש שעות לפי שעת הגעה. ההחלפה היא באותו מזהה תחנה,
 עם המתנה של 5 עד 45 דקות. זהו חיפוש מוגבל שיכול להחמיץ חלופות, ללא הליכה או אימות אפשרות המעבר בשטח.
+
+## תצוגה מבודדת באנדרואיד
+
+נדרשים מאגר שהופק בשלב הקודם ו־Node 24. מתיקיית הפרויקט
+
+```sh
+preview=$(python3 transit/tools/preview.py)
+cd "$preview"
+npm install --ignore-scripts --no-fund --no-audit
+npm run check
+npm test
+npm run bundle
+template=$(npm pack --silent expo-template-bare-minimum@52.0.79)
+CI=1 npx expo prebuild --platform android --no-install --template "./$template"
+# Standalone test package on a configured Android build host
+cd android
+./gradlew assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a,armeabi-v7a
+```
+
+הסקריפט יוצר תיקייה זמנית עם עותק של מסך התחבורה וערכת הצבעים. בהתקנה חדשה יש להריץ שוב כדי לאסוף את השינויים.
+חבילת הניסוי מסומנת com.avi.personalboard.transitpreview. אין להשתמש בחתימת הבדיקה להפצת ייצור.
+גרסת הניסוי מכילה לוח סטטי. רענון הנתונים נעשה בבנייה חוזרת. אין שימוש במפתחות של האפליקציה.

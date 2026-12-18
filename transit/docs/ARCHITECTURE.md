@@ -28,3 +28,9 @@ request-only services, and transfers on a first pattern already serving the dest
 It considers up to 100 one-transfer candidates, consolidates duplicate run pairs and removes
 changes dominated by a direct ride. Return at most 12 options ordered by scheduled arrival.
 No guarantee of optimality, transfer accessibility, disruption coverage, or actual operation.
+
+TransitPane receives a read-only Reader. Expo SQLite and its asset import live only in preview/index.js.
+tools/preview.py assembles a clean Expo project outside the checkout, copying the app's theme and compiler settings.
+The packaged asset uses a content-derived database filename. Production refresh will need retirement
+of old snapshots. Favorites retain stop ID + code locally. Location is requested only on explicit tap.
+No location is sent to a transit server. Native location providers depend on device settings.

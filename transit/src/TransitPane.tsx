@@ -1,0 +1,764 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  BackHandler,
+  Keyboard,
+  Pressable,
+  ScrollView,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import Feather from '@expo/vector-icons/Feather';
+import * as Location from 'expo-location';
+import { useTheme, useThemedStyles } from '../../src/theme';
+import { styles } from './styles';
+import * as q from './queries';
+import type { Reader, Schedule, Stop, Route, Ride, Journey } from './queries';
+
+type Icon = React.ComponentProps<typeof Feather>['name'];
+type Props = { db: Reader; active?: boolean };
+type Pick = 'station' | 'from' | 'to';
+type Station = Stop & { meters?: number };
+const savedKey = 'transit.favoriteStops.v1';
+const serviceName = (r: PickLine) => r.line || (r.mode === 2 ? 'רכבת' : 'קו');
+type PickLine = { line: string; mode: number };
+const stopText = (s: Stop) => [s.city, s.code && 'תחנה ' + s.code].filter(Boolean).join('  ·  ');
+const displayDate = (d: string) => d.split('-').reverse().join('/');
+const routeText = (name: string) => name.replace(/-\d+[^-]*$/, '').replace('<->', '  ←  ');
+function useRead<T>(load: () => Promise<T>, deps: React.DependencyList, delay = 0) {
+  const [result, set] = useState<{ key?: React.DependencyList; value?: T; error?: boolean }>({});
+  useEffect(() => {
+    let current = true;
+
+    const token = setTimeout(() => {
+      load().then(
+        (value) => {
+          if (current) set({ key: deps, value });
+        },
+        () => {
+          if (current) set({ key: deps, error: true });
+        },
+      );
+    }, delay);
+    return () => {
+      current = false;
+      clearTimeout(token);
+    };
+  }, deps);
+  // Never show a result from a previous station, date, or direction.
+  return deps.every((v, i) => Object.is(v, result.key?.[i])) ? result : {};
+}
+
+function Action({
+  label,
+  icon,
+  onPress,
+  on = false,
+}: {
+  label: string;
+  icon?: Icon;
+  onPress: () => void;
+  on?: boolean;
+}) {
+  const s = useThemedStyles(styles),
+    c = useTheme();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={onPress}
+      style={({ pressed }) => [s.action, on && s.active, pressed && s.pressed]}
+    >
+      {icon && <Feather name={icon} size={17} color={on ? c.onAccent : c.text} />}
+      <Text style={[s.actionLabel, on && s.activeLabel]}>{label}</Text>
+    </Pressable>
+  );
+}
+function Row({
+  title,
+  sub,
+  onPress,
+  badge,
+  icon,
+  trail,
+}: {
+  title: string;
+  sub: string;
+  onPress: () => void;
+  badge?: string;
+  icon?: Icon;
+  trail?: string;
+}) {
+  const s = useThemedStyles(styles),
+    c = useTheme();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={onPress}
+      style={({ pressed }) => [s.result, pressed && s.pressed]}
+    >
+      {badge ? (
+        <View style={s.badge}>
+          <Text style={s.badgeText}>{badge}</Text>
+        </View>
+      ) : (
+        <Feather name={icon || 'map-pin'} size={19} color={c.accentText} />
+      )}
+      <View style={s.grow}>
+        <Text style={s.title}>{title}</Text>
+        <Text style={s.detail}>{sub}</Text>
+      </View>
+      {!!trail && <Text style={s.time}>{trail}</Text>}
+      <Feather name="chevron-left" size={18} color={c.muted} />
+    </Pressable>
+  );
+}
+function Message({ error, busy, empty }: { error?: boolean; busy: boolean; empty?: string }) {
+  const s = useThemedStyles(styles),
+    c = useTheme();
+  if (error)
+    return (
+      <Text accessibilityRole="alert" style={s.warning}>
+        החיפוש נכשל. נסו שוב או בדקו את קובץ הלוח.
+      </Text>
+    );
+  if (busy) return <ActivityIndicator color={c.accentText} style={s.loader} />;
+  return empty ? <Text style={s.detail}>{empty}</Text> : null;
+}
+
+function JourneyCard({ item: r, time, open }: { item: Journey; time: number; open: (r: Ride) => void }) {
+  const s = useThemedStyles(styles);
+  const leg = (ride: Ride, end: number) => (
+    <Row
+      badge={serviceName(ride)}
+      title={ride.head || ride.agency}
+      sub={q.clock(ride.depart, time) + ' עד ' + q.clock(end, time) + '  ·  ' + ride.agency}
+      onPress={() => open(ride)}
+    />
+  );
+  return (
+    <View style={s.card}>
+      <View style={s.between}>
+        <Text style={s.title}>
+          {r.change ? 'החלפה אחת' : 'נסיעה ישירה'} · {Math.ceil((r.arrive - r.depart) / 60)} דק׳
+        </Text>
+        <Text style={s.highlight}>הגעה {q.clock(r.arrive, time)}</Text>
+      </View>
+      {leg(r, r.change?.at ?? r.arrive)}
+      {r.change && (
+        <>
+          <View style={s.transfer}>
+            <Text style={s.small}>
+              החלפה באותה תחנה · {Math.floor((r.change.next.depart - r.change.at) / 60)} דק׳ המתנה
+            </Text>
+            <Text style={s.title}>
+              {r.change.name} · {r.change.code}
+            </Text>
+          </View>
+          {leg(r.change.next, r.arrive)}
+        </>
+      )}
+    </View>
+  );
+}
+
+function RouteStops({
+  db,
+  route,
+  ride,
+  choose,
+  back,
+}: {
+  db: Reader;
+  route?: Route;
+  ride?: Ride;
+  choose: (stop: Stop) => void;
+  back: () => void;
+}) {
+  const s = useThemedStyles(styles);
+  const [selected, select] = useState<number>();
+  const options = useRead(async () => (route ? q.patterns(db, route.id) : []), [db, route]);
+  const id = ride?.pattern ?? selected ?? options.value?.[0]?.id;
+  const list = useRead(async () => (id ? q.calls(db, id) : []), [db, id]);
+  const header = ride ?? route!;
+  return (
+    <View style={s.section}>
+      <View style={s.wrap}>
+        <Action icon="arrow-right" label="חזרה" onPress={back} />
+      </View>
+      <Text style={s.heading}>
+        {serviceName(header)} · {header.agency}
+      </Text>
+      <Text style={s.detail}>{ride?.head || routeText(route?.name || '')}</Text>
+      {!!options.value && options.value.length > 1 && (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.strip}>
+          {options.value.map((p, i) => (
+            <Action
+              key={p.id}
+              label={'חלופה ' + (i + 1) + ' · ' + p.total + ' תחנות'}
+              on={p.id === id}
+              onPress={() => select(p.id)}
+            />
+          ))}
+        </ScrollView>
+      )}
+      <Text style={s.small}>תחנות לפי סדר הנסיעה · לחיצה תפתח את לוח התחנה</Text>
+      <Message busy={!list.value || !options.value} error={list.error || options.error} />
+      <View style={s.card}>
+        {list.value?.map((stop) => (
+          <Row
+            key={stop.seq}
+            badge={String(stop.seq)}
+            title={stop.name}
+            sub={[
+              stopText(stop),
+              stop.board !== 0 ? 'אין עלייה רגילה' : '',
+              stop.alight !== 0 ? 'אין ירידה רגילה' : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+            onPress={() => choose(stop)}
+          />
+        ))}
+      </View>
+    </View>
+  );
+}
+
+function ScheduleResults({
+  db,
+  meta,
+  time,
+  from,
+  to,
+  open,
+  direct,
+}: {
+  db: Reader;
+  meta: Schedule;
+  time: number;
+  from: Stop;
+  to?: Stop;
+  open: (ride: Ride) => void;
+  direct: boolean;
+}) {
+  const s = useThemedStyles(styles);
+  const list = useRead(
+    async () =>
+      to
+        ? { trips: await q.plan(db, meta, from.id, to.id, time, !direct) }
+        : { departures: await q.departures(db, meta, from.id, time) },
+    [db, meta, time, from.id, to?.id, direct],
+  );
+  const { trips, departures } = list.value ?? {};
+  return (
+    <View style={s.section}>
+      <Text style={s.heading}>{to ? 'אפשרויות לפי שעת הגעה' : 'יציאות מתוכננות'}</Text>
+      <Text style={s.detail}>
+        {to ? 'מוצגות נסיעות שמסתיימות בתוך שש שעות. ' : 'בשש השעות הקרובות. '}
+        {to && !direct ? 'החלפה באותה תחנה בלבד, עם 5 עד 45 דקות המתנה.' : ''}
+      </Text>
+      <Message
+        error={list.error}
+        busy={!list.value}
+        empty={
+          trips?.length === 0 || departures?.length === 0
+            ? 'לא נמצאה אפשרות בטווח הזה. אפשר לשנות את השעה או לבחור תחנה בכיוון ההפוך.'
+            : ''
+        }
+      />
+      {trips?.map((r, i) => <JourneyCard key={i} item={r} time={time} open={open} />)}
+      {!!departures?.length && (
+        <View style={s.card}>
+          {departures.map((r, i) => (
+            <Row
+              key={i}
+              title={r.head || r.agency}
+              sub={r.agency}
+              badge={serviceName(r)}
+              trail={q.clock(r.depart, time)}
+              onPress={() => open(r)}
+            />
+          ))}
+        </View>
+      )}
+    </View>
+  );
+}
+
+export default function TransitPane({ db, active = true }: Props) {
+  const s = useThemedStyles(styles),
+    c = useTheme();
+  const [view, setView] = useState<'station' | 'plan' | 'line'>('station');
+  const [target, setTarget] = useState<Pick>('station');
+  const [input, setInput] = useState('');
+  const [station, setStation] = useState<Stop>();
+  const [from, setFrom] = useState<Stop>();
+  const [to, setTo] = useState<Stop>();
+  const [line, setLine] = useState<{ route?: Route; ride?: Ride }>();
+  const [direct, setDirect] = useState(false);
+  const [time, setTime] = useState(q.now);
+  const [fixed, fix] = useState<number>();
+  const [favorites, save] = useState<Stop[]>([]);
+  const [ready, loaded] = useState(false);
+  const [busy, saving] = useState(false);
+  const [locating, locate] = useState(false);
+  const [local, setLocal] = useState<Station[]>();
+  const [warning, notify] = useState('');
+  const scroll = useRef<ScrollView>(null);
+  const request = useRef(0);
+  const { value: meta, error: bad } = useRead(() => q.metadata(db), [db]);
+  const at = fixed ?? time;
+  const valid = meta && q.inRange(meta, at);
+  const plan = view === 'plan';
+  const pick = plan ? !from || !to : view === 'station' && !station;
+  const search = useRead(
+    async () => {
+      if (!input.trim()) return {};
+      return view === 'line'
+        ? { lines: await q.findRoutes(db, input) }
+        : { stops: await q.findStops(db, input) };
+    },
+    [db, input, view],
+    200,
+  );
+
+  useEffect(() => {
+    if (!active) {
+      locate(false);
+      return;
+    }
+    setTime(q.now());
+    const refresh = setInterval(() => setTime(q.now()), 30000);
+    return () => {
+      clearInterval(refresh);
+      request.current++;
+    };
+  }, [active]);
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      const refs: { id: string; code: string }[] = JSON.parse((await AsyncStorage.getItem(savedKey)) ?? '[]');
+      const all = await q.getStops(
+        db,
+        refs.slice(0, 60).map((x) => x.id),
+      );
+      if (alive) {
+        save(refs.flatMap((ref) => all.filter((v) => v.id === ref.id && v.code === ref.code)));
+        loaded(true);
+      }
+    })().catch(() => {
+      if (alive) notify('לא ניתן לטעון את המועדפים. שאר החיפוש זמין.');
+    });
+    return () => {
+      alive = false;
+    };
+  }, [db]);
+
+  const clear = useCallback(() => {
+    request.current++;
+    locate(false);
+    setLocal(undefined);
+    setInput('');
+    notify('');
+    Keyboard.dismiss();
+    scroll.current?.scrollTo({ y: 0, animated: false });
+  }, []);
+  const goBack = useCallback(() => {
+    if (line) {
+      setLine(undefined);
+      return true;
+    }
+    if (input || local || locating) {
+      clear();
+      return true;
+    }
+    if (view === 'station' && station) {
+      setStation(undefined);
+      clear();
+      return true;
+    }
+    if (plan && (from || to)) {
+      if (from && to) {
+        setTo(undefined);
+        setTarget('to');
+      } else {
+        setFrom(undefined);
+        setTo(undefined);
+        setTarget('from');
+      }
+      clear();
+      return true;
+    }
+    if (view !== 'station') {
+      setView('station');
+      setTarget('station');
+      clear();
+      return true;
+    }
+    return false;
+  }, [line, input, local, locating, view, station, plan, from, to, clear]);
+  useEffect(() => {
+    if (!active) return;
+    const h = BackHandler.addEventListener('hardwareBackPress', goBack);
+    return () => h.remove();
+  }, [active, goBack]);
+
+  function change(next: typeof view) {
+    clear();
+    setLine(undefined);
+    setView(next);
+    if (next === 'station') {
+      setStation(undefined);
+      setTarget('station');
+    }
+    if (next === 'plan') setTarget(!from ? 'from' : 'to');
+  }
+  function choose(stop: Stop) {
+    const key = plan && !line ? target : 'station';
+    if ((key === 'from' && stop.id === to?.id) || (key === 'to' && stop.id === from?.id)) {
+      notify('יש לבחור שתי תחנות שונות.');
+      return;
+    }
+    clear();
+    setLine(undefined);
+    if (key === 'station') {
+      setView('station');
+      setStation(stop);
+      setTarget('station');
+    }
+    if (key === 'from') {
+      setFrom(stop);
+      setTarget('to');
+    }
+    if (key === 'to') {
+      setTo(stop);
+      setTarget('from');
+    }
+  }
+  async function favorite(stop: Stop) {
+    if (!ready || busy) return;
+    const updated = favorites.some((x) => x.id === stop.id)
+      ? favorites.filter((x) => x.id !== stop.id)
+      : [stop, ...favorites];
+    if (updated.length > 60) {
+      notify('ניתן לשמור עד 60 תחנות.');
+      return;
+    }
+    saving(true);
+    try {
+      await AsyncStorage.setItem(savedKey, JSON.stringify(updated.map(({ id, code }) => ({ id, code }))));
+      save(updated);
+      notify('');
+    } catch {
+      notify('שמירת המועדפים נכשלה.');
+    } finally {
+      saving(false);
+    }
+  }
+  async function near() {
+    clear();
+    const token = request.current;
+    locate(true);
+    try {
+      const permission = await Location.requestForegroundPermissionsAsync();
+      if (token !== request.current) return;
+      if (!permission.granted) {
+        notify('אין הרשאת מיקום. אפשר לחפש לפי שם או מספר תחנה.');
+        return;
+      }
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      const position = await Promise.race([
+        Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }),
+        new Promise<never>((_, reject) => {
+          timeout = setTimeout(() => reject(Error('Timeout')), 15000);
+        }),
+      ]).finally(() => clearTimeout(timeout));
+      const { coords } = position;
+      if (token !== request.current) return;
+      const rows = await q.nearby(db, coords.latitude, coords.longitude);
+      if (token === request.current) setLocal(rows);
+    } catch {
+      if (token === request.current) notify('המיקום לא זמין כרגע. אפשר לחפש ידנית.');
+    } finally {
+      if (token === request.current) locate(false);
+    }
+  }
+  function showLine(next: typeof line) {
+    Keyboard.dismiss();
+    setLine(next);
+    scroll.current?.scrollTo({ y: 0, animated: false });
+  }
+  const stops: Station[] | undefined = input.trim() ? search.value?.stops : (local ?? favorites);
+  const lines = search.value?.lines;
+  const isFav = !!station && favorites.some((f) => f.id === station.id);
+  function endpoint(key: 'from' | 'to', value?: Stop) {
+    return (
+      <Pressable
+        accessibilityRole="button"
+        style={s.result}
+        onPress={() => {
+          clear();
+          setTarget(key);
+          if (key === 'from') setFrom(undefined);
+          else setTo(undefined);
+        }}
+      >
+        <Feather name={key === 'from' ? 'circle' : 'map-pin'} color={c.accentText} size={18} />
+        <View style={s.grow}>
+          <Text style={s.small}>{key === 'from' ? 'מוצא' : 'יעד'}</Text>
+          <Text style={s.title}>
+            {value ? value.name + ' · ' + value.code : 'בחירת תחנת ' + (key === 'from' ? 'מוצא' : 'יעד')}
+          </Text>
+        </View>
+        <Feather name="edit-2" size={16} color={c.muted} />
+      </Pressable>
+    );
+  }
+
+  return (
+    <ScrollView
+      ref={scroll}
+      style={s.page}
+      contentContainerStyle={s.content}
+      keyboardShouldPersistTaps="handled"
+    >
+      <View style={s.between}>
+        <Text style={s.hero}>תחבורה</Text>
+        <View style={s.status}>
+          <Feather name="clock" color={c.onAccentSoft} size={15} />
+          <Text style={s.statusLabel}>לוח מתוכנן בלבד</Text>
+        </View>
+      </View>
+      <Message busy={!meta} error={bad} />
+      {meta && !valid && (
+        <Text style={s.warning}>
+          אין לוח לתאריך שבחרת. תוקף הנתונים מ־{displayDate(meta.firstDay)} עד {displayDate(meta.lastDay)}.
+        </Text>
+      )}
+      {line ? (
+        <RouteStops db={db} {...line} choose={choose} back={() => setLine(undefined)} />
+      ) : (
+        <>
+          <View style={s.tabs}>
+            {(['station', 'plan', 'line'] as const).map((v, i) => (
+              <Pressable
+                key={v}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: view === v }}
+                onPress={() => change(v)}
+                style={[s.tab, view === v && s.active]}
+              >
+                <Text style={[s.tabLabel, view === v && s.activeLabel]}>
+                  {['תחנות', 'מסלול', 'קווים'][i]}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+          {plan && (
+            <View style={s.card}>
+              {endpoint('from', from)}
+              {endpoint('to', to)}
+              <View style={s.wrap}>
+                {from && to && (
+                  <Action
+                    icon="repeat"
+                    label="היפוך כיוון"
+                    onPress={() => {
+                      setFrom(to);
+                      setTo(from);
+                    }}
+                  />
+                )}
+                <Action
+                  icon={direct ? 'check-square' : 'square'}
+                  label="ישיר בלבד"
+                  on={direct}
+                  onPress={() => setDirect(!direct)}
+                />
+              </View>
+            </View>
+          )}
+          {!!warning && <Text style={s.warning}>{warning}</Text>}
+          {pick || view === 'line' ? (
+            <>
+              {plan && <Text style={s.heading}>{target === 'from' ? 'מאיפה יוצאים?' : 'לאן נוסעים?'}</Text>}
+              <View style={s.field}>
+                <Feather name="search" size={20} color={c.muted} />
+                <TextInput
+                  value={input}
+                  onChangeText={(v) => {
+                    request.current++;
+                    locate(false);
+                    setInput(v);
+                    setLocal(undefined);
+                    notify('');
+                  }}
+                  style={s.input}
+                  maxLength={100}
+                  autoCorrect={false}
+                  placeholderTextColor={c.muted}
+                  accessibilityLabel={view === 'line' ? 'חיפוש קו' : 'חיפוש תחנה'}
+                  placeholder={view === 'line' ? 'מספר קו, עיר או מפעיל' : 'שם תחנה, מספר או יישוב'}
+                />
+                {!!input && (
+                  <Pressable
+                    accessibilityLabel="ניקוי"
+                    accessibilityRole="button"
+                    hitSlop={10}
+                    onPress={clear}
+                  >
+                    <Feather name="x" size={20} color={c.text2} />
+                  </Pressable>
+                )}
+              </View>
+              {pick && !input.trim() && (
+                <View style={s.wrap}>
+                  <Action
+                    icon="navigation"
+                    label={locating ? 'מאתר…' : 'תחנות קרובות'}
+                    on={local !== undefined}
+                    onPress={near}
+                  />
+                  <Action
+                    icon="star"
+                    label={'מועדפים · ' + favorites.length}
+                    on={local === undefined && !locating}
+                    onPress={clear}
+                  />
+                </View>
+              )}
+              {locating && <ActivityIndicator color={c.accentText} />}
+              {input.trim() ? (
+                <Message
+                  error={search.error}
+                  busy={!search.value}
+                  empty={
+                    stops?.length === 0 || lines?.length === 0
+                      ? 'לא נמצאו תוצאות. נסו שם קצר יותר או מספר מדויק.'
+                      : ''
+                  }
+                />
+              ) : null}
+              {view === 'line' && !input.trim() && (
+                <Text style={s.detail}>בחרו קו לפי הכיוון והמפעיל כדי לראות את סדר התחנות.</Text>
+              )}
+              {view === 'line' && !!lines?.length && (
+                <View style={s.card}>
+                  {lines.map((r) => (
+                    <Row
+                      key={r.id}
+                      title={routeText(r.name) || r.agency}
+                      sub={r.agency}
+                      badge={serviceName(r)}
+                      onPress={() => showLine({ route: r })}
+                    />
+                  ))}
+                </View>
+              )}
+              {pick && !locating && (
+                <>
+                  {!input.trim() && (
+                    <Text style={s.detail}>
+                      {local
+                        ? local.length
+                          ? 'מרחק בקו אווירי · עד 1.5 ק״מ'
+                          : 'אין תחנות עלייה בטווח 1.5 ק״מ'
+                        : favorites.length
+                          ? 'תחנות ששמרת במכשיר'
+                          : 'אפשר לחפש תחנה ולשמור אותה בכוכב, או לאתר תחנות קרובות לפי המיקום הנוכחי.'}
+                    </Text>
+                  )}
+                  {!!stops?.length && (
+                    <View style={s.card}>
+                      {stops.map((stop) => (
+                        <Row
+                          key={stop.id}
+                          title={stop.name}
+                          sub={stopText(stop)}
+                          icon={favorites.some((f) => f.id === stop.id) ? 'star' : 'map-pin'}
+                          trail={stop.meters != null ? stop.meters + ' מ׳' : undefined}
+                          onPress={() => choose(stop)}
+                        />
+                      ))}
+                    </View>
+                  )}
+                </>
+              )}
+            </>
+          ) : (
+            <>
+              {!plan && station && (
+                <View style={s.card}>
+                  <Text style={s.heading}>{station.name}</Text>
+                  <Text style={s.detail}>{stopText(station)}</Text>
+                  <View style={s.wrap}>
+                    <Action
+                      icon="map-pin"
+                      label="מסלול מכאן"
+                      on
+                      onPress={() => {
+                        change('plan');
+                        setFrom(station);
+                        setTo(undefined);
+                        setTarget('to');
+                      }}
+                    />
+                    {ready && (
+                      <Action
+                        icon="star"
+                        label={isFav ? 'שמור' : 'שמירה'}
+                        on={isFav}
+                        onPress={() => favorite(station)}
+                      />
+                    )}
+                    <Action icon="search" label="חיפוש" onPress={() => change('station')} />
+                  </View>
+                </View>
+              )}
+              <View style={s.between}>
+                <Text style={s.title}>יציאה · {displayDate(q.localDay(at))}</Text>
+                <Text style={s.time}>{q.clock(at)}</Text>
+              </View>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.strip}>
+                <Action
+                  label="עכשיו"
+                  on={!fixed}
+                  onPress={() => {
+                    setTime(q.now());
+                    fix(undefined);
+                  }}
+                />
+                {[-86400, -3600, 3600, 86400].map((delta, i) => (
+                  <Action
+                    key={i}
+                    label={['יום קודם', 'שעה קודם', 'עוד שעה', 'עוד יום'][i]}
+                    onPress={() => fix(at + delta)}
+                  />
+                ))}
+              </ScrollView>
+              {valid && meta && (plan ? from : station) && (
+                <ScheduleResults
+                  db={db}
+                  meta={meta}
+                  time={at}
+                  from={(plan ? from : station)!}
+                  to={plan ? to : undefined}
+                  direct={direct}
+                  open={(ride) => showLine({ ride })}
+                />
+              )}
+            </>
+          )}
+        </>
+      )}
+      {meta && (
+        <Text style={s.footer}>
+          משרד התחבורה · שעון ישראל · עד {displayDate(meta.lastDay)}
+          {'\n'}הלוח אינו כולל עיכובים או ביטולים בזמן אמת.
+        </Text>
+      )}
+    </ScrollView>
+  );
+}

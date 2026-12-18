@@ -17,3 +17,14 @@ terminals referenced directly by trips. Counts describe this snapshot only.
 Node 24: six fixture tests passed plus a national feed test exercising line and stop lookup,
 direct travel and same-stop changes. Cross-checked trip 50090936_181226 against raw stop_times,
 23 calls from 06:00:00 to 07:01:59. These are timetable values, not observations.
+
+Preview checkpoint 2026-12-18. Freshly staged Expo SDK 52.0.49, SQLite 15.1.4, React Native 0.76.9.
+Root and staged TypeScript checks passed. Root Android export passed. Preview Android prebuild passed
+with the SDK 52 bare template 52.0.79 after automatic template download failed here.
+Preview Expo Android export succeeded. Verified the exported asset byte-for-byte against israel.db.
+Screen smoke test passed with real schedule queries and mocked location, storage and UI primitives.
+Covers search, favoriting, remount, journey selection, line direction, and denying location access.
+Manifest build check confirmed location is foreground only and backup is disabled in the preview.
+
+These checks do not establish Android rendering, SQLite asset import on device, actual GPS,
+TalkBack behavior, smoothness on busy routes, device battery use or APK installation.

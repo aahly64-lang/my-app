@@ -1,0 +1,23 @@
+{
+  "expo": {
+    "name": "תחבורה · בדיקה",
+    "slug": "personal-board-transit-preview",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "extra": {
+      "supportsRTL": true,
+      "forcesRTL": true
+    },
+    "android": {
+      "package": "com.avi.personalboard.transitpreview",
+      "blockedPermissions": [
+        "android.permission.ACCESS_BACKGROUND_LOCATION",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.SYSTEM_ALERT_WINDOW",
+        "android.permission.VIBRATE"
+      ],
+      "allowBackup": false
+    }
+  }
+}
