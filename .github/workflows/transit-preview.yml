@@ -1,0 +1,64 @@
+name: Transit preview APK
+on:
+  push:
+    branches: ['feature/smart-transit']
+    paths: ['.github/workflows/transit-preview.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 32
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify importer and router
+        run: |
+          python3 transit/tests/test_import.py
+          python3 transit/tests/test_import.py --fixture
+          node --test transit/tests/queries.test.mjs
+      - name: Build schedule and test national queries
+        run: |
+          curl --fail --silent --show-error --retry 2 --max-time 150 --max-filesize 419430400 \
+            https://gtfs.mot.gov.il/gtfsfiles/israel-public-transportation.zip -o "$RUNNER_TEMP/mot.zip"
+          python3 transit/tools/build.py --zip "$RUNNER_TEMP/mot.zip"
+          CHECK_MOT=1 node --test transit/tests/queries.test.mjs
+          echo "PREVIEW=$(python3 transit/tools/preview.py)" >> "$GITHUB_ENV"
+      - name: Typecheck and test screen
+        run: |
+          cd "$PREVIEW"
+          npm install --ignore-scripts --no-fund --no-audit
+          npm run check
+          npm test
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Build isolated Android test package
+        run: |
+          cd "$PREVIEW"
+          template=$(npm pack --silent expo-template-bare-minimum@52.0.79)
+          npx --no-install expo prebuild --platform android --no-install --template "./$template"
+          cd android
+          grep -F 'com.avi.personalboard.transitpreview' app/build.gradle
+          ./gradlew assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a,armeabi-v7a
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/transit-preview.apk"
+          sha256sum "$RUNNER_TEMP/transit-preview.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transit-preview
+          path: ${{ runner.temp }}/transit-preview.apk
+          retention-days: 5
+          if-no-files-found: error
