@@ -40,3 +40,27 @@ GitHub run 50287239870 failed on the MOT connection after three attempts (curl e
 Pinned the locally verified official schedule for a repeatable preview. Check compressed and
 uncompressed SHA-256 and current coverage in Israel before packaging. Fixture instructions in
 tests/fixtures/README.md. The normal importer remains available for refreshing from source.
+
+## Standalone Android build 0.1.0
+
+GitHub Actions run [50288672654](https://github.com/aahly64-lang/my-app/actions/runs/50288672654)
+on ccbe730da41f7608b8dee7e054d713319a880db6 passed on attempt 2 after a transient Maven HTTP 429.
+The build uses the optimized planner. All 3 importer, 7 query and 1 mounted screen checks passed.
+Before packaging, 18 representative SQL reads were replayed on a desktop build of the Expo SQLite
+3.45.3 vendor source with matching values. This is not Android runtime testing.
+
+Artifact 17223571530 expires 2026-12-23. Extracted APK size 76,341,467 bytes.
+SHA-256 f89fadfa68880bc8b34f9f194fc049e9a2cd9a018293e21736863bc3689cadd3
+matches CI. The archive passed CRC. The Android manifest declares package
+com.avi.personalboard.transitpreview, version 0.1.0, min SDK 24, foreground location only.
+The database in the APK matches the local output by SHA-256.
+apksigner verified a v2 signature from the Android debug key. Never use this test key for production.
+No physical device or emulator was used.
+
+### Device checklist
+
+- Verify installation beside Personal Board, RTL, font sizes, light and dark themes.
+- Start in airplane mode. Search by city, line and station code. Check the SQLite asset loads.
+- Use a weekday morning within the timetable. Test one direct trip and one same-stop change.
+- Deny and grant foreground location independently, verify the fallback and distance ordering.
+- Save and remove a favorite, reopen the preview. Verify no changes in the primary app.
