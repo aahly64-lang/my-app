@@ -37,6 +37,8 @@ import OffDaysCalendar from './src/OffDaysCalendar';
 import SearchScreen from './src/SearchScreen';
 import { openDoc } from './src/docLinks';
 import { Pane, WhenOpen, markTabPress } from './src/perf';
+import TimerCard from './src/TimerCard';
+import { applyTimerShortcut, loadTimers, saveTimers } from './src/timers';
 import { DurationWheels } from './src/Wheels';
 import DocsTab from './src/DocsTab';
 import DragGrid from './src/DragGrid';
@@ -102,6 +104,10 @@ async function gatherBackup(): Promise<BackupData> {
     coachPrefs: await loadCoachPrefs(),
     coachPosing: await loadPosing(),
     coachRehab: await loadRehab(),
+    timers: await (async () => {
+      const t = await loadTimers();
+      return { favorites: t.favorites, settings: t.settings, history: t.history };
+    })(),
   };
 }
 import { loadCoachPrefs, loadCoachSets, saveCoachPrefs, saveCoachSets } from './src/coach/store';
@@ -125,11 +131,10 @@ GeoAlarm.stepsSchedule();
 setupStepsBackground();
 import { PopupShell, ReminderEditor, ReminderValue, confirm, emptyReminder } from './src/ui';
 import { AiAskPopup } from './src/AiUI';
-import { aiAlarm, aiDuration } from './src/aiTools';
+import { aiAlarm } from './src/aiTools';
 import { parseDuration } from './src/duration';
 import { DAY_LETTERS, daysSummary, displayYMD, endOfDay, hhmm, parseHHMM, parseYMD, pickDate, pickTimeWheels } from './src/pickers';
 import {
-  TIMER_RING_ID,
   alarmRingId,
   alarmNextAt,
   alarmPlainNext,
@@ -140,7 +145,6 @@ import {
   weekSunday,
   scheduleAlarmClock,
   scheduleReminder,
-  scheduleSimpleRing,
   scheduledRingIds,
   untilText,
 } from './src/rings';
@@ -153,7 +157,6 @@ import {
   AreaMode,
   StickyNote,
   Task,
-  TimerState,
   WELCOME_NOTE,
   formatHebrewDate,
   loadAlarmClocks,
@@ -189,7 +192,6 @@ import {
   loadNutrition,
   saveNutrition,
   saveTaskTemplates,
-  loadTimer,
   localDateString,
   markSetupSeen,
   newId,
@@ -201,7 +203,6 @@ import {
   saveSounds,
   saveTasks,
   saveThemeMode,
-  saveTimer,
   wasSetupSeen,
   type DocLink,
 } from './src/storage';
@@ -505,19 +506,8 @@ function AppInner({
     if (!alarmFormOpen) setOffCalOpen(false);
   }, [alarmFormOpen]);
 
-  // --- timer ---
-  const [timerHours, setTimerHours] = useState('0');
-  const [timerMinutes, setTimerMinutes] = useState('3');
-  /** the countdown just reached zero: show "⏹ עצור" inside the timer (the phone beeps) */
-  const [timerDone, setTimerDone] = useState(false);
-  const [timerSeconds, setTimerSeconds] = useState('00');
-  const [timer, setTimer] = useState<TimerState>({
-    durationSec: 180,
-    endAt: null,
-    pausedRemainingSec: null,
-    notificationId: null,
-  });
-  const [now, setNow] = useState(Date.now());
+  // --- timer (1.53.0: TimerCard) ---
+  const [timerCmd, setTimerCmd] = useState<{ id: string; at: number } | null>(null);
 
   // --- location areas ---
   const [areas, setAreas] = useState<AlarmArea[]>([]);
@@ -611,17 +601,7 @@ function AppInner({
       setAlarms(storedAlarms);
       for (const a of storedAlarms) if (a.enabled) await scheduleAlarmClock(a);
 
-      const t = await loadTimer();
-      if (t) {
-        if (t.endAt && t.endAt <= Date.now()) {
-          setTimer({ ...t, endAt: null, pausedRemainingSec: null, notificationId: null });
-        } else {
-          setTimer(t);
-        }
-        setTimerHours(String(Math.floor(t.durationSec / 3600)));
-        setTimerMinutes(String(Math.floor((t.durationSec % 3600) / 60)));
-        setTimerSeconds(String(t.durationSec % 60).padStart(2, '0'));
-      }
+      loadTimers().then(applyTimerShortcut); // ⏱️ the app-icon shortcut, also before the alarms tab is opened
 
       setLoaded(true);
 
@@ -637,10 +617,6 @@ function AppInner({
   useEffect(() => {
     if (loaded) saveBoard({ notes, deletedNotes });
   }, [notes, deletedNotes, loaded]);
-
-  useEffect(() => {
-    if (loaded) saveTimer(timer);
-  }, [timer, loaded]);
 
   // Reload areas when returning to the app (the background task may switch off "once" areas).
   useEffect(() => {
@@ -777,6 +753,12 @@ function AppInner({
   useEffect(() => {
     const go = (id: string | null) => {
       if (!id) return;
+      if (id.startsWith('timer:')) {
+        // ⏱️ 1.53.0: long-press on the icon → a timer starts
+        setActiveTab('alarms');
+        setTimerCmd({ id, at: Date.now() });
+        return;
+      }
       setActiveTab('docs');
       setDocShortcut({ id, at: Date.now() });
     };
@@ -1038,101 +1020,6 @@ function AppInner({
     setActiveTab('notes');
   }, []);
 
-  // ---------- timer ----------
-
-  const running = timer.endAt !== null;
-  const remainingSec = running
-    ? Math.max(0, Math.ceil(((timer.endAt as number) - now) / 1000))
-    : timer.pausedRemainingSec ?? timer.durationSec;
-
-  useEffect(() => {
-    if (!running) return;
-    const id = setInterval(() => setNow(Date.now()), 250);
-    return () => clearInterval(id);
-  }, [running]);
-
-  useEffect(() => {
-    if (running && remainingSec <= 0) {
-      // Finished: the scheduled notification beeps by itself (also when the app is closed).
-      setTimer((t) => ({ ...t, endAt: null, pausedRemainingSec: null, notificationId: null }));
-      setTimerDone(true);
-    }
-  }, [running, remainingSec]);
-
-  // the "done" box goes away by itself when the beeping stops (1 minute)
-  useEffect(() => {
-    if (!timerDone) return;
-    const id = setTimeout(() => setTimerDone(false), 60000);
-    return () => clearTimeout(id);
-  }, [timerDone]);
-  const stopTimerBeep = () => {
-    GeoAlarm.stopAlarm();
-    setTimerDone(false);
-  };
-
-  const startTimer = async (fromSec?: number) => {
-    const secs = fromSec ?? timer.pausedRemainingSec ?? timer.durationSec;
-    if (secs <= 0) return;
-    if (timerDone) stopTimerBeep();
-    const endAt = Date.now() + secs * 1000;
-    await scheduleSimpleRing(TIMER_RING_ID, 'timer', endAt, 'הטיימר הסתיים', 'זמן הספירה לאחור הגיע לאפס');
-    setNow(Date.now());
-    setTimer((t) => ({ ...t, endAt, pausedRemainingSec: null, notificationId: null }));
-  };
-
-  const pauseTimer = () => {
-    cancelRing(TIMER_RING_ID);
-    setTimer((t) => ({ ...t, endAt: null, pausedRemainingSec: remainingSec, notificationId: null }));
-  };
-
-  const resetTimer = () => {
-    cancelRing(TIMER_RING_ID);
-    setTimer((t) => ({ ...t, endAt: null, pausedRemainingSec: null, notificationId: null }));
-  };
-
-
-  /** 🎙 "רבע שעה" → set and start right away (understood on the phone, no AI) */
-  const timerByVoice = async () => {
-    const said = await GeoAlarm.listen('לכמה זמן? למשל "רבע שעה" או "שעה ועשרים"');
-    if (said === null) {
-      Alert.alert('הקלטה קולית', 'זיהוי דיבור לא זמין בטלפון. אפשר להתקין את אפליקציית Google.');
-      return;
-    }
-    if (!said.trim()) return;
-    const secs = parseDuration(said);
-    if (!secs) {
-      Alert.alert('⏱️ טיימר', `לא הבנתי לכמה זמן ("${said}"). נסה למשל "רבע שעה" או "שעה ועשרים", או לחץ ✨ למשפט חופשי.`);
-      return;
-    }
-    await startTimerFor(secs);
-  };
-  /** ✨ any sentence ("טיימר לביצה רכה") → the AI finds the time → start */
-  const [aiTimerOpen, setAiTimerOpen] = useState(false);
-  /** 🕒 wheels (hours : minutes : seconds) instead of typing */
-  const [timerPickOpen, setTimerPickOpen] = useState(false);
-  const [timerPick, setTimerPick] = useState(0);
-  const setTimerTo = (secs: number) => {
-    cancelRing(TIMER_RING_ID);
-    setTimerHours(String(Math.floor(secs / 3600)));
-    setTimerMinutes(String(Math.floor((secs % 3600) / 60)));
-    setTimerSeconds(String(secs % 60).padStart(2, '0'));
-    setTimer({ durationSec: secs, endAt: null, pausedRemainingSec: null, notificationId: null });
-  };
-  const runAiTimer = async (text: string) => {
-    const secs = parseDuration(text) ?? (await aiDuration(text));
-    setAiTimerOpen(false);
-    await startTimerFor(secs);
-  };
-  const startTimerFor = async (s0: number) => {
-    const secs = Math.min(s0, 99 * 3600 + 59 * 60 + 59);
-    cancelRing(TIMER_RING_ID);
-    setTimerHours(String(Math.floor(secs / 3600)));
-    setTimerMinutes(String(Math.floor((secs % 3600) / 60)));
-    setTimerSeconds(String(secs % 60).padStart(2, '0'));
-    setTimer({ durationSec: secs, endAt: null, pausedRemainingSec: null, notificationId: null });
-    await startTimer(secs);
-  };
-
   // ---------- alarm clocks ----------
 
   const persistAlarms = async (next: AlarmClock[]) => {
@@ -1284,10 +1171,6 @@ function AppInner({
       setAlarmForm((f) => (f ? { ...f, hour: h, minute: m } : f))
     );
   };
-
-  const formattedTime =
-    (remainingSec >= 3600 ? `${Math.floor(remainingSec / 3600)}:${String(Math.floor((remainingSec % 3600) / 60)).padStart(2, '0')}` : String(Math.floor(remainingSec / 60)).padStart(2, '0')) +
-    `:${String(remainingSec % 60).padStart(2, '0')}`;
 
   // ---------- location areas ----------
 
@@ -1562,6 +1445,10 @@ function AppInner({
         if (data.workoutLog) await saveWorkoutLog(data.workoutLog);
         if (data.restPresets) await saveRestPresets(data.restPresets);
         if (data.restSettings) await saveRestSettings({ ...(await loadRestSettings()), ...data.restSettings });
+        if (data.timers) {
+          const cur = await loadTimers();
+          await saveTimers({ ...cur, favorites: data.timers.favorites ?? cur.favorites, history: data.timers.history ?? cur.history, settings: { ...cur.settings, ...(data.timers.settings ?? {}) } });
+        }
         if (data.nutrition) await saveNutrition(data.nutrition);
         if (data.steps) stepsRestore(data.steps);
         if (data.walks) walksRestore(data.walks);
@@ -1571,8 +1458,6 @@ function AppInner({
         if (data.coachPrefs) await saveCoachPrefs({ ...(await loadCoachPrefs()), ...data.coachPrefs });
         if (data.coachPosing) await savePosing({ ...(await loadPosing()), ...data.coachPosing });
         if (data.coachRehab) await saveRehab({ ...(await loadRehab()), ...data.coachRehab });
-        cancelRing(TIMER_RING_ID);
-        setTimer((t) => ({ ...t, endAt: null, pausedRemainingSec: null, notificationId: null }));
         await persistAreas(data.areas, data.areas.map((a) => a.id));
         setDataVersion((v) => v + 1);
         setSetupVisible(false);
@@ -1897,46 +1782,7 @@ function AppInner({
               <ExpandToggle count={clockAreas.length} open={showAllAreas} onToggle={() => setShowAllAreas((v) => !v)} />
             </View>
 
-            <View style={styles.card}>
-              <View style={styles.cardHeaderRow}>
-                <Text style={styles.subTitle}>⏱️ טיימר ספירה לאחור</Text>
-                <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                  <TouchableOpacity style={styles.iconBtn} onPress={timerByVoice} hitSlop={6} accessibilityLabel="אמור כמה זמן">
-                    <Feather name="mic" size={20} color={c.text} />
-                  </TouchableOpacity>
-                  <TouchableOpacity style={styles.iconBtn} onPress={() => setAiTimerOpen(true)} hitSlop={6} accessibilityLabel="טיימר במשפט">
-                    <Text style={{ fontSize: 19 }}>✨</Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-              {timerDone ? (
-                <TouchableOpacity style={[styles.redBtn, { marginBottom: 10, alignItems: 'center', paddingVertical: 16 }]} onPress={stopTimerBeep}>
-                  <Text style={[styles.dangerBtnText, { fontSize: 18 }]}>⏰ הזמן נגמר · ⏹ עצור</Text>
-                </TouchableOpacity>
-              ) : null}
-              <Text style={styles.timerText}>{formattedTime}</Text>
-              <TouchableOpacity
-                style={[styles.grayBtn, { alignItems: 'center', marginBottom: 8 }]}
-                onPress={() => {
-                  setTimerPick(timer.durationSec || 0);
-                  setTimerPickOpen(true);
-                }}
-              >
-                <Text style={[styles.grayBtnText, { fontSize: 16 }]}>🕒 בחר זמן</Text>
-              </TouchableOpacity>
-              <View style={styles.row}>
-                <TouchableOpacity
-                  style={[styles.darkBtn, styles.flex1]}
-                  onPress={running ? pauseTimer : () => startTimer()}
-                >
-                  <Text style={styles.whiteBtnText}>{running ? 'השהה' : 'התחל'}</Text>
-                </TouchableOpacity>
-                <TouchableOpacity style={styles.grayBtn} onPress={resetTimer}>
-                  <Text style={styles.grayBtnText}>איפוס</Text>
-                </TouchableOpacity>
-              </View>
-              <Text style={styles.hintText}>בסיום הטלפון יצפצף עד דקה (גם כשהאפליקציה סגורה), עם "עצור" בהתראה ובטיימר עצמו.</Text>
-            </View>
+            <TimerCard key={`timers-${dataVersion}`} active={activeTab === 'alarms'} command={timerCmd} />
 
             <StopwatchCard key={`sw-${dataVersion}`} />
           </View>
@@ -1944,53 +1790,6 @@ function AppInner({
       </ScrollView>
       </Pane>
       ) : null}
-
-      <WhenOpen open={timerPickOpen}>
-        <PopupShell
-          visible={timerPickOpen}
-          title="🕒 בחר זמן לטיימר"
-          yellow={false}
-          onClose={() => setTimerPickOpen(false)}
-          footer={
-            <View style={styles.row}>
-              <TouchableOpacity
-                style={[styles.darkBtn, styles.flex1]}
-                onPress={() => {
-                  if (timerPick <= 0) return;
-                  setTimerPickOpen(false);
-                  startTimerFor(timerPick);
-                }}
-              >
-                <Text style={[styles.whiteBtnText, styles.centerText]}>▶ התחל</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.grayBtn, styles.flex1]}
-                onPress={() => {
-                  setTimerPickOpen(false);
-                  setTimerTo(timerPick);
-                }}
-              >
-                <Text style={[styles.grayBtnText, styles.centerText]}>אישור</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={[styles.grayBtn, styles.flex1]} onPress={() => setTimerPickOpen(false)}>
-                <Text style={[styles.grayBtnText, styles.centerText]}>ביטול</Text>
-              </TouchableOpacity>
-            </View>
-          }
-        >
-          <DurationWheels value={timerPick} onChange={setTimerPick} />
-        </PopupShell>
-      </WhenOpen>
-      <WhenOpen open={aiTimerOpen}>
-        <AiAskPopup
-          visible={aiTimerOpen}
-          title="✨ טיימר במשפט"
-          placeholder='למשל: "טיימר לביצה רכה" או "כמה זמן לבשל אורז"'
-          hint="ה-AI מבין כמה זמן, והטיימר מתחיל מיד."
-          onClose={() => setAiTimerOpen(false)}
-          run={runAiTimer}
-        />
-      </WhenOpen>
 
       <WhenOpen open={aiAlarmOpen}>
         <AiAskPopup

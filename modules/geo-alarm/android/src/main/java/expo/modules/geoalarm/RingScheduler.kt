@@ -144,9 +144,16 @@ object RingScheduler {
     all.put(id, ring)
     store(ctx, all)
     setAlarm(ctx, id, ring.getLong("at"))
+    if (TimerRing.isTimer(ring)) TimerRing.syncWarn(ctx, ring)
   }
 
+  /** Cancels a ring (and a timer's minute-before warning with it). */
   fun cancel(ctx: Context, id: String) {
+    cancelOnly(ctx, id)
+    if (!id.endsWith(":warn") && get(ctx, "$id:warn") != null) cancelOnly(ctx, "$id:warn")
+  }
+
+  fun cancelOnly(ctx: Context, id: String) {
     val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
     am.cancel(firePendingIntent(ctx, id))
     val all = load(ctx)
@@ -182,7 +189,11 @@ object RingScheduler {
       if (!id.endsWith(":snooze")) nextTaskRing(ring, System.currentTimeMillis() + 1000)?.let { schedule(ctx, it) }
     }
     try {
-      AlarmNotifier.show(ctx, shown)
+      when (ring.optString("kind")) {
+        "timer" -> TimerRing.onFire(ctx, shown)
+        "timerwarn" -> TimerRing.onWarn(ctx, shown)
+        else -> AlarmNotifier.show(ctx, shown)
+      }
     } catch (e: Exception) {
       log(ctx, "⚠️ שגיאה בהצגת הצלצול: " + (e.message ?: e.javaClass.simpleName))
     }
@@ -298,6 +309,10 @@ object RingScheduler {
       if (at <= now && now - at < 60_000L && source == "app") {
         // Due right now – the system is about to deliver it; just make sure it is registered.
         toSet.add(Pair(id, at))
+        continue
+      }
+      if (at <= now && ring.optString("kind") == "timerwarn") {
+        toRemove.add(id) // a minute-before warning that passed – nothing to tell
         continue
       }
       if (at <= now) {

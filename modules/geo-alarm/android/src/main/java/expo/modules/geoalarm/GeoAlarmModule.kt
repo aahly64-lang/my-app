@@ -137,6 +137,25 @@ class GeoAlarmModule : Module() {
       RingScheduler.takeDoneTasks(context)
     }
 
+    // ⏱️ timers (1.53.0)
+    Function("getRingJson") { id: String ->
+      RingScheduler.get(context, id)?.toString()
+    }
+
+    Function("timerRingingId") {
+      TimerRing.ringingId
+    }
+
+    Function("takeStoppedTimers") {
+      TimerRing.takeStopped(context)
+    }
+
+    Function("stopTimerRing") {
+      TimerRing.stop(context)
+      AlarmActivity.finishIfShowing()
+      Unit
+    }
+
     Function("getScheduledRingIds") {
       RingScheduler.ids(context)
     }

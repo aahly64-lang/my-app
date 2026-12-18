@@ -47,6 +47,19 @@ export interface RingSpec {
   taskDue?: string; // YYYY-MM-DD of this occurrence
   taskNextAt?: number; // the next occurrence's reminder time (0 = unknown)
   taskQueue?: { due: string; at: number }[]; // 1.50.1: the following occurrences – the next one is set when this one rings
+  // ⏱️ timers (1.53.0), see TimerRing.kt
+  tid?: string;
+  segName?: string;
+  step?: number;
+  round?: number;
+  segs?: { name: string; sec: number }[]; // the stages after this one
+  all?: { name: string; sec: number }[]; // every stage (for a repeat round and "🔁 שוב")
+  loops?: number; // rounds left after this one, -1 = forever
+  origLoops?: number;
+  sleep?: boolean;
+  warn?: 'off' | 'beep' | 'voice';
+  tset?: { volume: 'low' | 'mid' | 'full'; vibrate: boolean; style: 'full' | 'short'; speak: boolean; flip: boolean };
+  ringMs?: number; // how long the end rings (0 = until stopped, up to half an hour)
 }
 
 /** Rest timer sounds (1.29.0). */
@@ -280,6 +293,10 @@ type GeoAlarmNative = {
   cancelRing(id: string): void;
   takeDoneTasks(): string;
   getScheduledRingIds(): string[];
+  getRingJson?(id: string): string | null;
+  timerRingingId?(): string;
+  takeStoppedTimers?(): string;
+  stopTimerRing?(): void;
   rescheduleRings?(): number;
   ringStatus?(): string;
   logRing?(text: string): void;
@@ -444,6 +461,16 @@ export const GeoAlarm = {
   takeDoneTasks: (): { taskId: string; due: string }[] =>
     safe(() => JSON.parse(native!.takeDoneTasks() || '[]'), [] as { taskId: string; due: string }[]),
   getScheduledRingIds: () => safe(() => native!.getScheduledRingIds(), [] as string[]),
+  /** The stored ring (where a timer is now, also after +1 / again from the lock screen); null = none. */
+  getRing: (id: string): RingSpec | null =>
+    safe(() => {
+      const raw = native!.getRingJson ? native!.getRingJson(id) : null;
+      return raw ? (JSON.parse(raw) as RingSpec) : null;
+    }, null),
+  timerRingingId: (): string => safe(() => (native!.timerRingingId ? native!.timerRingingId() : ''), ''),
+  takeStoppedTimers: (): string[] =>
+    safe(() => (native!.takeStoppedTimers ? (JSON.parse(native!.takeStoppedTimers()) as string[]) : []), [] as string[]),
+  stopTimerRing: () => safe(() => (native!.stopTimerRing ? native!.stopTimerRing() : undefined), undefined),
   /** Re-register every ring with Android (1.49.2, on each app open). Returns how many had been missed. */
   rescheduleRings: (): number => safe(() => (native!.rescheduleRings ? native!.rescheduleRings() : 0), 0),
   /** Exact-alarm permission, registered rings, the next one and the ring log (🔧 in settings). */

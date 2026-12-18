@@ -77,10 +77,97 @@ class AlarmActivity : Activity() {
     val title = ring.optString("title", "שעון מעורר")
     val body = ring.optString("body", "")
 
+    if (ring.optString("kind") == "timer") {
+      // ⏱️ 1.53.0: the timer's own screen – overtime count, stop, +1 / +5, again
+      setContentView(buildTimerLayout(title))
+      var ms = ring.optLong("ringMs", 5 * 60_000L)
+      if (ms <= 0) ms = 30 * 60_000L
+      handler.postDelayed({ if (!finishing) { finishing = true; finish() } }, ms)
+      return
+    }
+
     setContentView(buildLayout(title, body))
 
     val duration = ring.optLong("durationMs", AlarmNotifier.DEFAULT_DURATION_MS)
     handler.postDelayed({ stopAndClose() }, if (duration > 0) duration else AlarmNotifier.DEFAULT_DURATION_MS)
+  }
+
+  private fun buildTimerLayout(title: String): LinearLayout {
+    val root = LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL
+      gravity = Gravity.CENTER
+      setBackgroundColor(Color.parseColor("#0F172A"))
+      setPadding(dp(24), dp(40), dp(24), dp(40))
+      layoutDirection = android.view.View.LAYOUT_DIRECTION_RTL
+    }
+    root.addView(label("⏱️", 60f))
+    root.addView(label(title, 30f, "#FACC15").apply { typeface = Typeface.DEFAULT_BOLD })
+    root.addView(label("הזמן נגמר", 22f, "#FFFFFF"))
+    val over = label("-00:00", 30f, "#FCA5A5").apply {
+      typeface = Typeface.MONOSPACE
+      textDirection = android.view.View.TEXT_DIRECTION_LTR
+      setPadding(0, dp(4), 0, 0)
+    }
+    root.addView(over)
+    root.addView(label("עבר מאז הסיום", 14f, "#94A3B8").apply { setPadding(0, 0, 0, dp(8)) })
+    val endAt = ring.optLong("at", System.currentTimeMillis())
+    val tick = object : Runnable {
+      override fun run() {
+        val sec = Math.max(0L, (System.currentTimeMillis() - endAt) / 1000L)
+        over.text = String.format(Locale.US, "-%02d:%02d", sec / 60, sec % 60)
+        handler.postDelayed(this, 1000L)
+      }
+    }
+    handler.post(tick)
+
+    val stopBtn = Button(this).apply {
+      text = "⏹ עצור"
+      setTextColor(Color.WHITE)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 32f)
+      typeface = Typeface.DEFAULT_BOLD
+      isAllCaps = false
+      background = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(Color.parseColor("#DC2626"))
+      }
+      setOnClickListener { stopAndClose() }
+    }
+    root.addView(stopBtn, LinearLayout.LayoutParams(dp(190), dp(190)).apply {
+      topMargin = dp(28)
+      bottomMargin = dp(28)
+      gravity = Gravity.CENTER_HORIZONTAL
+    })
+
+    val row = LinearLayout(this).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.CENTER
+    }
+    fun small(text: String, onClick: () -> Unit) = Button(this).apply {
+      this.text = text
+      setTextColor(Color.WHITE)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
+      isAllCaps = false
+      background = GradientDrawable().apply {
+        setColor(Color.parseColor("#334155"))
+        cornerRadius = dp(14).toFloat()
+      }
+      setOnClickListener { onClick() }
+    }
+    val lp = { LinearLayout.LayoutParams(0, dp(64), 1f).apply { marginStart = dp(6); marginEnd = dp(6) } }
+    row.addView(small("+1 דק'") { timerAction { TimerRing.extend(this, ring, 60_000L) } }, lp())
+    row.addView(small("+5 דק'") { timerAction { TimerRing.extend(this, ring, 300_000L) } }, lp())
+    if ((ring.optJSONArray("all")?.length() ?: 0) > 0) {
+      row.addView(small("🔁 שוב") { timerAction { TimerRing.again(this, ring) } }, lp())
+    }
+    root.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    return root
+  }
+
+  private fun timerAction(action: () -> Unit) {
+    if (finishing) return
+    try { action() } catch (e: Exception) {}
+    finishing = true
+    finish()
   }
 
   private fun dp(value: Int): Int =

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { setShortcutGroup } from './shortcuts';
 import {
   ActivityIndicator,
   Alert,
@@ -785,7 +786,7 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
 
   // ---------- 1.51.0: app-icon shortcuts ----------
   useEffect(() => {
-    GeoAlarm.setDocShortcuts([
+    setShortcutGroup('docs', [
       ['scan', '📷 סרוק מסמך'],
       ['show-id', '🪪 הצג תעודה'],
       ['personal', '🗂️ תיק אישי'],

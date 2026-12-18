@@ -16,6 +16,7 @@
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_HEALTH" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
   <uses-permission android:name="android.permission.health.READ_STEPS" />
   <queries>
     <package android:name="com.google.android.apps.healthdata" />
@@ -51,6 +52,10 @@
       android:name="expo.modules.geoalarm.WalkService"
       android:exported="false"
       android:foregroundServiceType="health|location" />
+    <service
+      android:name="expo.modules.geoalarm.TimerRingService"
+      android:exported="false"
+      android:foregroundServiceType="mediaPlayback" />
     <receiver
       android:name="expo.modules.geoalarm.StepsWidget"
       android:exported="true"

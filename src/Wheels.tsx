@@ -94,7 +94,7 @@ const range = (from: number, to: number, step = 1) => {
 const nearest = (list: number[], v: number) => list.reduce((b, x, i) => (Math.abs(x - v) < Math.abs(list[b] - v) ? i : b), 0);
 
 /** Hours (optional) : minutes : seconds wheels. `value` and `onChange` in seconds. */
-export function DurationWheels({ value, onChange, hours = true, maxMinutes = 59, secStep = 1 }: { value: number; onChange: (sec: number) => void; hours?: boolean; maxMinutes?: number; secStep?: number }) {
+export function DurationWheels({ value, onChange, hours = true, maxMinutes = 59, secStep = 1, seconds = true, labels = ['שעות', 'דקות', 'שניות'] }: { value: number; onChange: (sec: number) => void; hours?: boolean; maxMinutes?: number; secStep?: number; seconds?: boolean; labels?: [string, string, string] }) {
   const c = useTheme();
   const H = range(0, 23);
   const M = range(0, maxMinutes);
@@ -113,13 +113,17 @@ export function DurationWheels({ value, onChange, hours = true, maxMinutes = 59,
     <View style={{ flexDirection: I18nManager.isRTL ? 'row-reverse' : 'row', justifyContent: 'center', alignItems: 'center', marginVertical: 8 }}>
       {hours ? (
         <>
-          <Wheel values={H} index={hi} label="שעות" onChange={(i) => set(H[i], M[mi], S[si])} />
+          <Wheel values={H} index={hi} label={labels[0]} pad={!seconds} onChange={(i) => set(H[i], M[mi], S[si])} />
           {colon}
         </>
       ) : null}
-      <Wheel values={M} index={mi} label="דקות" pad={hours} onChange={(i) => set(H[hi], M[i], S[si])} />
-      {colon}
-      <Wheel values={S} index={si} label="שניות" pad onChange={(i) => set(H[hi], M[mi], S[i])} />
+      <Wheel values={M} index={mi} label={labels[1]} pad={hours} onChange={(i) => set(H[hi], M[i], S[si])} />
+      {seconds ? (
+        <>
+          {colon}
+          <Wheel values={S} index={si} label={labels[2]} pad onChange={(i) => set(H[hi], M[mi], S[i])} />
+        </>
+      ) : null}
     </View>
   );
 }

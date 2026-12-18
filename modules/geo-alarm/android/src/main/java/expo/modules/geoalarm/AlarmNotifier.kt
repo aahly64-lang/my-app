@@ -223,7 +223,7 @@ object AlarmNotifier {
    * with "עצור" whose own sound (a short beep loop, res/raw/timer_beep) repeats (FLAG_INSISTENT) for
    * up to a minute. The system plays it, so it keeps beeping even if the app's process is gone.
    */
-  private fun showTimer(context: Context, ring: JSONObject) {
+  fun showLegacy(context: Context, ring: JSONObject) {
     val resId = context.resources.getIdentifier("timer_beep", "raw", context.packageName)
     val sound = if (resId != 0) Uri.parse("android.resource://" + context.packageName + "/" + resId)
       else (RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION) ?: defaultSoundUri())
@@ -248,7 +248,7 @@ object AlarmNotifier {
     try {
       val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
       val max = audio.getStreamMaxVolume(AudioManager.STREAM_ALARM)
-      if (audio.getStreamVolume(AudioManager.STREAM_ALARM) < max / 2) audio.setStreamVolume(AudioManager.STREAM_ALARM, max / 2, 0)
+      audio.setStreamVolume(AudioManager.STREAM_ALARM, max, 0)
     } catch (e: Exception) {
     }
     val json = ring.toString()
@@ -289,7 +289,8 @@ object AlarmNotifier {
       return
     }
     if (ring.optString("kind") == "timer") {
-      showTimer(context, ring)
+      // 1.53.0: the app plays the timer's sound itself (TimerRing); showLegacy is only the fallback
+      TimerRing.onFire(context, ring)
       return
     }
     val sound = soundUri(ring)
@@ -355,6 +356,7 @@ object AlarmNotifier {
   }
 
   fun stop(context: Context) {
+    TimerRing.stop(context)
     NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID)
     stopVibration(context)
     // Once more a moment later, in case the system was mid-pattern when the notification was removed.
@@ -392,7 +394,7 @@ object AlarmNotifier {
     return v
   }
 
-  private fun startVibration(context: Context, onOff: LongArray, totalMs: Long) {
+  fun startVibration(context: Context, onOff: LongArray, totalMs: Long) {
     try {
       val v = appVibrator(context) ?: return
       if (!v.hasVibrator()) return
