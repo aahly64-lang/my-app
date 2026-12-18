@@ -62,3 +62,23 @@ The Google Maps URL contains just two public stop coordinates and walking mode.
 Only an explicit tap launches the link. No position or account information is added.
 External directions can use a different entrance or path from the local estimate.
 No directions inside the station are computed. Do not infer that a transfer is accessible.
+
+## Rail planning and stop times in 0.5.0
+
+The route-level rail selector is independent of the stop search filter. Regular
+search retains the preceding one-transfer behavior. Rail planning builds service-day
+events for the two endpoints, looks up candidate rail platforms and checks transfers
+to a scheduled train, light rail or Carmelit service. Either side can be a direct
+boarding or an additional vehicle. Both feeder legs must fit the selected train.
+The rail slice must be strictly ordered on a single trip and service date. The
+optional national or urban filter applies to that slice. Direct-only suppresses
+the two feeder legs. No-walk excludes transfers between distinct platform IDs.
+
+The six-hour arrival horizon, 300 m nearby stop radius, transfer buffers, 45-minute
+maximum connection and endpoint caps still apply. Return up to six suggestions.
+An earlier bus-only itinerary cannot suppress rail results. The bounded search
+can miss alternatives and does not certify the feasibility of a walk.
+Per-stop times are computed from the exact selected departure and its pattern
+offset, including trips that cross midnight. For a route lookup, actual runs
+on the chosen local date provide the candidate timings. A day with no scheduled
+service does not borrow times from another day.

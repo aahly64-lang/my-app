@@ -155,3 +155,30 @@ data. Replayed rail and transfer cases with the extracted SQLite asset. A local 
 of 130 searches resulted in 231 suggestions across 65 searches, all passing the
 service, timing, order, distance, pickup and alighting checks. This does not measure
 completeness and is distinct from a device test.
+
+## 0.5.0 rail alternatives in the journey planner
+
+At e81213a5 all 3 Python importer tests, 14 query tests with national data,
+TypeScript checks, mounted screen tests with native controls mocked and the
+Android JS export passed. Added fixtures for two changes, first and last buses,
+midnight overflow, pickup restrictions, a missed connection and inactive dates.
+Verified 14 statements using the Expo SQLite 3.45.3 library. In 120 sampled
+rail searches, 86 returned results. All 466 suggestions (889 legs) passed
+independent checks of trip order, boarding, alighting, service dates, arrival
+limit, transfer timing and endpoint radius. This sample measures consistency,
+not itinerary completeness or real-world connections.
+
+Replayed a bus-stop pair with both a faster bus-only option and a scheduled
+rail alternative. Confirmed that changing the departure minute, switching
+between urban and national rail, opening timed calls, returning, changing the
+direct-only switch and restoring regular results worked in the mounted screen.
+Cross-checked the two buses and two separate train runs with the original GTFS
+calendar, trips and stop_times. Device and field validation remain open.
+
+[Preview build 50392078643](https://github.com/aahly64-lang/my-app/actions/runs/50392078643) succeeded.
+APK SHA-256 7d7288301bfb95d420b8264d15ca98cbe5a797acfbcb94b8f0ba01b3c994f730.
+Database SHA-256 fb06956cac7544670a419a3705980fa66f9307ffc19e78a070cc15cf7900cb5d.
+Verified APK version 0.5.0, code 5, unchanged preview package, permissions and v2 signer,
+both ARM architectures, the bundled JS strings, the stored database and the archive
+and package digests. Repeated the 120 searches and the mounted route replay against
+the extracted SQLite database. This did not involve a physical device or emulator.
