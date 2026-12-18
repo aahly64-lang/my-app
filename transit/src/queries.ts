@@ -414,3 +414,159 @@ export async function nearbyDirect(
     )
     .slice(0, 3);
 }
+
+// Both platforms are explicit. A small straight-line gap does not prove a pedestrian connection.
+type Platform = Pick<Stop, 'id' | 'name' | 'code' | 'lat' | 'lon'>;
+export type Connection = Suggestion & {
+  ride: Journey & { change: NonNullable<Journey['change']> };
+  off: Platform;
+  on: Platform;
+  gap: number;
+};
+type Service = Omit<Ride, 'depart'> & { endpoint: string; base: number; at: number; route: string };
+type Event = { service: Service; at: number; seq: number };
+type PlatformEvents = { stop: Platform; events: Event[] };
+
+export async function nearbyChanges(
+  db: Reader,
+  meta: Schedule,
+  from: Stop,
+  to: Stop,
+  time: number,
+): Promise<Connection[]> {
+  const dates = span(meta, time, 6);
+  if (!dates.values.length || from.id === to.id) return [];
+  const radius = Math.min(300, Math.floor(metersBetween(from, to) / 3));
+  const latest = time + 21600;
+  // Keep the explicitly selected platform even in dense stations. Fetch timings only
+  // for trips active on the right service date and inside the six-hour horizon.
+  async function side(endpoint: Stop, first: boolean) {
+    const role = first ? 'board' : 'alight';
+    const nearby = await localStops(db, endpoint.lat, endpoint.lon, radius, role, 16);
+    const stops = new Map(nearby.map((s) => [s.id, s]));
+    stops.set(endpoint.id, { ...endpoint, meters: 0 });
+    const ids = [...stops.keys()];
+    const offset = first ? 'a.dep' : 'a.arr';
+    const services = await db.getAllAsync<Service>(
+      dates.sql +
+        'SELECT a.stop endpoint,a.pattern,a.seq,u.trip,p.route,p.head,r.line,r.agency,r.mode,' +
+        'd.base+u.start base,d.base+u.start+' +
+        offset +
+        ' at ' +
+        boarding +
+        'WHERE a.stop IN (' +
+        ids.map(() => '?').join(',') +
+        ') AND a.' +
+        role +
+        '=0 AND d.base+u.start+' +
+        offset +
+        ' BETWEEN ? AND ? ORDER BY at,u.trip,a.seq LIMIT 1800',
+      ...dates.values,
+      ...ids,
+      time,
+      latest,
+    );
+    const active = new Map<number, Service[]>();
+    for (const run of services) {
+      const access = stops.get(run.endpoint)!;
+      if (first && access.id !== from.id && run.at - time < 120 + access.meters) continue;
+      if (!active.has(run.pattern)) active.set(run.pattern, []);
+      active.get(run.pattern)!.push(run);
+    }
+    return { stops, active };
+  }
+  const [starts, ends] = await Promise.all([side(from, true), side(to, false)]);
+  if (!starts.active.size || !ends.active.size) return [];
+  // Read each pattern once, even when several departures share it.
+  type Visit = Platform & {
+    pattern: number;
+    seq: number;
+    dep: number;
+    arr: number;
+    board: number;
+    alight: number;
+  };
+  const patterns = [...new Set([...starts.active.keys(), ...ends.active.keys()])];
+  const exits = new Map<string, PlatformEvents>(),
+    entries = new Map<string, PlatformEvents>();
+  function record(target: Map<string, PlatformEvents>, visit: Visit, service: Service, at: number) {
+    if (at < time || at > latest) return;
+    const { id, code, name, lat, lon, seq } = visit;
+    if (!target.has(id)) target.set(id, { stop: { id, code, name, lat, lon }, events: [] });
+    target.get(id)!.events.push({ service, at, seq });
+  }
+  for (let i = 0; i < patterns.length; i += 400) {
+    const batch = patterns.slice(i, i + 400);
+    const visits = await db.getAllAsync<Visit>(
+      'SELECT v.pattern,v.seq,v.dep,v.arr,v.board,v.alight,s.id,s.code,s.name,s.lat,s.lon ' +
+        'FROM visits v JOIN stops s ON s.id=v.stop WHERE v.pattern IN (' +
+        batch.map(() => '?').join(',') +
+        ') ORDER BY v.pattern,v.seq',
+      ...batch,
+    );
+    for (const v of visits) {
+      if (v.id === from.id || v.id === to.id) continue;
+      if (v.alight === 0)
+        for (const r of starts.active.get(v.pattern) ?? []) {
+          if (v.seq > r.seq && v.id !== r.endpoint) record(exits, v, r, r.base + v.arr);
+        }
+      if (v.board === 0)
+        for (const r of ends.active.get(v.pattern) ?? []) {
+          if (v.seq < r.seq && v.id !== r.endpoint) record(entries, v, r, r.base + v.dep);
+        }
+    }
+  }
+  // Cells are wider than 300 m across Israel. Only compare adjacent cells,
+  // then test the actual distance and the two clocks at the interchange.
+  const grid = new Map<number, PlatformEvents[]>();
+  const cell = (s: Platform) => Math.floor(s.lat * 300) * 100000 + Math.floor(s.lon * 250);
+  for (const entry of entries.values()) {
+    const key = cell(entry.stop);
+    entry.events.sort((a, b) => a.at - b.at);
+    if (!grid.has(key)) grid.set(key, []);
+    grid.get(key)!.push(entry);
+  }
+  const best = new Map<string, { score: number; option: Connection }>();
+  for (const { stop: off, events } of exits.values()) {
+    const key = cell(off);
+    events.sort((a, b) => a.at - b.at);
+    for (const dx of [-100000, 0, 100000])
+      for (const dy of [-1, 0, 1]) {
+        for (const { stop: on, events: boardings } of grid.get(key + dx + dy) ?? []) {
+          const gap = metersBetween(off, on);
+          if (gap > 300) continue;
+          const buffer = on.id === off.id ? 300 : 600 + gap;
+          let first = 0;
+          for (const exit of events) {
+            while (first < boardings.length && boardings[first].at < exit.at + buffer) first++;
+            const a = exit.service;
+            const start = starts.stops.get(a.endpoint)!;
+            for (let j = first; j < boardings.length && boardings[j].at <= exit.at + 2700; j++) {
+              const entry = boardings[j],
+                b = entry.service;
+              if (a.route === b.route || a.trip === b.trip || a.endpoint === on.id || b.endpoint === off.id)
+                continue;
+              if (a.at >= exit.at || entry.at >= b.at) continue;
+              const end = ends.stops.get(b.endpoint)!;
+              // Prefer short gaps and later departures for the same onward trip.
+              const score = (start.meters + end.meters + gap) * 3 + (b.at - a.at);
+              const id = b.trip + '@' + b.base;
+              if ((best.get(id)?.score ?? Infinity) <= score) continue;
+              const next: Ride = { ...b, seq: entry.seq, depart: entry.at };
+              const change = { name: off.name, code: off.code, at: exit.at, next };
+              const ride = { ...a, depart: a.at, arrive: b.at, endSeq: b.seq, change };
+              best.set(id, { score, option: { start, end, off, on, gap, ride } });
+            }
+          }
+        }
+      }
+  }
+  const ranked = [...best.values()]
+    .sort((a, b) => a.option.ride.arrive - b.option.ride.arrive || a.score - b.score)
+    .map((v) => v.option);
+  // Keep an exact destination visible if several earlier trips stop nearby.
+  const exact = ranked.find((v) => v.end.id === to.id);
+  const shown = ranked.slice(0, 4);
+  if (exact && !shown.includes(exact)) shown[shown.length - 1] = exact;
+  return shown;
+}

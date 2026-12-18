@@ -76,6 +76,8 @@ export const styles = (c: Palette) =>
     },
     dateValue: { fontSize: 16, fontWeight: '700', color: c.text, fontVariant: ['tabular-nums'] },
     timeButton: { flexGrow: 1, flexBasis: 128 },
+    editor: { gap: 6, paddingBottom: 5 },
+    cancel: { minHeight: 44, paddingHorizontal: 10, justifyContent: 'center' },
     field: {
       flexDirection: 'row',
       alignItems: 'center',

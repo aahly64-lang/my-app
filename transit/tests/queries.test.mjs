@@ -131,3 +131,50 @@ test('Nearby alternatives pair correct directions and permit drop-off-only desti
   assert.deepEqual(await q.nearbyDirect(tiny, m, { ...origin, lat: 31.9 }, dest, tue), []);
   await assert.rejects(q.nearbyDirect(tiny, m, origin, dest, tue - 3 * 86400), RangeError);
 });
+
+test('Changing platforms after midnight requires two active legs, enough time and nearby stops', async () => {
+  const d = new DatabaseSync(':memory:');
+  try {
+    d.exec(
+      "ATTACH DATABASE '" +
+        new URL('../.cache/tiny.db', import.meta.url).pathname.replaceAll("'", "''") +
+        "' AS f",
+    );
+    for (const name of ['stops', 'routes', 'patterns', 'visits', 'runs'])
+      d.exec('CREATE TABLE ' + name + ' AS SELECT * FROM f.' + name);
+    const db = { getAllAsync: async (sql, ...values) => d.prepare(sql).all(...values) };
+    const [a] = await q.findStops(db, '010');
+    const [b] = await q.findStops(db, '014');
+    const from = { ...a, id: 'outward', lat: a.lat - 0.00035 };
+    const to = { ...b, id: 'opposite', lat: b.lat + 0.0004 };
+    d.exec("INSERT INTO stops SELECT '5','015','מרכז ב',city,lat,lon+0.001,search FROM stops WHERE id='2'");
+    d.exec("UPDATE visits SET stop='5' WHERE pattern=(SELECT pattern FROM runs WHERE trip='t3') AND seq=1");
+    // Keep the other drop-off away from the new interchange.
+    d.exec("UPDATE stops SET lon=35.02 WHERE id='3'");
+    const find = (at = tue - 300) => q.nearbyChanges(db, m, from, to, at);
+    assert.deepEqual(await find(), []);
+    d.exec("UPDATE runs SET start=start+600 WHERE trip='t3'");
+    assert.deepEqual(await q.plan(db, m, a.id, b.id, tue - 300), []);
+    const choices = await find();
+    assert.equal(choices.length, 1);
+    const { start, end, off, on, gap, ride } = choices[0];
+    assert.deepEqual([start.code, off.code, on.code, end.code], ['010', '012', '015', '014']);
+    assert.ok(gap > 90 && gap < 100);
+    assert.equal(ride.change.at, wed);
+    assert.equal(ride.change.next.depart, wed + 1020);
+    assert.equal(ride.arrive, wed + 1500);
+    assert.deepEqual(await find(tue - 30), []);
+    assert.deepEqual(await find(tue - 86400), []);
+    assert.deepEqual(await q.nearbyChanges(db, m, to, from, tue - 300), []);
+    d.exec("UPDATE visits SET board=2 WHERE stop='5'");
+    assert.deepEqual(await find(), []);
+    d.exec("UPDATE visits SET board=0 WHERE stop='5';UPDATE visits SET alight=1 WHERE stop='2'");
+    assert.deepEqual(await find(), []);
+    d.exec("UPDATE visits SET alight=0 WHERE stop='2';UPDATE stops SET lon=35.01 WHERE id='5'");
+    assert.deepEqual(await find(), []);
+    d.exec("UPDATE stops SET lon=35.001 WHERE id='5';UPDATE runs SET start=start+2700 WHERE trip='t3'");
+    assert.deepEqual(await find(), []);
+  } finally {
+    d.close();
+  }
+});
