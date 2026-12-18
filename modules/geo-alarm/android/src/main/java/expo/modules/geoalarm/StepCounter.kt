@@ -321,6 +321,7 @@ class StepReceiver : BroadcastReceiver() {
     try {
       StepCounter.sample(context) {
         StepsExtras.checkMove(context)
+        StepsExtras.checkEvening(context)
         pending.finish()
       }
     } catch (_: Exception) {

@@ -33,6 +33,8 @@ object StepsExtras {
   private const val PREFS = "geo_alarm_steps_v1"
   private const val CH_GOAL = "steps_goal_v1"
   private const val CH_MOVE = "steps_move_v1"
+  private const val CH_EVENING = "steps_evening_v1"
+  private const val ID_EVENING = 47322
   private const val ID_GOAL = 47320
   private const val ID_MOVE = 47321
 
@@ -119,6 +121,27 @@ object StepsExtras {
       if (now - active < mins * 60_000L || now - last < mins * 60_000L) return
       p.edit().putLong("moveAt", now).apply()
       notify(ctx, CH_MOVE, "תזכורת לזוז", ID_MOVE, "🚶 זמן לקום ולזוז", "כבר $mins דקות כמעט בלי צעדים. כמה דקות הליכה?")
+    } catch (_: Exception) {}
+  }
+
+  /** 1.51.0: one evening nudge when far from the day's goal (opt-in). */
+  fun checkEvening(ctx: Context) {
+    try {
+      val c = cfg(ctx)
+      if (!c.optBoolean("eveningOn")) return
+      val cal = Calendar.getInstance()
+      val at = c.optInt("eveningAt", 19).coerceIn(12, 22)
+      val h = cal.get(Calendar.HOUR_OF_DAY)
+      if (h < at || h >= 23) return
+      val p = prefs(ctx)
+      val today = dayKey(cal)
+      if (p.getString("eveningDay", "") == today) return
+      val goal = c.optInt("goal", 8000)
+      val total = todaySteps(ctx)
+      if (goal <= 0 || total >= goal * 0.8) return
+      p.edit().putString("eveningDay", today).apply()
+      val left = goal - total
+      notify(ctx, CH_EVENING, "תזכורת ערב לצעדים", ID_EVENING, "👣 חסרים ${fmt(left)} צעדים", "הליכה של כ-${maxOf(5, left / 100)} דקות ואתה ביעד של היום.")
     } catch (_: Exception) {}
   }
 

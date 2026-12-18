@@ -46,6 +46,7 @@ export interface RingSpec {
   taskId?: string; // recurring task reminder (1.29.3): shows "✓ בוצע הפעם"
   taskDue?: string; // YYYY-MM-DD of this occurrence
   taskNextAt?: number; // the next occurrence's reminder time (0 = unknown)
+  taskQueue?: { due: string; at: number }[]; // 1.50.1: the following occurrences – the next one is set when this one rings
 }
 
 /** Rest timer sounds (1.29.0). */
@@ -195,6 +196,11 @@ export interface WalkLive {
   targetProgress?: number; // 0..1
   intervalSec?: number;
   fastPhase?: boolean;
+  climbM?: number; // ⛰ meters climbed (1.51.0)
+  ghostMs?: number; // 🏁 racing this best time…
+  ghostM?: number; // …over this distance
+  ghostDiff?: number; // seconds ahead (+) / behind (-)
+  paceSec?: number; // 🎧 target pace, seconds per km
 }
 export interface StepsNativeConfig {
   goal: number;
@@ -206,6 +212,8 @@ export interface StepsNativeConfig {
   moveTo: number;
   accent: string;
   saver?: boolean;
+  eveningOn?: boolean; // ⏰ 1.51.0
+  eveningAt?: number;
 }
 export interface WalkRecord {
   start: number;
@@ -227,6 +235,11 @@ export interface WalkRecord {
   targetM?: number;
   targetDone?: boolean;
   intervalSec?: number;
+  climbM?: number;
+  ghostMs?: number;
+  ghostM?: number;
+  ghostDiff?: number;
+  paceSec?: number;
 }
 
 type GeoAlarmNative = {
@@ -383,7 +396,7 @@ export const GeoAlarm = {
   stepsSchedule: () => safe(() => native!.stepsSchedule(), undefined),
   stepsMerge: (days: Record<string, number[]>) => safe(() => native!.stepsMerge(JSON.stringify(days)), undefined),
   stepsSetVehicle: (on: boolean) => safe(() => native!.stepsSetVehicle(on), undefined),
-  walkStart: (opts: { stride: number; gps?: boolean; run?: boolean; voice?: boolean; targetMin?: number; targetM?: number; intervalSec?: number; saver?: boolean }) =>
+  walkStart: (opts: { stride: number; gps?: boolean; run?: boolean; voice?: boolean; targetMin?: number; targetM?: number; intervalSec?: number; saver?: boolean; ghostMs?: number; ghostM?: number; paceSec?: number }) =>
     safe(() => native!.walkStart(JSON.stringify({ ...opts, stride: Math.round(opts.stride) })), undefined),
   walkTrack: (start: number): [number, number][] => safe(() => JSON.parse(native!.walkTrack(start)), []),
   /** Goal / calibration factor / opt-in notifications / widget color, for the native side (1.41.0). */

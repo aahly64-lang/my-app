@@ -184,6 +184,23 @@ class WalkService : Service(), SensorEventListener {
     @Volatile var fastPhase = true
     @Volatile var halfSaid = false
     @Volatile var doneSaid = false
+    // 1.51.0: 🏁 race against the best time of a saved route, 🎧 pace coach, ⛰ climb
+    @Volatile var ghostMs = 0L
+    @Volatile var ghostM = 0
+    @Volatile var ghostNext = 500.0
+    @Volatile var ghostDiff = 0 // + seconds ahead of the best, - behind
+    @Volatile var paceSec = 0 // target seconds per km (0 = off)
+    @Volatile var paceAt = 0L
+    @Volatile var paceDist = 0.0
+    @Volatile var climbM = 0.0
+
+    /** Seconds ahead (+) or behind (-) the best time at the distance walked so far (constant pace of the best). */
+    fun ghostNow(): Int {
+      if (ghostMs <= 0 || ghostM <= 0) return 0
+      val d = distance()
+      val expected = ghostMs * d / ghostM
+      return ((expected - (System.currentTimeMillis() - startedAt)) / 1000.0).toInt()
+    }
 
     /** 0..1 of the goal (0 when no goal). */
     fun targetProgress(): Double =
@@ -207,6 +224,9 @@ class WalkService : Service(), SensorEventListener {
       targetM = o.optInt("targetM", 0).coerceIn(0, 50000)
       intervalSec = o.optInt("intervalSec", 0).coerceIn(0, 600)
       saver = o.optBoolean("saver", true)
+      ghostMs = o.optLong("ghostMs", 0L).coerceIn(0L, 6 * 3600_000L)
+      ghostM = o.optInt("ghostM", 0).coerceIn(0, 100000)
+      paceSec = o.optInt("paceSec", 0).coerceIn(0, 1800)
       voice = o.optBoolean("voice")
       useGps = o.optBoolean("gps") &&
         ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -261,6 +281,11 @@ class WalkService : Service(), SensorEventListener {
         o.put("targetProgress", targetProgress())
         o.put("intervalSec", intervalSec)
         o.put("fastPhase", fastPhase)
+        o.put("climbM", Math.round(climbM))
+        o.put("ghostMs", ghostMs)
+        o.put("ghostM", ghostM)
+        o.put("ghostDiff", ghostNow())
+        o.put("paceSec", paceSec)
         synchronized(track) {
           // the live route, thinned to ≤300 points
           val step = maxOf(1, track.size / 300)
@@ -344,6 +369,8 @@ class WalkService : Service(), SensorEventListener {
   private var lastWalkTick = 0L
   private var lastLoc: Location? = null
   private var altBase = Float.NaN // lowest smoothed altitude since the last floor
+  private var climbRef = Float.NaN // ⛰ lowest smoothed height since the last counted rise
+  private var gpsAltRef = Double.NaN
   private var alt = Float.NaN
   // all methods spelled out: on Android 10 and older the extra ones aren't default methods yet
   private val locListener = object : LocationListener {
@@ -369,7 +396,16 @@ class WalkService : Service(), SensorEventListener {
       gpsM += d
     }
     lastLoc = loc
-    synchronized(track) { track.add(doubleArrayOf(loc.latitude, loc.longitude)) }
+    val a = if (loc.hasAltitude()) loc.altitude else Double.NaN
+    if (!hasBaro && !a.isNaN()) {
+      // ⛰ climb from GPS height when there is no barometer (rough: only rises of 3 m and more)
+      if (gpsAltRef.isNaN() || a < gpsAltRef) gpsAltRef = a
+      else if (a - gpsAltRef >= 3.0) {
+        climbM += a - gpsAltRef
+        gpsAltRef = a
+      }
+    }
+    synchronized(track) { track.add(doubleArrayOf(loc.latitude, loc.longitude, a)) }
     checkKm()
   }
 
@@ -418,6 +454,13 @@ class WalkService : Service(), SensorEventListener {
     lastKmAt = 0L
     lastLoc = null
     altBase = Float.NaN
+    climbRef = Float.NaN
+    gpsAltRef = Double.NaN
+    climbM = 0.0
+    ghostNext = 500.0
+    ghostDiff = 0
+    paceAt = 0L
+    paceDist = 0.0
     alt = Float.NaN
     synchronized(track) { track.clear() }
     splits.clear()
@@ -451,7 +494,7 @@ class WalkService : Service(), SensorEventListener {
         .apply { acquire(MAX_MS + 60_000L) }
     } catch (_: Exception) {}
     handler.postDelayed(tick, 5000)
-    if (intervalSec > 0 || targetMin > 0 || targetM > 0) {
+    if (intervalSec > 0 || targetMin > 0 || targetM > 0 || ghostMs > 0 || paceSec > 0) {
       if (intervalSec > 0) say("מהר", true)
       handler.postDelayed(secTick, 1000)
     }
@@ -494,6 +537,36 @@ class WalkService : Service(), SensorEventListener {
         doneSaid = true
         say("הגעת ליעד. כל הכבוד!", true)
         updateNotification()
+      }
+      // 🏁 every 500 m: ahead / behind the best time
+      if (ghostMs > 0 && ghostM > 0 && distance() >= ghostNext) {
+        val diff = ghostNow()
+        ghostNext += 500.0
+        val sec = Math.abs(diff)
+        val t = if (sec >= 60) "${sec / 60} דקות ו-${sec % 60} שניות" else "$sec שניות"
+        say(
+          if (distance() >= ghostM) (if (diff >= 0) "סיימת את המסלול. שיא חדש! מהיר ב-$t" else "סיימת את המסלול. $t מאחורי השיא")
+          else if (sec < 5) "בדיוק בקצב של השיא"
+          else if (diff > 0) "אתה $t לפני השיא" else "אתה $t מאחורי השיא",
+          false
+        )
+        if (distance() >= ghostM) ghostNext = Double.MAX_VALUE
+      }
+      // 🎧 pace coach: once a minute (after the first 2), only when off by more than 8%
+      if (paceSec > 0) {
+        if (paceAt == 0L) {
+          paceAt = now
+          paceDist = distance()
+        } else if (now - paceAt >= 60_000L) {
+          val d = distance() - paceDist
+          paceAt = now
+          paceDist = distance()
+          if (now - startedAt >= 120_000L && d >= 20.0) {
+            val pace = 60.0 / (d / 1000.0) // seconds per km in the last minute
+            if (pace > paceSec * 1.08) say("תגביר קצת", true)
+            else if (pace < paceSec * 0.92) say("תאט קצת", true)
+          }
+        }
       }
       handler.postDelayed(this, 1000)
     }
@@ -556,6 +629,11 @@ class WalkService : Service(), SensorEventListener {
         val a = SensorManager.getAltitude(SensorManager.PRESSURE_STANDARD_ATMOSPHERE, e.values[0])
         alt = if (alt.isNaN()) a else alt + 0.1f * (a - alt)
         if (altBase.isNaN() || alt < altBase) altBase = alt
+        if (climbRef.isNaN() || alt < climbRef) climbRef = alt
+        else if (alt - climbRef >= 1f) {
+          climbM += (alt - climbRef).toDouble()
+          climbRef = alt
+        }
         if (alt - altBase >= 3f) {
           floors++
           altBase = alt
@@ -684,6 +762,11 @@ class WalkService : Service(), SensorEventListener {
             .put("targetM", targetM)
             .put("targetDone", targetProgress() >= 1.0)
             .put("intervalSec", intervalSec)
+            .put("climbM", Math.round(climbM))
+            .put("ghostMs", ghostMs)
+            .put("ghostM", ghostM)
+            .put("ghostDiff", if (ghostMs > 0) ghostNow() else 0)
+            .put("paceSec", paceSec)
         )
         // the route in its own file (can be long)
         synchronized(track) {
@@ -694,7 +777,9 @@ class WalkService : Service(), SensorEventListener {
               val arr = JSONArray()
               var i = 0
               while (i < track.size) {
-                arr.put(JSONArray().put(track[i][0]).put(track[i][1]))
+                val pt = JSONArray().put(track[i][0]).put(track[i][1])
+                if (track[i].size > 2 && !track[i][2].isNaN()) pt.put(Math.round(track[i][2]).toInt())
+                arr.put(pt)
                 i += step
               }
               File(dir, "$startedAt.json").writeText(arr.toString())

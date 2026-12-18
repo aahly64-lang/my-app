@@ -463,14 +463,26 @@ export function Calibration({ settings, onSettings, big }: { settings: StepsSett
 
 // ---------------------------------------------------------------- route map
 
-export function RouteMap({ track, title, onClose }: { track: [number, number][]; title: string; onClose: () => void }) {
+export function RouteMap({
+  track,
+  title,
+  onClose,
+  many,
+}: {
+  track: [number, number][];
+  title: string;
+  onClose: () => void;
+  many?: [number, number][][]; // 🗺 all routes on one map (1.51.0)
+}) {
   const styles = useAppStyles();
   const { c } = useS();
   const frame = useScreenFrame();
-  const pts = track.map(([latitude, longitude]) => ({ latitude, longitude }));
-  const lats = pts.map((p) => p.latitude);
-  const lons = pts.map((p) => p.longitude);
-  const region = pts.length
+  const lines = (many ?? [track]).map((t) => t.map(([latitude, longitude]) => ({ latitude, longitude }))).filter((l) => l.length >= 2);
+  const all = lines.flat();
+  const pts = lines[0] ?? [];
+  const lats = all.map((p) => p.latitude);
+  const lons = all.map((p) => p.longitude);
+  const region = all.length
     ? {
         latitude: (Math.min(...lats) + Math.max(...lats)) / 2,
         longitude: (Math.min(...lons) + Math.max(...lons)) / 2,
@@ -478,6 +490,11 @@ export function RouteMap({ track, title, onClose }: { track: [number, number][];
         longitudeDelta: Math.max(0.004, (Math.max(...lons) - Math.min(...lons)) * 1.5),
       }
     : { latitude: 31.95, longitude: 34.8, latitudeDelta: 0.5, longitudeDelta: 0.5 };
+  // ⛰ height along the route, when the points carry it (walks from 1.51.0)
+  const heights = many ? [] : (track as unknown as number[][]).map((p) => p[2]).filter((h): h is number => typeof h === 'number');
+  const hMin = heights.length ? Math.min(...heights) : 0;
+  const hMax = heights.length ? Math.max(...heights) : 0;
+  const shown = heights.length > 60 ? heights.filter((_, i) => i % Math.ceil(heights.length / 60) === 0) : heights;
   return (
     <Modal visible animationType="slide" onRequestClose={onClose}>
       <View style={[{ flex: 1, backgroundColor: c.bg }, frame.root]}>
@@ -487,15 +504,30 @@ export function RouteMap({ track, title, onClose }: { track: [number, number][];
             <Text style={styles.closeX}>✕</Text>
           </TouchableOpacity>
         </View>
-        {pts.length < 2 ? (
+        {!lines.length ? (
           <Text style={[styles.emptyText, { padding: 16 }]}>אין מסלול להצגה (ה-GPS עוד לא מצא מיקום מדויק).</Text>
         ) : (
           <MapView style={{ flex: 1 }} provider={PROVIDER_GOOGLE} initialRegion={region}>
-            <Polyline coordinates={pts} strokeWidth={5} strokeColor={c.accent} />
-            <Marker coordinate={pts[0]} pinColor="green" title="התחלה" />
-            <Marker coordinate={pts[pts.length - 1]} pinColor="red" title="סוף" />
+            {lines.map((l, i) => (
+              <Polyline key={i} coordinates={l} strokeWidth={many ? 4 : 5} strokeColor={many ? mix(c.accent, c.text, (i % 4) * 0.15) : c.accent} />
+            ))}
+            {!many ? <Marker coordinate={pts[0]} pinColor="green" title="התחלה" /> : null}
+            {!many ? <Marker coordinate={pts[pts.length - 1]} pinColor="red" title="סוף" /> : null}
           </MapView>
         )}
+        {shown.length >= 5 && hMax - hMin >= 3 ? (
+          <View style={{ padding: 12 }}>
+            <Text style={styles.itemSub}>
+              ⛰ גובה לאורך המסלול: {Math.round(hMin)}–{Math.round(hMax)} מ' (לפי GPS, בקירוב)
+            </Text>
+            <View style={{ flexDirection: 'row-reverse', alignItems: 'flex-end', height: 60, gap: 1, marginTop: 4 }}>
+              {shown.map((h, i) => (
+                <View key={i} style={{ flex: 1, height: Math.max(2, ((h - hMin) / (hMax - hMin)) * 56), backgroundColor: c.accent, borderRadius: 1 }} />
+              ))}
+            </View>
+          </View>
+        ) : null}
+        {many ? <Text style={[styles.itemSub, { padding: 12 }]}>{lines.length} הליכות עם מסלול</Text> : null}
       </View>
     </Modal>
   );

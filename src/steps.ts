@@ -37,6 +37,17 @@ export interface StepsSettings {
   weather?: boolean; // 🌤 weather comparison (default off: sends a rough location to Open-Meteo)
   routes?: import('./StepsPro').SavedRoute[]; // 🛣 saved routes
   walkRoute?: Record<string, string>; // walk start → route id (named by hand)
+  // 1.51.0
+  ghostRoute?: string; // 🏁 race against the best time of this saved route ('' = off)
+  walkPace?: number; // 🎧 pace coach, seconds per km (0 = off)
+  eveningOn?: boolean; // ⏰ evening nudge when far from the goal (default off)
+  eveningAt?: number; // hour (19)
+  autoGoal?: boolean; // 🎯 goal adjusts itself every week (default off)
+  autoGoalWeek?: string; // the Sunday it was last adjusted
+  autoGoalNote?: string; // what changed last time
+  journeyFrom?: string; // 🇮🇱 virtual journey start day
+  shoes?: { id: string; name: string; from: string; to?: string; km0?: number }[]; // 👟
+  hourGoal?: number; // 🕐 active hours a day (10)
 }
 
 export const STEPS_SETTINGS_KEY = '@avi_steps_settings_v1';
@@ -93,6 +104,8 @@ export function pushStepsConfig(s: StepsSettings, todayGoal: number, accent: str
     moveTo: s.moveTo ?? 20,
     accent: /^#[0-9a-fA-F]{6}$/.test(accent) ? accent : '#F2B705',
     saver: s.saver !== false,
+    eveningOn: !!s.eveningOn,
+    eveningAt: s.eveningAt ?? 19,
   });
 }
 
