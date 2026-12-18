@@ -81,6 +81,7 @@ async function gatherBackup(): Promise<BackupData> {
     docFolders: await loadDocFolders(),
     docMeta: await loadDocMeta(),
     personalHidden: await loadPersonalHidden(),
+    docFamily: await loadDocFamily(),
     sounds: await loadSounds(),
     themeMode: await loadThemeMode(),
     accent: await loadAccent(),
@@ -164,6 +165,8 @@ import {
   saveDocMeta,
   loadPersonalHidden,
   savePersonalHidden,
+  loadDocFamily,
+  saveDocFamily,
   loadGroups,
   loadSounds,
   loadTasks,
@@ -458,6 +461,7 @@ function AppInner({
   const [tasksBadge, setTasksBadge] = useState(0);
   const [shared, setShared] = useState<SharedLink | null>(null);
   const [incomingFiles, setIncomingFiles] = useState<SharedFile[] | null>(null);
+  const [docShortcut, setDocShortcut] = useState<{ id: string; at: number } | null>(null);
   const noteSaver = useSaveDocs();
   const [loaded, setLoaded] = useState(false);
   const [setupVisible, setSetupVisible] = useState(false);
@@ -766,6 +770,18 @@ function AppInner({
     };
     GeoAlarm.getInitialSharedFiles().then(take);
     const sub = GeoAlarm.addSharedFilesListener(take);
+    return () => sub.remove();
+  }, []);
+
+  // ---------- long-press on the app icon → documents (1.51.0) ----------
+  useEffect(() => {
+    const go = (id: string | null) => {
+      if (!id) return;
+      setActiveTab('docs');
+      setDocShortcut({ id, at: Date.now() });
+    };
+    go(GeoAlarm.getInitialDocShortcut());
+    const sub = GeoAlarm.addDocShortcutListener(go);
     return () => sub.remove();
   }, []);
 
@@ -1534,6 +1550,7 @@ function AppInner({
         await saveDocFolders(data.docFolders);
         if (data.docMeta) await saveDocMeta(data.docMeta);
         if (data.personalHidden) await savePersonalHidden(data.personalHidden);
+        if (data.docFamily) await saveDocFamily(data.docFamily);
         await saveSounds(data.sounds);
         if (data.themeMode) setThemeMode(data.themeMode as ThemeMode);
         if (data.accent) setAccent(data.accent);
@@ -1659,6 +1676,7 @@ function AppInner({
             onIncomingDone={onIncomingDone}
             onAttachToNote={onAttachToNote}
             active={activeTab === 'docs'}
+            shortcut={docShortcut}
           />
         </Pane>
       ) : null}

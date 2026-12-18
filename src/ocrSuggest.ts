@@ -9,6 +9,7 @@ export interface OcrSuggestion {
   expiryByKeyword?: boolean; // found next to "בתוקף עד" / "expiry"… (more reliable)
   slot?: string; // personal-file slot key
   tag?: string;
+  bill?: { amount?: number; due?: string }; // 1.51.0: a bill to pay (amount ₪ and last day)
 }
 
 interface Kind {
@@ -115,5 +116,42 @@ export function suggestFromText(text: string | null | undefined): OcrSuggestion 
     });
     if (title) res.name = title.replace(/[\\/:*?"<>|]/g, '').replace(/\s+/g, ' ').trim();
   }
+  res.bill = billFrom(lines);
   return res;
+}
+
+const AMOUNT_WORDS = /לתשלום|סה["״'׳]?\s*כ|סך\s*הכל|יתרה|total|amount\s*due/i;
+const DUE_WORDS = /לתשלום\s*עד|לשלם\s*עד|מועד\s*(ה)?תשלום|תאריך\s*(אחרון\s*)?(ל)?תשלום|תאריך\s*פירעון|due\s*date|pay\s*by/i;
+
+/** Money amounts in a line: 1,234.56 / 345 ₪ … (dates and long id numbers are skipped). */
+function amountsIn(line: string): number[] {
+  const t = line.replace(/\d{1,2}[./-]\d{1,2}[./-]\d{2,4}/g, ' ');
+  const out: number[] = [];
+  for (const m of t.matchAll(/(^|[^\d.,])(\d{1,3}(?:,\d{3})+|\d{1,6})(\.\d{1,2})?(?![\d,])/g)) {
+    const n = parseFloat(m[2].replace(/,/g, '') + (m[3] ?? ''));
+    if (n >= 1 && n < 1_000_000) out.push(n);
+  }
+  return out;
+}
+
+/** A bill: "סה״כ לתשלום 345.60" and "לתשלום עד 20/12/2026". Only when the text speaks about paying. */
+function billFrom(lines: string[]): OcrSuggestion['bill'] {
+  if (!/תשלום|לשלם|amount\s*due|pay\s*by/i.test(lines.join(' '))) return undefined;
+  let due: string | undefined;
+  for (let i = 0; i < lines.length && !due; i++) {
+    if (!DUE_WORDS.test(lines[i])) continue;
+    const near = [...datesIn(lines[i]), ...(lines[i + 1] ? datesIn(lines[i + 1]) : [])];
+    if (near.length) due = near.sort().pop();
+  }
+  let amount: number | undefined;
+  for (let i = 0; i < lines.length; i++) {
+    if (!AMOUNT_WORDS.test(lines[i]) || (DUE_WORDS.test(lines[i]) && !/₪|ש["״]ח|\.\d{2}/.test(lines[i]))) continue;
+    let nums = amountsIn(lines[i]);
+    if (!nums.length && lines[i + 1]) nums = amountsIn(lines[i + 1]);
+    // "סה״כ לתשלום" is usually the biggest sum on its line
+    if (nums.length) amount = Math.max(amount ?? 0, ...nums);
+    if (/לתשלום/.test(lines[i]) && nums.length) break;
+  }
+  if (!amount && !due) return undefined;
+  return { amount: amount ? Math.round(amount * 100) / 100 : undefined, due };
 }

@@ -6,6 +6,7 @@ import {
   FlatList,
   Image,
   ScrollView,
+  Share,
   Text,
   TextInput,
   TouchableOpacity,
@@ -14,6 +15,7 @@ import {
 import * as FileSystem from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
 import * as Sharing from 'expo-sharing';
+import * as Clipboard from 'expo-clipboard';
 import {
   TRASH_DAYS,
   TRASH_WARN_BYTES,
@@ -28,7 +30,10 @@ import {
   trashSize,
 } from './trash';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
-import { DocEntry, GeoAlarm, SharedFile } from '../modules/geo-alarm';
+import { DocEntry, GeoAlarm, PreviewPic, SharedFile } from '../modules/geo-alarm';
+import DocPages from './DocPages';
+import CardShow from './CardShow';
+import { rememberDocText } from './docText';
 import { Palette, cardShadow, useTheme, useThemedStyles } from './theme';
 import { PopupShell, confirm } from './ui';
 import { docIcon } from './docLinks';
@@ -36,20 +41,42 @@ import { displayYMD, pickDate } from './pickers';
 import { canLock, ensureUnlocked } from './lock';
 import { cancelRing, scheduleReminder } from './rings';
 import { refreshMorning } from './morning';
-import { PendingFile, scanAndSave, scanName, useSaveDocs } from './SaveDocs';
+import { PendingFile, SavedDoc, scanAndSave, scanName, useSaveDocs } from './SaveDocs';
 import DocSign from './DocSign';
 import { connectDrive, loadDriveBackup, saveDriveBackup } from './driveBackup';
 import DriveBrowser from './DriveBrowser';
-import { docsDriveFolderName, syncDocFiles } from './driveFiles';
+import { BackupFolder, docsDriveFolderName, listBackupFolders, restoreBackupFolder, syncDocFiles } from './driveFiles';
 import { OcrSuggestion, suggestFromText } from './ocrSuggest';
 import { AI_SETUP_MSG, AiDocSummary, aiAvailable, aiDocAsk, aiDocName, aiDocSummary, aiTranslate } from './aiTools';
 import DocPreview from './DocPreview';
-import { DATE_FILTERS, DateFilter, PERSONAL_SLOTS, PersonalSlot, addYear, allTags, passesDate, slotOf } from './docInfo';
+import {
+  DATE_FILTERS,
+  DateFilter,
+  ME,
+  PersonalSlot,
+  addMonths,
+  addYear,
+  allTags,
+  fullKey,
+  moneyText,
+  passesDate,
+  personName,
+  setFamilyInfo,
+  slotOf,
+  slotsFor,
+  splitKey,
+} from './docInfo';
 import {
   DocFolder,
   DocLink,
   DocMeta,
+  DocBill,
+  DocFamily,
+  DocWarranty,
   RecentDoc,
+  loadDocFamily,
+  saveDocFamily,
+  localDateString,
   Task,
   loadDocFolders,
   loadDocMeta,
@@ -176,6 +203,24 @@ async function scheduleExpiry(uri: string, meta: DocMeta) {
   });
 }
 
+/** 1.51.0: a bill's reminder – the day before at 9:00 (or the day itself, when the day before passed). */
+const billRingId = (uri: string) => `${docRingId(uri)}:bill`;
+async function scheduleBill(uri: string, meta: DocMeta | undefined) {
+  const id = billRingId(uri);
+  cancelRing(id);
+  const b = meta?.bill;
+  if (!meta || !b?.due || b.paid || meta.archived) return false;
+  const [y, m, d] = b.due.split('-').map(Number);
+  const spec = (day: number) => ({
+    id,
+    title: `💳 לתשלום: ${meta.name.replace(/\.[^.]+$/, '')}`,
+    body: `${b.amount ? `${moneyText(b.amount)} ` : ''}עד ${displayYMD(b.due!)}`,
+    silent: false,
+    once: { at: new Date(y, m - 1, day, 9, 0, 0).getTime() },
+  });
+  return (await scheduleReminder(spec(d - 1))) || (await scheduleReminder(spec(d)));
+}
+
 /** Thumbnails are cached for the whole session. */
 const thumbCache = new Map<string, string | null>();
 
@@ -219,9 +264,11 @@ interface Props {
   onIncomingDone?: () => void;
   /** the tab is on screen (it stays mounted in the background after the first visit) */
   active?: boolean;
+  /** 1.51.0: long-press on the app icon → scan / personal file / show the ID card */
+  shortcut?: { id: string; at: number } | null;
 }
 
-function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone, active = true }: Props) {
+function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone, active = true, shortcut }: Props) {
   const c = useTheme();
   const styles = useThemedStyles(makeStyles);
   const [folders, setFolders] = useState<DocFolder[]>([]);
@@ -238,7 +285,9 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
   // documents stage C
   const [preview, setPreview] = useState<DocEntry | null>(null);
   const [showArchived, setShowArchived] = useState(false);
-  const [listView, setListView] = useState<{ kind: 'archive' } | { kind: 'tag'; tag: string } | null>(null);
+  const [listView, setListView] = useState<
+    { kind: 'archive' } | { kind: 'tag'; tag: string } | { kind: 'warranty' } | null
+  >(null);
   const [personalOpen, setPersonalOpen] = useState(false);
   const [personalHidden, setPersonalHidden] = useState<string[]>([]);
   const [dupes, setDupes] = useState<DocEntry[][] | null>(null);
@@ -251,8 +300,41 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
   const [recent, setRecent] = useState<RecentDoc[]>([]);
   const [menu, setMenu] = useState<DocEntry | null>(null);
   const [panel, setPanel] = useState<
-    'menu' | 'rename' | 'expiry' | 'link' | 'rotate' | 'pages' | 'protect' | 'note' | 'tags' | 'personal' | 'ocr' | 'ai'
+    | 'menu'
+    | 'rename'
+    | 'expiry'
+    | 'link'
+    | 'rotate'
+    | 'pages'
+    | 'protect'
+    | 'note'
+    | 'tags'
+    | 'personal'
+    | 'ocr'
+    | 'ai'
+    | 'text'
+    | 'mark'
+    | 'bill'
+    | 'warranty'
   >('menu');
+  // ---------- 1.51.0 ----------
+  const [pagesDoc, setPagesDoc] = useState<DocEntry | null>(null); // 📑 page editor
+  const [showDoc, setShowDoc] = useState<DocEntry | null>(null); // 📱 full screen at a counter
+  const [family, setFamily] = useState<DocFamily>({ people: [], custom: [] });
+  setFamilyInfo(family);
+  const [who, setWho] = useState<string>(ME); // whose personal file is shown
+  const [newSlot, setNewSlot] = useState<{ label: string; expires: boolean } | null>(null);
+  const [newPerson, setNewPerson] = useState<string | null>(null);
+  const [pickWho, setPickWho] = useState<string>(ME); // menu → "add to the personal file": for whom
+  const [docTextView, setDocTextView] = useState<string | null | undefined>(undefined);
+  const [markFor, setMarkFor] = useState('');
+  const [marked, setMarked] = useState<{ uri: string; mime: string; pic: PreviewPic | null } | null>(null);
+  const [billAmount, setBillAmount] = useState('');
+  const [billDue, setBillDue] = useState<string | undefined>(undefined);
+  const [warProduct, setWarProduct] = useState('');
+  const [warMonths, setWarMonths] = useState(12);
+  const [warBought, setWarBought] = useState(localDateString());
+  const [restore, setRestore] = useState<{ list?: BackupFolder[]; err?: string; busy?: string } | null>(null);
   const [password, setPassword] = useState('');
   // recycle bin
   const [trash, setTrash] = useState<TrashItem[]>([]);
@@ -291,6 +373,7 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
     loadDocOrder().then(setOrder);
     purgeTrash().then(setTrash);
     loadPersonalHidden().then(setPersonalHidden);
+    loadDocFamily().then(setFamily);
     setPath([]);
   }, [dataVersion]);
 
@@ -581,8 +664,10 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
   };
 
   // ---------- scanning / new PDFs ----------
-  const afterSaved = (saved: DocLink[] | null, what: string, quiet = false) => {
+  const afterSaved = (saved: SavedDoc[] | null, what: string, quiet = false) => {
     if (!saved || !saved.length) return;
+    // 🧾 marked "receipt with a warranty" in the save window
+    saved.forEach((d) => d.warranty && setWarranty(d, d.warranty));
     refresh();
     const rec = [
       ...saved.map((d, i) => ({ ...d, at: Date.now() - i })),
@@ -605,7 +690,7 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
   };
 
   const scan = async (card = false) => {
-    const d = await scanAndSave(saver, current, undefined, { card });
+    const d = await scanAndSave(saver, current, undefined, { card, receipt: !card });
     if (!d) return;
     if (offerSuggest(d, d.suggest, 'נשמר ✓')) afterSaved([d], 'הסריקה', true);
     else afterSaved([d], card ? 'הכרטיס' : 'הסריקה');
@@ -638,6 +723,7 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
       title: `🖼️ ${imgs.length === 1 ? 'תמונה' : `${imgs.length} תמונות`} ל-PDF`,
       files: [{ src: pdf, name: scanName().replace('סריקה', 'תמונות') + '.pdf', mime: 'application/pdf' }],
       folder: current,
+      receipt: true,
     });
     afterSaved(saved, 'הקובץ');
   };
@@ -685,6 +771,7 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
         files: incoming.map((f) => ({ src: f.uri, name: f.name, mime: f.mime })),
         folder: current,
         mergeable: true,
+        receipt: true,
       });
       if (!alive) return;
       onIncomingDone?.();
@@ -695,6 +782,36 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [incoming]);
+
+  // ---------- 1.51.0: app-icon shortcuts ----------
+  useEffect(() => {
+    GeoAlarm.setDocShortcuts([
+      ['scan', '📷 סרוק מסמך'],
+      ['show-id', '🪪 הצג תעודה'],
+      ['personal', '🗂️ תיק אישי'],
+    ]);
+  }, []);
+  useEffect(() => {
+    if (!shortcut) return;
+    const t = setTimeout(async () => {
+      if (shortcut.id === 'scan') scan();
+      else if (shortcut.id === 'personal') {
+        setWho(ME);
+        setPersonalOpen(true);
+      } else if (shortcut.id === 'show-id') {
+        const all = await loadDocMeta();
+        const hit = ['id', 'license', 'passport'].map((k) => Object.entries(all).find(([, m]) => m.personal === k)).find(Boolean);
+        if (!hit) {
+          Alert.alert('🪪 הצג תעודה', 'עוד אין תעודה בתיק האישי. סרוק אותה בתיק האישי (🗂️) והיא תופיע כאן.');
+          setWho(ME);
+          setPersonalOpen(true);
+          return;
+        }
+        showFull(metaEntry(hit[0], hit[1]));
+      }
+    }, 400);
+    return () => clearTimeout(t);
+  }, [shortcut?.at]);
 
   // ---------- item menu ----------
   const openMenu = (e: DocEntry) => {
@@ -738,6 +855,7 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
     if (meta[menu.uri]) {
       const next = { ...meta, [newUri]: { ...meta[menu.uri], name } };
       if (newUri !== menu.uri) delete next[menu.uri];
+      relink(next, menu.uri, newUri);
       setMeta(next);
       await saveDocMeta(next);
     }
@@ -750,10 +868,20 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
     if (results) setResults(results.map((r) => (r.uri === menu.uri ? { ...r, uri: newUri, name } : r)));
   };
 
+  /** 🕘 previous / newer version links follow a renamed or moved file */
+  const relink = (m: Record<string, DocMeta>, from: string, to: string) => {
+    if (from === to) return;
+    for (const [u, x] of Object.entries(m)) {
+      if (x.prev === from) m[u] = { ...m[u], prev: to };
+      if (x.newer === from) m[u] = { ...m[u], newer: to };
+    }
+  };
+
   const forget = async (uris: string[]) => {
     const m = { ...meta };
     uris.forEach((u) => {
       cancelRing(docRingId(u));
+      cancelRing(billRingId(u));
       delete m[u];
     });
     setMeta(m);
@@ -773,7 +901,10 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
         delete m[from];
         metaChanged = true;
         cancelRing(docRingId(from));
+        cancelRing(billRingId(from));
         if (m[to].expiry) await scheduleExpiry(to, m[to]);
+        if (m[to].bill) await scheduleBill(to, m[to]);
+        relink(m, from, to);
       }
     }
     if (metaChanged) {
@@ -962,6 +1093,7 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
     if (t.meta) {
       const m = await updateMeta(uri, { ...t.meta, name: t.name, mime: t.mime });
       if (m?.expiry) await scheduleExpiry(uri, m);
+      await scheduleBill(uri, m);
       refreshMorning();
     }
     setTrash(await loadTrash());
@@ -1055,6 +1187,7 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
     const m = await updateMeta(e.uri, { archived: archived || undefined, name: e.name, mime: e.mime }, e);
     if (archived) cancelRing(docRingId(e.uri));
     else if (m?.expiry) await scheduleExpiry(e.uri, m);
+    await scheduleBill(e.uri, m);
     refreshMorning();
     closeMenu();
     if (archived) {
@@ -1077,19 +1210,82 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
     const m = await updateMeta(e.uri, { expiry: next }, e);
     if (m) await scheduleExpiry(e.uri, m);
     refreshMorning();
-    Alert.alert('🔁 חודש ✓', `התוקף עודכן ל-${displayYMD(next)}. כדאי גם לסרוק את המסמך החדש ("➕ הוסף עמודים" או סריקה חדשה).`);
+    Alert.alert('🔁 חודש ✓', `התוקף עודכן ל-${displayYMD(next)}.\n\nכדאי לסרוק את המסמך החדש. הישן יעבור לארכיון כ"גרסה קודמת", ותמיד אפשר לפתוח אותו מהחדש.`, [
+      { text: 'אחר כך', style: 'cancel' },
+      { text: '📷 סרוק את החדש', onPress: () => scanNewVersion(e, old) },
+    ]);
+  };
+
+  /** 🕘 A new version of a renewed document: the new scan takes the old one's place, the old one goes to the archive. */
+  const scanNewVersion = async (old: DocEntry, oldExpiry?: string) => {
+    const om = metaRef.current[old.uri];
+    const slot = slotOf(om?.personal);
+    const d = await scanAndSave(saver, current, old.name.replace(/\.[^.]+$/, ''), { card: slot?.card });
+    if (!d) return;
+    await makeNewVersion(old, d, oldExpiry);
+    afterSaved([d], 'המסמך החדש', true);
+    Alert.alert('🕘 נשמר ✓', `"${d.name}" נשמר במקום הישן. הישן עבר לארכיון, ואפשר לפתוח אותו: ⋮ ← "🕘 גרסה קודמת".`);
+  };
+  /** Moves the old document's place (personal file, tags, expiry…) to the new one and archives the old one. */
+  const makeNewVersion = async (old: { uri: string; name: string; mime: string }, nu: DocLink, oldExpiry?: string) => {
+    const om = metaRef.current[old.uri];
+    if (!om) return;
+    await updateMeta(
+      nu.uri,
+      {
+        name: nu.name,
+        mime: nu.mime,
+        personal: om.personal,
+        tags: om.tags,
+        note: om.note,
+        locked: om.locked,
+        fav: om.fav,
+        renewYearly: om.renewYearly,
+        expiry: om.expiry,
+        remindDays: om.remindDays,
+        prev: old.uri,
+      },
+      nu
+    );
+    const nm = metaRef.current[nu.uri];
+    if (nm?.expiry) await scheduleExpiry(nu.uri, nm);
+    const am = await updateMeta(old.uri, { personal: undefined, fav: undefined, archived: true, newer: nu.uri, expiry: oldExpiry ?? om.expiry }, old);
+    if (am) await scheduleExpiry(old.uri, am); // archived → its reminder is cancelled
+    refreshMorning();
   };
 
   const assignSlot = async (e: { uri: string; name: string; mime: string; size?: number }, key: string | null) => {
     const next = { ...metaRef.current };
+    let replaced: [string, DocMeta] | undefined;
     if (key)
       for (const [u, x] of Object.entries(next))
         if (x.personal === key && u !== e.uri) {
+          replaced = [u, x];
           const y = { ...x, personal: undefined };
           if (metaEmpty(y)) delete next[u];
           else next[u] = y;
         }
     metaRef.current = next;
+    // 🕘 the document that was in this place: keep it as the previous version?
+    if (replaced) {
+      const [ou, om] = replaced;
+      setTimeout(
+        () =>
+          Alert.alert('🕘 גרסה קודמת', `"${om.name}" היה בתיק במקום הזה. להעביר אותו לארכיון כגרסה הקודמת של המסמך החדש?`, [
+            { text: 'לא, רק להוציא מהתיק', style: 'cancel' },
+            {
+              text: 'כן, לארכיון',
+              onPress: async () => {
+                await updateMeta(e.uri, { prev: ou }, e);
+                const am = await updateMeta(ou, { archived: true, fav: undefined, newer: e.uri }, { name: om.name, mime: om.mime });
+                if (am) await scheduleExpiry(ou, am);
+                refreshMorning();
+              },
+            },
+          ]),
+        300
+      );
+    }
     const slot = slotOf(key ?? undefined);
     const cur = next[e.uri];
     await updateMeta(
@@ -1105,12 +1301,275 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
   };
 
   const scanToSlot = async (slot: PersonalSlot) => {
-    const d = await scanAndSave(saver, current, slot.label, { card: slot.card });
+    const d = await scanAndSave(saver, current, slot.label + (who === ME ? '' : ` - ${personName(who)}`), { card: slot.card });
     if (!d) return;
-    await assignSlot(d, slot.key);
+    await assignSlot(d, fullKey(who, slot.key));
     const sg = { ...d.suggest, slot: undefined };
     if (offerSuggest(d, sg, 'נשמר בתיק ✓')) afterSaved([d], 'המסמך', true);
     else afterSaved([d], 'המסמך');
+  };
+
+  // ---------- 1.51.0: 📑 pages ----------
+  const dropThumbs = (uri: string) => {
+    for (const k of [...thumbCache.keys()]) if (k.startsWith(uri + '|')) thumbCache.delete(k);
+  };
+  const openPages = async (e: DocEntry) => {
+    if (meta[e.uri]?.locked && !(await ensureUnlocked('עריכת מסמך נעול'))) return;
+    closeMenu();
+    setPagesDoc(e);
+  };
+  const savePages = async (e: DocEntry, order: number[]) => {
+    const n = await GeoAlarm.pdfPageCount(e.uri);
+    const all = Array.from({ length: n }, (_, i) => i);
+    const backup = await GeoAlarm.pdfKeepPages(e.uri, all, null); // for "↩ בטל"
+    const ok = await GeoAlarm.pdfKeepPages(e.uri, order, e.uri);
+    if (!ok) {
+      Alert.alert('📑 עמודים', 'לא הצלחתי לשמור את השינויים. ייתכן שאין הרשאת כתיבה לתיקייה.');
+      return;
+    }
+    dropThumbs(e.uri);
+    setPagesDoc(null);
+    refresh();
+    Alert.alert('📑 נשמר ✓', order.length === 1 ? 'בקובץ נשאר עמוד אחד.' : `בקובץ עכשיו ${order.length} עמודים.`, [
+      { text: 'סגור', style: 'cancel' },
+      ...(backup
+        ? [
+            {
+              text: '↩ בטל',
+              onPress: async () => {
+                const back = await GeoAlarm.pdfKeepPages(backup, all, e.uri);
+                dropThumbs(e.uri);
+                refresh();
+                if (!back) Alert.alert('📑 עמודים', 'לא הצלחתי להחזיר את הקובץ למצב הקודם.');
+              },
+            },
+          ]
+        : []),
+    ]);
+  };
+  const extractPages = async (e: DocEntry, pages: number[]) => {
+    const out = await GeoAlarm.pdfKeepPages(e.uri, pages, null);
+    if (!out) {
+      Alert.alert('📑 עמודים', 'לא הצלחתי להכין את הקובץ החדש.');
+      return;
+    }
+    setPagesDoc(null);
+    const base = e.name.replace(/\.[^.]+$/, '');
+    const saved = await saver.ask({
+      title: '📤 עמודים לקובץ חדש',
+      files: [{ src: out, name: `${base} - ${pages.length === 1 ? `עמוד ${pages[0] + 1}` : `${pages.length} עמודים`}.pdf`, mime: 'application/pdf' }],
+      folder: current,
+    });
+    afterSaved(saved, 'הקובץ');
+  };
+
+  // ---------- 1.51.0: 🛡️ copy watermark ----------
+  const markText = () => {
+    const p = markFor.trim();
+    return `העתק${p ? ` – לשימוש ${p} בלבד` : ''} – ${displayYMD(localDateString())}`;
+  };
+  const makeMarked = async (e: DocEntry) => {
+    if (meta[e.uri]?.locked && !(await ensureUnlocked('שיתוף מסמך נעול'))) return;
+    setMarked(null);
+    const r = await saver.busy('⏳ מוסיף את הסימן לכל העמודים…', () => GeoAlarm.watermarkDoc(e.uri, e.mime, markText(), e.name));
+    if (!r) {
+      Alert.alert('🛡️ סימן העתק', 'לא הצלחתי להכין את הקובץ (אולי הוא מוגן בסיסמה).');
+      return;
+    }
+    const pic = r.mime.includes('pdf')
+      ? await GeoAlarm.renderPdfPage(r.uri, 0, 700, Date.now())
+      : await GeoAlarm.previewImage(r.uri, 700, Date.now());
+    setMarked({ ...r, pic });
+  };
+  const shareMarked = async () => {
+    if (!marked) return;
+    try {
+      await Sharing.shareAsync(marked.uri, { mimeType: marked.mime, dialogTitle: 'שיתוף עם סימן העתק' });
+    } catch {
+      Alert.alert('🛡️ סימן העתק', 'השיתוף נכשל.');
+    }
+  };
+  const saveMarked = async (e: DocEntry) => {
+    if (!marked) return;
+    const name = decodeURIComponent(marked.uri.split('/').pop() ?? '') || e.name;
+    const saved = await saver.ask({ title: '💾 שמירת העותק', files: [{ src: marked.uri, name, mime: marked.mime }], folder: current });
+    if (saved?.length) closeMenu();
+    afterSaved(saved, 'העותק');
+  };
+
+  // ---------- 1.51.0: 📋 the text in the document ----------
+  const showDocText = async (e: DocEntry) => {
+    if (meta[e.uri]?.locked && !(await ensureUnlocked('פתיחת מסמך נעול'))) return;
+    setDocTextView(undefined);
+    setPanel('text');
+    const t = await GeoAlarm.readText(e.uri, e.mime, 10);
+    setDocTextView(t ?? '');
+    if (t && !meta[e.uri]?.locked) rememberDocText(e.uri, t, e.name, e.mime).catch(() => {});
+  };
+
+  // ---------- 1.51.0: 💳 bills ----------
+  const openBill = (e: DocEntry) => {
+    const b = meta[e.uri]?.bill;
+    setBillAmount(b?.amount ? String(b.amount) : '');
+    setBillDue(b?.due);
+    setPanel('bill');
+  };
+  const setBill = async (e: { uri: string; name: string; mime: string }, bill: DocBill | undefined) => {
+    const m = await updateMeta(e.uri, { bill, name: e.name, mime: e.mime }, e);
+    await scheduleBill(e.uri, m);
+    refreshMorning();
+  };
+  const saveBill = async (e: DocEntry) => {
+    const amount = parseFloat(billAmount.replace(/[^\d.]/g, ''));
+    if (!billDue && !(amount > 0)) {
+      Alert.alert('💳 לתשלום', 'כתוב סכום או בחר עד מתי לשלם.');
+      return;
+    }
+    await setBill(e, { amount: amount > 0 ? amount : undefined, due: billDue, paid: false });
+    setPanel('menu');
+  };
+  const markPaid = async (e: { uri: string; name: string; mime: string }, paid = true) => {
+    const b = metaRef.current[e.uri]?.bill;
+    if (!b) return;
+    await setBill(e, { ...b, paid });
+  };
+
+  // ---------- 1.51.0: 🧾 receipt with a warranty ----------
+  const openWarranty = (e: DocEntry) => {
+    const w = meta[e.uri]?.warranty;
+    setWarProduct(w?.product ?? e.name.replace(/\.[^.]+$/, '').replace(/^(קבלה|חשבונית)\s*/, ''));
+    setWarMonths(w?.months ?? 12);
+    setWarBought(w?.bought ?? (e.modified ? localDateString(new Date(e.modified)) : localDateString()));
+    setPanel('warranty');
+  };
+  const setWarranty = async (e: { uri: string; name: string; mime: string }, w: DocWarranty | undefined) => {
+    const cur = metaRef.current[e.uri];
+    const patch: Partial<DocMeta> = { warranty: w, name: e.name, mime: e.mime };
+    if (w) {
+      patch.expiry = addMonths(w.bought, w.months);
+      patch.remindDays = cur?.remindDays ?? 30;
+      patch.tags = [...new Set([...(cur?.tags ?? []), 'אחריות'])];
+    } else if (cur?.warranty && cur.expiry === addMonths(cur.warranty.bought, cur.warranty.months)) {
+      patch.expiry = undefined;
+      cancelRing(docRingId(e.uri));
+    }
+    const m = await updateMeta(e.uri, patch, e);
+    if (m?.expiry) await scheduleExpiry(e.uri, m);
+    refreshMorning();
+  };
+  const saveWarranty = async (e: DocEntry) => {
+    const product = warProduct.trim();
+    if (!product) {
+      Alert.alert('🧾 אחריות', 'כתוב מה קנית (למשל: מקרר).');
+      return;
+    }
+    await setWarranty(e, { product, months: warMonths, bought: warBought });
+    setPanel('menu');
+  };
+
+  // ---------- 1.51.0: 📱 show at a counter ----------
+  const showFull = async (e: DocEntry) => {
+    if (meta[e.uri]?.locked && !(await ensureUnlocked('הצגת מסמך נעול'))) return;
+    closeMenu();
+    setShowDoc(e);
+    rememberOpen(e);
+  };
+
+  // ---------- 1.51.0: 👨‍👩‍👧 family + documents of my own ----------
+  const saveFamily = async (f: DocFamily) => {
+    setFamily(f);
+    setFamilyInfo(f);
+    await saveDocFamily(f);
+  };
+  const addPerson = async () => {
+    const name = (newPerson ?? '').trim();
+    if (!name) return;
+    const id = 'p' + Date.now().toString(36);
+    await saveFamily({ ...family, people: [...family.people, { id, name }] });
+    setNewPerson(null);
+    setWho(id);
+  };
+  const personMenu = (id: string) => {
+    const p = family.people.find((x) => x.id === id);
+    if (!p) return;
+    const docs = Object.values(metaRef.current).filter((m) => m.personal && splitKey(m.personal).who === id).length;
+    Alert.alert(p.name, docs ? `בתיק של ${p.name} יש ${docs} מסמכים.` : 'התיק ריק.', [
+      { text: 'סגור', style: 'cancel' },
+      {
+        text: '🗑 הסר מהתיק',
+        style: 'destructive',
+        onPress: () =>
+          confirm('הסרת אדם', `להסיר את ${p.name} מהתיק האישי? המסמכים עצמם לא יימחקו, רק יוצאו מהתיק.`, 'הסר', async () => {
+            const next = { ...metaRef.current };
+            for (const [u, m] of Object.entries(next))
+              if (m.personal && splitKey(m.personal).who === id) {
+                const y = { ...m, personal: undefined };
+                if (metaEmpty(y)) delete next[u];
+                else next[u] = y;
+              }
+            metaRef.current = next;
+            setMeta(next);
+            await saveDocMeta(next);
+            await saveFamily({ people: family.people.filter((x) => x.id !== id), custom: family.custom.filter((c) => c.who !== id) });
+            setWho(ME);
+          }),
+      },
+    ]);
+  };
+  const addCustomSlot = async () => {
+    const label = (newSlot?.label ?? '').trim();
+    if (!label || !newSlot) return;
+    const key = 'c' + Date.now().toString(36);
+    await saveFamily({ ...family, custom: [...family.custom, { key, label, expires: newSlot.expires, who }] });
+    setNewSlot(null);
+  };
+  const removeCustomSlot = (slot: PersonalSlot) =>
+    confirm('הסרה מהתיק', `להסיר את "${slot.label}" מהתיק? (המסמך עצמו, אם יש, לא יימחק.)`, 'הסר', async () => {
+      const k = fullKey(who, slot.key);
+      const d = personalState.bySlot.get(k);
+      if (d) await updateMeta(d[0], { personal: undefined });
+      await saveFamily({ ...family, custom: family.custom.filter((c) => !(c.key === slot.key && c.who === who)) });
+    });
+
+  // ---------- 1.51.0: ♻️ restore from the Drive backup ----------
+  const openRestore = async () => {
+    setRestore({ busy: '⏳ מחפש גיבויים בגוגל דרייב…' });
+    try {
+      setRestore({ list: await listBackupFolders() });
+    } catch (e: any) {
+      setRestore({ err: e?.message ?? 'לא הצלחתי להתחבר לגוגל דרייב.' });
+    }
+  };
+  const doRestore = async (b: BackupFolder) => {
+    // the phone folder with the same name, or a new one
+    let target = folders.find((f) => f.name === b.name && !isDriveUri(f.uri));
+    if (!target) {
+      const parent = await phoneBase();
+      if (!parent) return;
+      const uri = await GeoAlarm.createFolder(parent, b.name);
+      if (!uri) {
+        Alert.alert('♻️ שחזור', `לא הצלחתי ליצור את התיקייה "${b.name}" בטלפון.`);
+        return;
+      }
+      target = { uri, name: b.name, drive: true };
+      const next = [...folders, target];
+      setFolders(next);
+      saveDocFolders(next);
+    }
+    const list = restore?.list;
+    setRestore({ list, busy: `⏳ משחזר את "${b.name}"…` });
+    const r = await restoreBackupFolder(b.id, target, (p) =>
+      setRestore({ list, busy: `⏳ משחזר את "${b.name}"… ${p.done}/${p.total}` })
+    );
+    setRestore({ list });
+    refresh();
+    const lines = [
+      `✅ שוחזרו ${r.restored} קבצים לתיקייה "${target.name}".`,
+      r.skipped ? `↪️ ${r.skipped} כבר היו בטלפון ולא שוכפלו.` : '',
+      r.failed ? `⚠️ ${r.failed} לא שוחזרו.` : '',
+      r.error ? `⚠️ ${r.error}` : '',
+    ].filter(Boolean);
+    Alert.alert('♻️ שחזור', lines.join('\n'));
   };
 
   // ---------- suggestions from the scan's text (read on the phone) ----------
@@ -1125,14 +1584,19 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
     if (slotOk) parts.push(`🗂️ לתיק האישי: ${slot!.label}`);
     const tag = sg.tag && !(cur?.tags ?? []).includes(sg.tag) ? sg.tag : undefined;
     if (tag) parts.push(`🏷️ תגית: ${tag}`);
+    const bill = sg.bill && !cur?.bill && (!sg.bill.due || daysUntil(sg.bill.due) >= -3) ? sg.bill : undefined;
+    if (bill)
+      parts.push(
+        `💳 לתשלום${bill.amount ? ` ${moneyText(bill.amount)}` : ''}${bill.due ? ` עד ${displayYMD(bill.due)}, עם תזכורת יום לפני` : ''}`
+      );
     if (!parts.length) return false;
     Alert.alert(title, `"${e.name}"\n\nמהטקסט שבסריקה זיהיתי:\n${parts.join('\n')}\n\nלהוסיף?`, [
       { text: 'לא תודה', style: 'cancel' },
-      { text: 'הוסף', onPress: () => applySuggest(e, exp, slotOk ? slot!.key : undefined, tag) },
+      { text: 'הוסף', onPress: () => applySuggest(e, exp, slotOk ? slot!.key : undefined, tag, bill) },
     ]);
     return true;
   };
-  const applySuggest = async (e: DocLink, expiry?: string, slotKey?: string, tag?: string) => {
+  const applySuggest = async (e: DocLink, expiry?: string, slotKey?: string, tag?: string, bill?: OcrSuggestion['bill']) => {
     if (slotKey) await assignSlot(e, slotKey);
     const cur = metaRef.current[e.uri];
     const patch: Partial<DocMeta> = { name: e.name, mime: e.mime };
@@ -1141,8 +1605,10 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
       patch.remindDays = cur?.remindDays ?? 30;
     }
     if (tag) patch.tags = [...new Set([...(cur?.tags ?? []), tag])];
+    if (bill) patch.bill = { amount: bill.amount, due: bill.due, paid: false };
     const m = await updateMeta(e.uri, patch, e);
     if (m?.expiry) await scheduleExpiry(e.uri, m);
+    if (m?.bill) await scheduleBill(e.uri, m);
     refreshMorning();
   };
 
@@ -1426,29 +1892,59 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
     [meta, showLocked]
   );
   const tagList = useMemo(() => allTags(meta).filter((t) => t.count > 0), [meta]);
+  const warranties = useMemo(
+    () =>
+      Object.entries(meta)
+        .filter(([, m]) => m.warranty && m.expiry && daysUntil(m.expiry) >= 0 && (showLocked || !m.locked))
+        .sort((a, b) => (a[1].expiry! < b[1].expiry! ? -1 : 1))
+        .map(([uri, m]) => metaEntry(uri, m)),
+    [meta, showLocked]
+  );
+  const bills = useMemo(
+    () =>
+      Object.entries(meta)
+        .filter(([, m]) => m.bill && !m.bill.paid && !m.archived && (showLocked || !m.locked))
+        .sort((a, b) => ((a[1].bill!.due ?? '9999') < (b[1].bill!.due ?? '9999') ? -1 : 1))
+        .map(([uri, m]) => metaEntry(uri, m)),
+    [meta, showLocked]
+  );
   const listItems = useMemo(() => {
     if (!listView) return [];
     if (listView.kind === 'archive') return archived;
+    if (listView.kind === 'warranty') return warranties;
     return Object.entries(meta)
       .filter(([, m]) => (m.tags ?? []).includes(listView.tag) && (showLocked || !m.locked) && (showArchived || !m.archived))
       .sort((a, b) => a[1].name.localeCompare(b[1].name, 'he'))
       .map(([uri, m]) => metaEntry(uri, m));
-  }, [listView, meta, archived, showLocked, showArchived]);
+  }, [listView, meta, archived, warranties, showLocked, showArchived]);
+  /** bySlot: full key ("id", "<person>/license", "c123") → document. Counts: everyone together, and per person. */
   const personalState = useMemo(() => {
     const bySlot = new Map<string, [string, DocMeta]>();
     Object.entries(meta).forEach(([u, m]) => m.personal && bySlot.set(m.personal, [u, m]));
     let missing = 0;
     let bad = 0;
     let ok = 0;
-    for (const slot of PERSONAL_SLOTS) {
-      if (personalHidden.includes(slot.key)) continue;
-      const d = bySlot.get(slot.key);
-      if (!d) missing++;
-      else if (d[1].expiry && daysUntil(d[1].expiry) <= 30) bad++;
-      else ok++;
+    const perWho: Record<string, { missing: number; bad: number }> = {};
+    for (const w of [ME, ...family.people.map((p) => p.id)]) {
+      perWho[w] = { missing: 0, bad: 0 };
+      for (const slot of slotsFor(w)) {
+        const k = fullKey(w, slot.key);
+        if (personalHidden.includes(k)) continue;
+        const d = bySlot.get(k);
+        if (!d) {
+          // a family member's file counts only the documents that were added for them
+          if (w === ME) {
+            missing++;
+            perWho[w].missing++;
+          }
+        } else if (d[1].expiry && daysUntil(d[1].expiry) <= 30) {
+          bad++;
+          perWho[w].bad++;
+        } else ok++;
+      }
     }
-    return { bySlot, missing, bad, ok };
-  }, [meta, personalHidden]);
+    return { bySlot, missing, bad, ok, perWho };
+  }, [meta, personalHidden, family]);
   const shownEntries = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = entries.filter(
@@ -1535,6 +2031,20 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
           {m.locked ? <Text style={styles.favMark}>🔒</Text> : null}
           {m.archived ? <Text style={styles.tagBadge}>🗄️ בארכיון</Text> : null}
           {slot ? <Text style={styles.tagBadge}>🗂️ {slot.label}</Text> : null}
+          {m.bill && !m.bill.paid ? (
+            <Text style={[styles.expiryBadge, !!m.bill.due && daysUntil(m.bill.due) <= 3 && styles.expiryBad]}>
+              💳 {m.bill.amount ? moneyText(m.bill.amount) : 'לתשלום'}
+              {m.bill.due ? ` · עד ${displayYMD(m.bill.due)}` : ''}
+            </Text>
+          ) : null}
+          {m.bill && !m.bill.paid ? (
+            <TouchableOpacity onPress={() => markPaid(metaEntry(e.uri, m))} hitSlop={6}>
+              <Text style={styles.tagBadge}>✓ שולם</Text>
+            </TouchableOpacity>
+          ) : null}
+          {m.bill?.paid ? <Text style={styles.tagBadge}>💳 ✓ שולם</Text> : null}
+          {m.warranty ? <Text style={styles.tagBadge}>🧾 {m.warranty.product}</Text> : null}
+          {m.prev ? <Text style={styles.tagBadge}>🕘 יש גרסה קודמת</Text> : null}
           {ex ? (
             <Text style={[styles.expiryBadge, ex.bad && styles.expiryBad]}>
               {renewDue ? '🔁 הגיע זמן החידוש' : `${m.renewYearly ? '🔁' : '⏰'} ${ex.text}`}
@@ -1714,6 +2224,29 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
           ) : (
             <MenuItem styles={styles} label="📂  פתח" onPress={() => { const e = menu; closeMenu(); openEntry(e); }} />
           )}
+          {canPreview(menu.mime) ? <MenuItem styles={styles} label="📱  הצג במסך מלא (בקופה)" onPress={() => showFull(menu)} /> : null}
+          {m?.prev ? (
+            <MenuItem
+              styles={styles}
+              label="🕘  גרסה קודמת"
+              onPress={() => {
+                const pm = meta[m.prev!];
+                closeMenu();
+                openEntry(pm ? metaEntry(m.prev!, pm) : { uri: m.prev!, name: 'גרסה קודמת', mime: menu.mime, isDir: false, size: 0, modified: 0 });
+              }}
+            />
+          ) : null}
+          {m?.newer ? (
+            <MenuItem
+              styles={styles}
+              label="🆕  הגרסה החדשה"
+              onPress={() => {
+                const nm = meta[m.newer!];
+                closeMenu();
+                openEntry(nm ? metaEntry(m.newer!, nm) : { uri: m.newer!, name: 'הגרסה החדשה', mime: menu.mime, isDir: false, size: 0, modified: 0 });
+              }}
+            />
+          ) : null}
           <MenuItem styles={styles} label={m?.fav ? '☆  הסר ממועדפים' : '⭐  הוסף למועדפים'} onPress={() => toggleFav(menu)} />
           <MenuItem
             styles={styles}
@@ -1723,6 +2256,20 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
           {m?.renewYearly && m.expiry && daysUntil(m.expiry) <= 30 ? (
             <MenuItem styles={styles} label={`🔁  חידשתי – העבר ל-${displayYMD(addYear(m.expiry))}`} onPress={() => renewNow(menu)} />
           ) : null}
+          <MenuItem
+            styles={styles}
+            label={
+              m?.bill
+                ? `💳  לתשלום${m.bill.amount ? ` ${moneyText(m.bill.amount)}` : ''}${m.bill.due ? ` עד ${displayYMD(m.bill.due)}` : ''}${m.bill.paid ? ' · ✓ שולם' : ''}`
+                : '💳  חשבון לתשלום'
+            }
+            onPress={() => openBill(menu)}
+          />
+          <MenuItem
+            styles={styles}
+            label={m?.warranty ? `🧾  אחריות: ${m.warranty.product} עד ${displayYMD(addMonths(m.warranty.bought, m.warranty.months))}` : '🧾  קבלה עם אחריות'}
+            onPress={() => openWarranty(menu)}
+          />
           <MenuItem
             styles={styles}
             label={m?.note ? '📝  ערוך הערה' : '📝  הוסף הערה'}
@@ -1742,7 +2289,10 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
           <MenuItem
             styles={styles}
             label={slotOf(m?.personal) ? `🗂️  בתיק האישי: ${slotOf(m?.personal)!.label}` : '🗂️  הוסף לתיק האישי'}
-            onPress={() => setPanel('personal')}
+            onPress={() => {
+              setPickWho(m?.personal ? splitKey(m.personal).who : ME);
+              setPanel('personal');
+            }}
           />
           <MenuItem styles={styles} label="🔗  צרף למשימה או לפתק" onPress={() => setPanel('link')} />
           <MenuItem
@@ -1756,6 +2306,16 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
           {canPreview(menu.mime) ? (
             <MenuItem styles={styles} label="📦  שיתוף מכווץ (קובץ קטן לוואטסאפ ומייל)" onPress={() => shareSmall(menu)} />
           ) : null}
+          {canPreview(menu.mime) ? (
+            <MenuItem
+              styles={styles}
+              label="🛡️  שתף עם סימן ״העתק״"
+              onPress={() => {
+                setMarked(null);
+                setPanel('mark');
+              }}
+            />
+          ) : null}
           {canPreview(menu.mime) ? <MenuItem styles={styles} label="✍️  חתימה על המסמך" onPress={() => startSign(menu)} /> : null}
           {canPreview(menu.mime) ? (
             <MenuItem styles={styles} label="✨  סכם, שאל או תרגם (בינה מלאכותית)" onPress={() => summarizeDoc(menu)} />
@@ -1763,6 +2323,7 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
           {canPreview(menu.mime) ? (
             <MenuItem styles={styles} label="🔎  זהה טקסט (הצעת שם ותוקף)" onPress={() => readDocText(menu)} />
           ) : null}
+          {canPreview(menu.mime) ? <MenuItem styles={styles} label="📋  הטקסט שבמסמך (להעתקה)" onPress={() => showDocText(menu)} /> : null}
           {menu.mime.includes('pdf') || menu.mime.startsWith('image/') ? (
             <MenuItem
               styles={styles}
@@ -1792,6 +2353,9 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
           />
           {current ? <MenuItem styles={styles} label="📂  העבר אל…" onPress={() => openMoveTo([menu])} /> : null}
           {menu.mime === 'application/pdf' ? (
+            <MenuItem styles={styles} label="📑  עמודים: מחק / סדר / הוצא" onPress={() => openPages(menu)} />
+          ) : null}
+          {menu.mime === 'application/pdf' ? (
             <MenuItem styles={styles} label="➕  הוסף עמודים" onPress={() => setPanel('pages')} />
           ) : null}
           {menu.mime === 'application/pdf' ? (
@@ -1799,6 +2363,186 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
           ) : null}
           <MenuItem styles={styles} label={m?.archived ? '📤  הוצא מהארכיון' : '🗄️  העבר לארכיון'} onPress={() => toggleArchive(menu)} />
           <MenuItem styles={styles} label="🗑️  מחיקה" danger onPress={() => doDelete(menu)} />
+        </>
+      ) : null}
+
+      {menu && panel === 'text' ? (
+        docTextView === undefined ? (
+          <View style={{ paddingVertical: 20 }}>
+            <ActivityIndicator />
+            <Text style={[styles.hint, { textAlign: 'center' }]}>⏳ קורא את הטקסט (בתוך הטלפון)…</Text>
+          </View>
+        ) : !docTextView || !docTextView.trim() ? (
+          <Text style={styles.hint}>לא הצלחתי לקרוא טקסט מהקובץ (אולי הסריקה לא חדה, או שהקובץ מוגן).</Text>
+        ) : (
+          <>
+            <Text style={styles.popupHint}>לחיצה ארוכה על מילה מסמנת אותה. גוררים את הסימון ולוחצים "העתק".</Text>
+            <TextInput
+              style={styles.textBox}
+              value={docTextView}
+              onChangeText={() => {}}
+              multiline
+              showSoftInputOnFocus={false}
+              scrollEnabled
+              textAlignVertical="top"
+            />
+            <View style={styles.trashBtns}>
+              <TouchableOpacity
+                style={styles.trashBtn}
+                onPress={async () => {
+                  await Clipboard.setStringAsync(docTextView);
+                  Alert.alert('📋 הועתק ✓', 'כל הטקסט הועתק. אפשר להדביק אותו בכל מקום.');
+                }}
+              >
+                <Text style={styles.actionText}>📋 העתק הכול</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.trashBtn} onPress={() => Share.share({ message: docTextView }).catch(() => {})}>
+                <Text style={styles.actionText}>📤 שתף טקסט</Text>
+              </TouchableOpacity>
+            </View>
+          </>
+        )
+      ) : null}
+
+      {menu && panel === 'mark' ? (
+        <>
+          <Text style={styles.hint}>
+            על כל עמוד יופיע באלכסון "העתק", למי זה מיועד והתאריך. כך אי אפשר להשתמש בצילום למשהו אחר. הקובץ שלך נשאר כמו שהוא.
+          </Text>
+          <Text style={styles.label}>לשימוש של מי?</Text>
+          <TextInput
+            style={styles.input}
+            value={markFor}
+            onChangeText={(t) => {
+              setMarkFor(t);
+              setMarked(null);
+            }}
+            placeholder="למשל: הבנק"
+            placeholderTextColor={c.muted}
+          />
+          <View style={styles.chipsWrap}>
+            {['הבנק', 'חברת הביטוח', 'משרד הפנים', 'העבודה', 'רשות המסים', 'המשכיר'].map((q) => (
+              <TouchableOpacity
+                key={q}
+                style={[styles.chip, markFor === q && styles.chipOn]}
+                onPress={() => {
+                  setMarkFor(q);
+                  setMarked(null);
+                }}
+              >
+                <Text style={[styles.chipText, markFor === q && styles.chipTextOn]}>{q}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+          <Text style={styles.markPreview}>{markText()}</Text>
+          {!marked ? (
+            <TouchableOpacity style={styles.bigBtn} onPress={() => makeMarked(menu)}>
+              <Text style={styles.bigBtnText}>🛡️ הכן העתק</Text>
+            </TouchableOpacity>
+          ) : (
+            <>
+              {marked.pic ? (
+                <Image
+                  source={{ uri: marked.pic.uri }}
+                  style={{ width: '100%', aspectRatio: marked.pic.width / marked.pic.height, marginTop: 10, borderRadius: 8 }}
+                  resizeMode="contain"
+                />
+              ) : null}
+              <TouchableOpacity style={styles.bigBtn} onPress={shareMarked}>
+                <Text style={styles.bigBtnText}>📤 שתף</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={[styles.trashBtn, { marginTop: 8 }]} onPress={() => saveMarked(menu)}>
+                <Text style={styles.actionText}>💾 שמור עותק בתיקייה</Text>
+              </TouchableOpacity>
+            </>
+          )}
+        </>
+      ) : null}
+
+      {menu && panel === 'bill' ? (
+        <>
+          <Text style={styles.hint}>חשבון שצריך לשלם (חשמל, מים, ארנונה…). יופיע במסך המסמכים תחת "💳 לתשלום", עם תזכורת יום לפני.</Text>
+          <Text style={styles.label}>כמה לשלם (₪)</Text>
+          <TextInput
+            style={styles.input}
+            value={billAmount}
+            onChangeText={setBillAmount}
+            keyboardType="decimal-pad"
+            placeholder="למשל: 345.60"
+            placeholderTextColor={c.muted}
+          />
+          <Text style={styles.label}>עד מתי</Text>
+          <TouchableOpacity style={styles.trashBtn} onPress={() => pickDate(billDue, (ymd) => setBillDue(ymd), false)}>
+            <Text style={styles.actionText}>📅 {billDue ? displayYMD(billDue) : 'בחר תאריך'}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.bigBtn} onPress={() => saveBill(menu)}>
+            <Text style={styles.bigBtnText}>💾 שמור</Text>
+          </TouchableOpacity>
+          {m?.bill ? (
+            <View style={styles.trashBtns}>
+              <TouchableOpacity
+                style={styles.trashBtn}
+                onPress={async () => {
+                  await markPaid(menu, !m.bill!.paid);
+                  setPanel('menu');
+                }}
+              >
+                <Text style={styles.actionText}>{m.bill.paid ? '↩ עוד לא שולם' : '✓ שולם'}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.trashBtn}
+                onPress={async () => {
+                  await setBill(menu, undefined);
+                  setPanel('menu');
+                }}
+              >
+                <Text style={[styles.actionText, styles.danger]}>🗑 זה לא חשבון</Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
+        </>
+      ) : null}
+
+      {menu && panel === 'warranty' ? (
+        <>
+          <Text style={styles.hint}>קבלה על מוצר עם אחריות. התוקף נקבע לבד מתאריך הקנייה, ותקבל תזכורת חודש לפני שהאחריות נגמרת.</Text>
+          <Text style={styles.label}>מה קנית</Text>
+          <TextInput
+            style={styles.input}
+            value={warProduct}
+            onChangeText={setWarProduct}
+            placeholder="למשל: מקרר"
+            placeholderTextColor={c.muted}
+          />
+          <Text style={styles.label}>אחריות של</Text>
+          <View style={styles.chipsWrap}>
+            {[6, 12, 24, 36, 60].map((n) => (
+              <TouchableOpacity key={n} style={[styles.chip, warMonths === n && styles.chipOn]} onPress={() => setWarMonths(n)}>
+                <Text style={[styles.chipText, warMonths === n && styles.chipTextOn]}>
+                  {n === 6 ? 'חצי שנה' : n === 12 ? 'שנה' : n === 24 ? 'שנתיים' : n === 36 ? '3 שנים' : '5 שנים'}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+          <Text style={styles.label}>תאריך הקנייה</Text>
+          <TouchableOpacity style={styles.trashBtn} onPress={() => pickDate(warBought, (ymd) => setWarBought(ymd), false)}>
+            <Text style={styles.actionText}>📅 {displayYMD(warBought)}</Text>
+          </TouchableOpacity>
+          <Text style={styles.popupHint}>האחריות בתוקף עד {displayYMD(addMonths(warBought, warMonths))}</Text>
+          <TouchableOpacity style={styles.bigBtn} onPress={() => saveWarranty(menu)}>
+            <Text style={styles.bigBtnText}>💾 שמור</Text>
+          </TouchableOpacity>
+          {m?.warranty ? (
+            <TouchableOpacity
+              style={[styles.trashBtn, { marginTop: 8 }]}
+              onPress={async () => {
+                await setWarranty(menu, undefined);
+                setPanel('menu');
+              }}
+            >
+              <Text style={[styles.actionText, styles.danger]}>🗑 הסר את האחריות</Text>
+            </TouchableOpacity>
+          ) : null}
         </>
       ) : null}
 
@@ -2017,16 +2761,26 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
       {menu && panel === 'personal' ? (
         <>
           <Text style={styles.hint}>איזה מסמך זה? הוא יופיע ב"תיק האישי" ותוכל לראות שם מה חסר ומה פג תוקף.</Text>
-          {PERSONAL_SLOTS.map((slot) => {
-            const on = m?.personal === slot.key;
-            const other = !on ? personalState.bySlot.get(slot.key) : undefined;
+          {family.people.length ? (
+            <View style={styles.chipsWrap}>
+              {[ME, ...family.people.map((p) => p.id)].map((w) => (
+                <TouchableOpacity key={w} style={[styles.chip, pickWho === w && styles.chipOn]} onPress={() => setPickWho(w)}>
+                  <Text style={[styles.chipText, pickWho === w && styles.chipTextOn]}>{w === ME ? '👤 אני' : `👤 ${personName(w)}`}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          ) : null}
+          {slotsFor(pickWho).map((slot) => {
+            const k = fullKey(pickWho, slot.key);
+            const on = m?.personal === k;
+            const other = !on ? personalState.bySlot.get(k) : undefined;
             return (
               <MenuItem
-                key={slot.key}
+                key={k}
                 styles={styles}
                 label={`${on ? '●' : '○'}  ${slot.icon} ${slot.label}${other ? '  (יחליף את הקיים)' : ''}`}
                 onPress={async () => {
-                  await assignSlot(menu, on ? null : slot.key);
+                  await assignSlot(menu, on ? null : k);
                   setPanel('menu');
                 }}
               />
@@ -2369,13 +3123,24 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
   const listPopup = (
     <PopupShell
       visible={!!listView}
-      title={listView?.kind === 'archive' ? `🗄️ ארכיון · ${listItems.length}` : `🏷️ ${listView?.kind === 'tag' ? listView.tag : ''} · ${listItems.length}`}
+      title={
+        listView?.kind === 'archive'
+          ? `🗄️ ארכיון · ${listItems.length}`
+          : listView?.kind === 'warranty'
+          ? `🧾 אחריות פעילה · ${listItems.length}`
+          : `🏷️ ${listView?.kind === 'tag' ? listView.tag : ''} · ${listItems.length}`
+      }
       onClose={() => setListView(null)}
       yellow={false}
     >
       {listView?.kind === 'archive' ? (
         <Text style={styles.popupHint}>
           מסמכים ישנים שלא צריך לראות כל יום. הקבצים נשארים במקומם, רק מוסתרים מהרשימות ובלי תזכורות תוקף. ⋮ ← "הוצא מהארכיון" כדי להחזיר.
+        </Text>
+      ) : null}
+      {listView?.kind === 'warranty' ? (
+        <Text style={styles.popupHint}>
+          כדי להוסיף: ⋮ ליד הקבלה ← "🧾 קבלה עם אחריות". תקבל תזכורת חודש לפני שהאחריות נגמרת.
         </Text>
       ) : null}
       {listItems.length === 0 ? <Text style={styles.empty}>אין כאן מסמכים.</Text> : null}
@@ -2385,77 +3150,176 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
 
   const personalPopup = (
     <PopupShell visible={personalOpen} title="🗂️ תיק אישי" onClose={() => setPersonalOpen(false)} yellow={false}>
+      <View style={styles.chipsWrap}>
+        {[ME, ...family.people.map((p) => p.id)].map((w) => {
+          const st = personalState.perWho[w];
+          const warn = st && (st.bad > 0 || (w === ME && st.missing > 0));
+          return (
+            <TouchableOpacity
+              key={w}
+              style={[styles.chip, who === w && styles.chipOn]}
+              onPress={() => {
+                setWho(w);
+                setNewSlot(null);
+              }}
+              onLongPress={() => w !== ME && personMenu(w)}
+            >
+              <Text style={[styles.chipText, who === w && styles.chipTextOn]}>
+                {w === ME ? '👤 אני' : `👤 ${personName(w)}`}
+                {warn ? ' ⚠️' : ''}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+        <TouchableOpacity style={styles.chip} onPress={() => setNewPerson('')}>
+          <Text style={styles.chipText}>➕ אדם</Text>
+        </TouchableOpacity>
+      </View>
+      {newPerson !== null ? (
+        <View style={styles.tagAddRow}>
+          <TextInput
+            style={[styles.input, styles.flex1]}
+            value={newPerson}
+            onChangeText={setNewPerson}
+            placeholder="שם (למשל: נועה)"
+            placeholderTextColor={c.muted}
+            autoFocus
+            onSubmitEditing={addPerson}
+          />
+          <TouchableOpacity style={styles.tagAddBtn} onPress={addPerson}>
+            <Text style={styles.bigBtnText}>הוסף</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
       <Text style={styles.popupHint}>
-        המסמכים החשובים במקום אחד. מסמך שכבר שמור: ⋮ ליד המסמך ← "הוסף לתיק האישי". מסמך חדש: "📷 סרוק".
+        {who === ME
+          ? 'המסמכים החשובים במקום אחד. מסמך שכבר שמור: ⋮ ליד המסמך ← "הוסף לתיק האישי". מסמך חדש: "📷 סרוק".'
+          : `התיק של ${personName(who)}. לחיצה ארוכה על השם: הסרה.`}
       </Text>
-      {PERSONAL_SLOTS.filter((sl) => !personalHidden.includes(sl.key)).map((slot) => {
-        const d = personalState.bySlot.get(slot.key);
-        const dm = d?.[1];
-        const secret = !!dm?.locked && !showLocked;
-        const ex = dm?.expiry ? expiryText(dm.expiry) : null;
-        const renewDue = dm?.renewYearly && dm.expiry && daysUntil(dm.expiry) < 0;
-        return (
-          <View key={slot.key} style={[styles.slot, !d && styles.slotMissing, ex?.bad && styles.slotBad]}>
-            <View style={styles.slotHead}>
-              <Text style={styles.slotIcon}>{slot.icon}</Text>
-              <View style={styles.flex1}>
-                <Text style={styles.rowTitle}>{slot.label}</Text>
-                {!d ? (
-                  <Text style={[styles.rowSub, styles.danger]}>❌ חסר</Text>
+      {slotsFor(who)
+        .filter((sl) => !personalHidden.includes(fullKey(who, sl.key)))
+        .map((slot) => {
+          const k = fullKey(who, slot.key);
+          const d = personalState.bySlot.get(k);
+          const dm = d?.[1];
+          const secret = !!dm?.locked && !showLocked;
+          const ex = dm?.expiry ? expiryText(dm.expiry) : null;
+          const renewDue = dm?.renewYearly && dm.expiry && daysUntil(dm.expiry) < 0;
+          return (
+            <View key={k} style={[styles.slot, !d && styles.slotMissing, ex?.bad && styles.slotBad]}>
+              <View style={styles.slotHead}>
+                <Text style={styles.slotIcon}>{slot.icon}</Text>
+                <View style={styles.flex1}>
+                  <Text style={styles.rowTitle}>{slot.label}</Text>
+                  {!d ? (
+                    <Text style={[styles.rowSub, styles.danger]}>❌ חסר</Text>
+                  ) : (
+                    <>
+                      <Text style={styles.rowSub} numberOfLines={1}>
+                        ✅ {secret ? '🔒 מסמך נעול' : dm!.name}
+                      </Text>
+                      {ex ? (
+                        <Text style={[styles.rowSub, ex.bad && styles.danger]}>
+                          {renewDue ? '🔁 הגיע זמן החידוש' : `${dm!.renewYearly ? '🔁' : '⏰'} ${ex.text}`}
+                        </Text>
+                      ) : slot.expires ? (
+                        <Text style={styles.rowSub}>⏰ לא הוגדר תוקף (⋮ ← קבע תוקף)</Text>
+                      ) : null}
+                    </>
+                  )}
+                </View>
+                {d ? (
+                  <TouchableOpacity onPress={() => openMenu(metaEntry(d[0], d[1]))} hitSlop={12} style={styles.moreBtn}>
+                    <Text style={styles.moreText}>⋮</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+              <View style={styles.trashBtns}>
+                {d ? (
+                  <>
+                    <TouchableOpacity style={styles.trashBtn} onPress={() => openEntry(metaEntry(d[0], d[1]))}>
+                      <Text style={styles.actionText}>👁️ הצג</Text>
+                    </TouchableOpacity>
+                    {canPreview(d[1].mime) ? (
+                      <TouchableOpacity style={styles.trashBtn} onPress={() => showFull(metaEntry(d[0], d[1]))}>
+                        <Text style={styles.actionText}>📱 הצג בקופה</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                  </>
                 ) : (
                   <>
-                    <Text style={styles.rowSub} numberOfLines={1}>
-                      ✅ {secret ? '🔒 מסמך נעול' : dm!.name}
-                    </Text>
-                    {ex ? (
-                      <Text style={[styles.rowSub, ex.bad && styles.danger]}>
-                        {renewDue ? '🔁 הגיע זמן החידוש' : `${dm!.renewYearly ? '🔁' : '⏰'} ${ex.text}`}
-                      </Text>
-                    ) : slot.expires ? (
-                      <Text style={styles.rowSub}>⏰ לא הוגדר תוקף (⋮ ← קבע תוקף)</Text>
-                    ) : null}
+                    <TouchableOpacity style={styles.trashBtn} onPress={() => scanToSlot(slot)}>
+                      <Text style={styles.actionText}>{slot.card ? '🪪 סרוק 2 צדדים' : '📷 סרוק'}</Text>
+                    </TouchableOpacity>
+                    {slot.custom ? (
+                      <TouchableOpacity style={styles.trashBtn} onPress={() => removeCustomSlot(slot)}>
+                        <Text style={styles.actionText}>🗑 הסר מהתיק</Text>
+                      </TouchableOpacity>
+                    ) : (
+                      <TouchableOpacity style={styles.trashBtn} onPress={() => toggleSlotHidden(k)}>
+                        <Text style={styles.actionText}>לא רלוונטי</Text>
+                      </TouchableOpacity>
+                    )}
                   </>
                 )}
               </View>
-              {d ? (
-                <TouchableOpacity onPress={() => openMenu(metaEntry(d[0], d[1]))} hitSlop={12} style={styles.moreBtn}>
-                  <Text style={styles.moreText}>⋮</Text>
-                </TouchableOpacity>
-              ) : null}
             </View>
-            <View style={styles.trashBtns}>
-              {d ? (
-                <TouchableOpacity style={styles.trashBtn} onPress={() => openEntry(metaEntry(d[0], d[1]))}>
-                  <Text style={styles.actionText}>👁️ הצג</Text>
-                </TouchableOpacity>
-              ) : (
-                <>
-                  <TouchableOpacity style={styles.trashBtn} onPress={() => scanToSlot(slot)}>
-                    <Text style={styles.actionText}>{slot.card ? '🪪 סרוק 2 צדדים' : '📷 סרוק'}</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity style={styles.trashBtn} onPress={() => toggleSlotHidden(slot.key)}>
-                    <Text style={styles.actionText}>לא רלוונטי לי</Text>
-                  </TouchableOpacity>
-                </>
-              )}
-            </View>
-          </View>
-        );
-      })}
-      {personalHidden.length ? (
-        <>
-          <Text style={styles.label}>לא רלוונטי לי</Text>
+          );
+        })}
+      {newSlot ? (
+        <View style={styles.slot}>
+          <Text style={styles.rowTitle}>➕ מסמך משלי לתיק</Text>
+          <TextInput
+            style={[styles.input, { marginTop: 8 }]}
+            value={newSlot.label}
+            onChangeText={(t) => setNewSlot({ ...newSlot, label: t })}
+            placeholder="למשל: תעודת שחרור"
+            placeholderTextColor={c.muted}
+            autoFocus
+          />
           <View style={styles.chipsWrap}>
-            {PERSONAL_SLOTS.filter((sl) => personalHidden.includes(sl.key)).map((sl) => (
-              <TouchableOpacity key={sl.key} style={styles.chip} onPress={() => toggleSlotHidden(sl.key)}>
-                <Text style={styles.chipText}>
-                  ↩️ {sl.icon} {sl.label}
-                </Text>
+            {(
+              [
+                [false, 'בלי תוקף'],
+                [true, '⏰ יש לו תוקף'],
+              ] as [boolean, string][]
+            ).map(([v, label]) => (
+              <TouchableOpacity key={label} style={[styles.chip, newSlot.expires === v && styles.chipOn]} onPress={() => setNewSlot({ ...newSlot, expires: v })}>
+                <Text style={[styles.chipText, newSlot.expires === v && styles.chipTextOn]}>{label}</Text>
               </TouchableOpacity>
             ))}
           </View>
-        </>
-      ) : null}
+          <View style={styles.trashBtns}>
+            <TouchableOpacity style={styles.trashBtn} onPress={addCustomSlot}>
+              <Text style={styles.actionText}>✓ הוסף</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.trashBtn} onPress={() => setNewSlot(null)}>
+              <Text style={styles.actionText}>ביטול</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      ) : (
+        <TouchableOpacity style={[styles.trashBtn, { marginTop: 10 }]} onPress={() => setNewSlot({ label: '', expires: false })}>
+          <Text style={styles.actionText}>➕ מסמך משלי לתיק</Text>
+        </TouchableOpacity>
+      )}
+      {(() => {
+        const hiddenHere = slotsFor(who).filter((sl) => personalHidden.includes(fullKey(who, sl.key)));
+        return hiddenHere.length ? (
+          <>
+            <Text style={styles.label}>לא רלוונטי</Text>
+            <View style={styles.chipsWrap}>
+              {hiddenHere.map((sl) => (
+                <TouchableOpacity key={sl.key} style={styles.chip} onPress={() => toggleSlotHidden(fullKey(who, sl.key))}>
+                  <Text style={styles.chipText}>
+                    ↩️ {sl.icon} {sl.label}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          </>
+        ) : null;
+      })()}
     </PopupShell>
   );
 
@@ -2538,6 +3402,41 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
       </TouchableOpacity>
     ) : null;
 
+  const restorePopup = (
+    <PopupShell visible={!!restore} title="♻️ שחזור מהגיבוי" onClose={() => !restore?.busy && setRestore(null)} yellow={false}>
+      <Text style={styles.hint}>
+        התיקיות שגובו לגוגל דרייב. "שחזר" מעתיק לטלפון את הקבצים שחסרים בו. קבצים שכבר בטלפון לא משוכפלים, ושום דבר לא נמחק.
+      </Text>
+      {restore?.busy ? (
+        <View style={{ paddingVertical: 16 }}>
+          <ActivityIndicator />
+          <Text style={[styles.hint, { textAlign: 'center' }]}>{restore.busy}</Text>
+        </View>
+      ) : null}
+      {restore?.err ? <Text style={[styles.hint, styles.danger]}>⚠️ {restore.err}</Text> : null}
+      {restore?.list && !restore.list.length && !restore.busy ? <Text style={styles.empty}>לא נמצאו תיקיות בגיבוי.</Text> : null}
+      {!restore?.busy
+        ? (restore?.list ?? []).map((b) => {
+            const here = folders.some((f) => f.name === b.name && !isDriveUri(f.uri));
+            return (
+              <View key={b.id} style={styles.slot}>
+                <View style={styles.slotHead}>
+                  <Text style={styles.slotIcon}>☁️</Text>
+                  <View style={styles.flex1}>
+                    <Text style={styles.rowTitle}>{b.name}</Text>
+                    <Text style={styles.rowSub}>{here ? `יחזור לתיקייה "${b.name}" שבטלפון` : 'תיווצר תיקייה חדשה בטלפון'}</Text>
+                  </View>
+                </View>
+                <TouchableOpacity style={[styles.trashBtn, { marginTop: 8 }]} onPress={() => doRestore(b)}>
+                  <Text style={styles.actionText}>♻️ שחזר</Text>
+                </TouchableOpacity>
+              </View>
+            );
+          })
+        : null}
+    </PopupShell>
+  );
+
   const stageCPopups = (
     <>
       {listPopup}
@@ -2545,6 +3444,9 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
       {dupesPopup}
       {previewEl}
       <DocSign entry={signing} onClose={() => setSigning(null)} onSigned={onSigned} />
+      <DocPages entry={pagesDoc} onClose={() => setPagesDoc(null)} onSave={savePages} onExtract={extractPages} />
+      <CardShow entry={showDoc} onClose={() => setShowDoc(null)} />
+      {restorePopup}
     </>
   );
 
@@ -2639,6 +3541,17 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
                   <View>{expiring.map(row)}</View>
                 </>
               ) : null}
+              {bills.length ? (
+                <>
+                  <Text style={styles.section}>
+                    💳 לתשלום
+                    {bills.some((b) => meta[b.uri]?.bill?.amount)
+                      ? ` · ${moneyText(bills.reduce((n, b) => n + (meta[b.uri]?.bill?.amount ?? 0), 0))}`
+                      : ''}
+                  </Text>
+                  <View>{bills.map(row)}</View>
+                </>
+              ) : null}
               {favs.length ? (
                 <>
                   <Text style={styles.section}>⭐ מועדפים</Text>
@@ -2682,6 +3595,22 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
                 <View style={styles.flex1}>
                   <Text style={styles.rowTitle}>ארכיון · {archived.length ? `${archived.length} מסמכים` : 'ריק'}</Text>
                   <Text style={styles.rowSub}>מסמכים ישנים, מוסתרים מהרשימות</Text>
+                </View>
+                <Text style={styles.chev}>‹</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.row} onPress={() => setListView({ kind: 'warranty' })}>
+                <Text style={styles.folderIcon}>🧾</Text>
+                <View style={styles.flex1}>
+                  <Text style={styles.rowTitle}>אחריות פעילה · {warranties.length ? warranties.length : 'אין'}</Text>
+                  <Text style={styles.rowSub}>קבלות על מוצרים שהאחריות שלהם עוד בתוקף</Text>
+                </View>
+                <Text style={styles.chev}>‹</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.row} onPress={openRestore}>
+                <Text style={styles.folderIcon}>♻️</Text>
+                <View style={styles.flex1}>
+                  <Text style={styles.rowTitle}>שחזור מהגיבוי בגוגל דרייב</Text>
+                  <Text style={styles.rowSub}>מחזיר לטלפון מסמכים שגובו (למשל בטלפון חדש)</Text>
                 </View>
                 <Text style={styles.chev}>‹</Text>
               </TouchableOpacity>
@@ -3086,6 +4015,33 @@ const makeStyles = (c: Palette) => ({
   trashFull: { borderWidth: 1.5, borderColor: c.danger },
   trashItem: { paddingVertical: 10, borderBottomWidth: 0.5, borderBottomColor: c.border },
   trashBtns: { flexDirection: 'row' as const, gap: 8, marginTop: 8 },
+  textBox: {
+    maxHeight: 320,
+    minHeight: 160,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: c.border,
+    backgroundColor: c.card,
+    padding: 10,
+    fontSize: 15,
+    lineHeight: 22,
+    color: c.text,
+    textAlign: 'right' as const,
+    marginTop: 8,
+  },
+  markPreview: {
+    fontSize: 14,
+    fontWeight: '800' as const,
+    color: c.danger,
+    textAlign: 'center' as const,
+    marginTop: 12,
+    padding: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderStyle: 'dashed' as const,
+    borderColor: c.danger,
+  },
+  whoChip: { flexDirection: 'row' as const, alignItems: 'center' as const },
   trashBtn: {
     flex: 1,
     minHeight: 40,

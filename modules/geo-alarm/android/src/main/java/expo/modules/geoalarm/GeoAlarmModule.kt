@@ -14,11 +14,14 @@ import org.json.JSONObject
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
+private const val DOC_SHORTCUT_ACTION = "com.avi.personalboard.DOC_SHORTCUT"
+
 class GeoAlarmModule : Module() {
   private val context: Context
     get() = appContext.reactContext ?: throw Exceptions.ReactContextLost()
 
   private var consumedIntentHash: Int? = null
+  private var consumedShortcutHash: Int? = null
   private var pendingSoundPromise: Promise? = null
   private var pendingScanPromise: Promise? = null
   private val scanRequestCode = 4721
@@ -106,7 +109,7 @@ class GeoAlarmModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("GeoAlarm")
 
-    Events("onSharedText", "onSharedFiles")
+    Events("onSharedText", "onSharedFiles", "onDocShortcut")
 
     Function("triggerAlarm") { title: String, body: String, kind: String, sound: String?, durationMs: Double ->
       AlarmNotifier.showSimple(context, title, body, kind, sound, durationMs.toLong())
@@ -387,6 +390,64 @@ class GeoAlarmModule : Module() {
 
     AsyncFunction("protectPdf") { src: String, password: String, name: String ->
       DocsExtra.protectPdf(context, src, password, name)
+    }
+
+    // ---------- documents 1.51.0: pages, watermark, show at the counter, app-icon shortcuts ----------
+    AsyncFunction("pdfKeepPages") { src: String, pages: List<Int>, dest: String? ->
+      DocsPages.keepPages(context, src, pages, dest)
+    }
+
+    AsyncFunction("watermarkDoc") { src: String, mime: String, text: String, name: String ->
+      DocsPages.watermark(context, src, mime, text, name)
+    }
+
+    /** Full brightness for this screen only (showing a card at a counter); false = back to the phone's setting. */
+    Function("setFullBrightness") { on: Boolean ->
+      val activity = appContext.currentActivity
+      activity?.runOnUiThread {
+        val lp = activity.window.attributes
+        lp.screenBrightness = if (on) 1f else android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        activity.window.attributes = lp
+      }
+      Unit
+    }
+
+    /** Long-press on the app icon: [[id, label], …] (scan / personal file / show ID). */
+    Function("setDocShortcuts") { items: List<List<String>> ->
+      try {
+        val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
+        if (launch?.component != null) {
+          val icon = androidx.core.graphics.drawable.IconCompat.createWithResource(context, context.applicationInfo.icon)
+          val list = items.filter { it.size >= 2 }.take(4).map { (id, label) ->
+            val intent = Intent(DOC_SHORTCUT_ACTION).apply {
+              component = launch.component
+              putExtra("docShortcut", id)
+              addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+            androidx.core.content.pm.ShortcutInfoCompat.Builder(context, "doc_$id")
+              .setShortLabel(label)
+              .setLongLabel(label)
+              .setIcon(icon)
+              .setIntent(intent)
+              .build()
+          }
+          androidx.core.content.pm.ShortcutManagerCompat.setDynamicShortcuts(context, list)
+        }
+      } catch (e: Throwable) {
+        // shortcuts are a nicety
+      }
+      Unit
+    }
+
+    Function("getInitialDocShortcut") {
+      val intent = appContext.currentActivity?.intent
+      val hash = intent?.let { System.identityHashCode(it) }
+      if (intent?.action != DOC_SHORTCUT_ACTION || hash == consumedShortcutHash) {
+        null
+      } else {
+        consumedShortcutHash = hash
+        intent.getStringExtra("docShortcut")
+      }
     }
 
     AsyncFunction("createFolder") { parentUri: String, name: String ->
@@ -796,6 +857,11 @@ class GeoAlarmModule : Module() {
     }
 
     OnNewIntent { intent ->
+      if (intent.action == DOC_SHORTCUT_ACTION) {
+        consumedShortcutHash = System.identityHashCode(intent)
+        intent.getStringExtra("docShortcut")?.let { sendEvent("onDocShortcut", mapOf("id" to it)) }
+        return@OnNewIntent
+      }
       if (sharedStreams(intent).isNotEmpty()) {
         consumedFilesIntentHash = System.identityHashCode(intent)
         Thread {

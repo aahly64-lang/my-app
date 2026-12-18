@@ -11,6 +11,8 @@ import { AI_SETUP_MSG, aiAvailable, aiDocName } from './aiTools';
 import {
   DocFolder,
   DocLink,
+  DocWarranty,
+  localDateString,
   loadDocFolders,
   loadDocSaveFolder,
   loadScanQuality,
@@ -39,6 +41,44 @@ export interface SaveRequest {
   pagesFlip?: { turned: number; diag?: string };
   /** the scan's text (read on the phone): offers "✨ הצעת שם" */
   aiText?: string | null;
+  /** 1.51.0: offer "🧾 קבלה עם אחריות" (documents tab only) */
+  receipt?: boolean;
+  /** 1.51.0: the kind of document found in the text (רכב, ביטוח…) – helps suggest a folder */
+  tag?: string;
+}
+
+/** A saved document; warranty = the user marked it "🧾 קבלה עם אחריות" in the save window. */
+export type SavedDoc = DocLink & { warranty?: DocWarranty };
+
+/** Folder names that fit each kind of document (1.51.0: "📂 לשמור ב…"). */
+const TAG_WORDS: Record<string, string[]> = {
+  רכב: ['רכב', 'רישיון', 'רישוי', 'אוטו'],
+  בריאות: ['בריאות', 'רפואי', 'רפואה', 'קופת', 'מרשמים', 'בדיקות'],
+  ביטוח: ['ביטוח', 'ביטוחים', 'פוליס'],
+  בית: ['בית', 'דירה', 'חשבונות', 'ארנונה', 'חשמל', 'מים'],
+  כספים: ['כספים', 'בנק', 'קבלות', 'חשבוניות', 'כסף', 'מסים'],
+  עבודה: ['עבודה', 'משכורת', 'תלושים', 'תלוש'],
+  לימודים: ['לימודים', 'תעודות', 'לימוד'],
+  אחריות: ['אחריות', 'קבלות', 'מוצרים'],
+};
+
+/** The connected folder whose name fits the document best, or null. */
+function suggestFolder(list: DocFolder[], text?: string | null, tag?: string): DocFolder | null {
+  if (list.length < 2) return null;
+  const t = (text ?? '').replace(/\s+/g, ' ');
+  let best: DocFolder | null = null;
+  let bestScore = 0;
+  for (const f of list) {
+    const name = f.name.trim();
+    let score = 0;
+    if (tag && (TAG_WORDS[tag] ?? [tag]).some((w) => name.includes(w))) score += 3;
+    for (const w of name.split(/[\s_\-.,]+/).filter((x) => x.length >= 3)) if (t.includes(w)) score += 1;
+    if (score > bestScore) {
+      best = f;
+      bestScore = score;
+    }
+  }
+  return best;
 }
 
 /** Pages shown in the save window of a scan (tap to turn). */
@@ -68,6 +108,8 @@ export function useSaveDocs() {
   const [req, setReq] = useState<SaveRequest | null>(null);
   const [folders, setFolders] = useState<DocFolder[]>([]);
   const [folder, setFolder] = useState<DocFolder | null>(null);
+  const [suggested, setSuggested] = useState<DocFolder | null>(null);
+  const [war, setWar] = useState<{ product: string; months: number } | null>(null);
   const [name, setName] = useState('');
   const [aiNaming, setAiNaming] = useState(false);
   const aiName = async () => {
@@ -97,9 +139,9 @@ export function useSaveDocs() {
   const [thumbDiag, setThumbDiag] = useState('');
   // card scan: after the front side, offer (not force) the back side
   const [sideAsk, setSideAsk] = useState<((back: boolean) => void) | null>(null);
-  const resolver = useRef<((r: DocLink[] | null) => void) | null>(null);
+  const resolver = useRef<((r: SavedDoc[] | null) => void) | null>(null);
 
-  const finish = (r: DocLink[] | null) => {
+  const finish = (r: SavedDoc[] | null) => {
     const res = resolver.current;
     resolver.current = null;
     setReq(null);
@@ -107,7 +149,7 @@ export function useSaveDocs() {
     res?.(r);
   };
 
-  const ask = async (r: SaveRequest): Promise<DocLink[] | null> => {
+  const ask = async (r: SaveRequest): Promise<SavedDoc[] | null> => {
     resolver.current?.(null);
     // Drive-provider folders are read-only for apps: not offered as a place to save
     const list = (await loadDocFolders()).filter((f) => !isDriveUri(f.uri));
@@ -117,6 +159,8 @@ export function useSaveDocs() {
       const last = await loadDocSaveFolder();
       setFolder(list.find((f) => f.uri === last) ?? (list.length === 1 ? list[0] : null));
     }
+    setSuggested(r.folder ? null : suggestFolder(list, r.aiText, r.tag));
+    setWar(null);
     setName(r.files.length === 1 ? baseName(r.files[0].name) : baseName(r.files[0]?.name ?? '') + ' - מאוחד');
     setMerge(false);
     setSaving(false);
@@ -170,7 +214,7 @@ export function useSaveDocs() {
       return;
     }
     setSaving(true);
-    const out: DocLink[] = [];
+    const out: SavedDoc[] = [];
     const failed: string[] = [];
     let files = req.files;
     if (turns.some((t) => t)) {
@@ -202,6 +246,8 @@ export function useSaveDocs() {
       }
     }
     if (!req.folder) saveDocSaveFolder(folder.uri);
+    if (war && out.length === 1 && war.product.trim())
+      (out[0] as SavedDoc).warranty = { product: war.product.trim(), months: war.months, bought: localDateString() };
     if (failed.length) {
       setSaving(false);
       Alert.alert(
@@ -351,6 +397,41 @@ export function useSaveDocs() {
                 </TouchableOpacity>
               ))}
             </View>
+            {req?.receipt ? (
+              <>
+                <TouchableOpacity
+                  style={[styles.chip, { marginTop: 10 }, !!war && styles.chipOn]}
+                  onPress={() => setWar(war ? null : { product: /^(קבלה|חשבונית|סריקה)/.test(name) ? '' : name, months: 12 })}
+                >
+                  <Text style={[styles.chipText, !!war && styles.chipTextOn]}>{war ? '✓ 🧾 קבלה עם אחריות' : '🧾 זו קבלה עם אחריות'}</Text>
+                </TouchableOpacity>
+                {war ? (
+                  <>
+                    <TextInput
+                      style={[styles.input, { marginTop: 8 }]}
+                      value={war.product}
+                      onChangeText={(t) => setWar({ ...war, product: t })}
+                      placeholder="מה קנית? (למשל: מקרר)"
+                      placeholderTextColor={c.muted}
+                    />
+                    <View style={styles.chipsWrap}>
+                      {(
+                        [
+                          [12, 'שנה'],
+                          [24, 'שנתיים'],
+                          [36, '3 שנים'],
+                          [60, '5 שנים'],
+                        ] as [number, string][]
+                      ).map(([n, label]) => (
+                        <TouchableOpacity key={n} style={[styles.chip, war.months === n && styles.chipOn]} onPress={() => setWar({ ...war, months: n })}>
+                          <Text style={[styles.chipText, war.months === n && styles.chipTextOn]}>{label}</Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                  </>
+                ) : null}
+              </>
+            ) : null}
           </>
         ) : null}
 
@@ -366,6 +447,11 @@ export function useSaveDocs() {
           </>
         ) : (
           <>
+            {suggested && suggested.uri !== folder?.uri ? (
+              <TouchableOpacity style={[styles.chip, styles.suggestChip]} onPress={() => setFolder(suggested)}>
+                <Text style={styles.chipText}>✨ מתאים לתיקייה 📂 {suggested.name} – לחץ לבחירה</Text>
+              </TouchableOpacity>
+            ) : null}
             <View style={styles.chipsWrap}>
               {folders.map((f) => (
                 <TouchableOpacity key={f.uri} style={[styles.chip, folder?.uri === f.uri && styles.chipOn]} onPress={() => setFolder(f)}>
@@ -418,7 +504,7 @@ type SaveDocs = ReturnType<typeof useSaveDocs>;
  * Scan with Google's scanner, then ask for a name and a folder.
  * Returns the saved document, or null (cancelled / no folder / scanner not available).
  */
-export type ScannedDoc = DocLink & { suggest: OcrSuggestion };
+export type ScannedDoc = SavedDoc & { suggest: OcrSuggestion };
 
 /**
  * Scan with Google's scanner, read the text on the phone (to suggest a name and an expiry date),
@@ -445,7 +531,7 @@ export async function scanAndSave(
   s: SaveDocs,
   folder?: DocFolder,
   name?: string,
-  opts?: { card?: boolean }
+  opts?: { card?: boolean; receipt?: boolean }
 ): Promise<ScannedDoc | null> {
   await scanTip();
   const quality = await loadScanQuality();
@@ -486,6 +572,8 @@ export async function scanAndSave(
     folder,
     pagesFlip: { turned: up.turned, diag: up.diag },
     aiText: text,
+    receipt: opts?.receipt,
+    tag: suggest.tag,
   });
   const d = saved?.[0];
   if (d) rememberDocText(d.uri, text, d.name, d.mime).catch(() => {});
@@ -517,6 +605,7 @@ const makeStyles = (c: Palette) => ({
     alignSelf: 'flex-start' as const,
   },
   chipOn: { backgroundColor: c.accent, borderColor: c.accent },
+  suggestChip: { borderColor: c.accent, borderWidth: 2, marginBottom: 2 },
   chipText: { fontSize: 13.5, color: c.text, fontWeight: '600' as const },
   chipTextOn: { color: c.onAccent },
   thumbBox: {

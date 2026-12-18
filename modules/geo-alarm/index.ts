@@ -302,6 +302,11 @@ type GeoAlarmNative = {
   isUnmetered(): boolean;
   uploadToSession(src: string, sessionUrl: string, mime: string): Promise<{ status: number; body: string }>;
   protectPdf(src: string, password: string, name: string): Promise<string | null>;
+  pdfKeepPages(src: string, pages: number[], dest: string | null): Promise<string | null>;
+  watermarkDoc(src: string, mime: string, text: string, name: string): Promise<{ uri: string; mime: string } | null>;
+  setFullBrightness(on: boolean): void;
+  setDocShortcuts(items: string[][]): void;
+  getInitialDocShortcut(): string | null;
   scanDocument(quality: string, pageLimit: number): Promise<{ uri: string; pages: number } | null>;
   compressForShare(uri: string, mime: string, name: string): Promise<{ uri: string; size: number; mime: string } | null>;
   cardOnePage(uri: string): Promise<string | null>;
@@ -346,6 +351,7 @@ type GeoAlarmNative = {
   setPhoneRingtone(mediaUri: string, type: 'call' | 'notification' | 'alarm'): boolean;
   addListener(event: 'onSharedText', cb: (e: SharedTextEvent) => void): { remove(): void };
   addListener(event: 'onSharedFiles', cb: (e: { files: SharedFile[] }) => void): { remove(): void };
+  addListener(event: 'onDocShortcut', cb: (e: { id: string }) => void): { remove(): void };
 };
 
 const native = requireOptionalNativeModule<GeoAlarmNative>('GeoAlarm');
@@ -552,6 +558,28 @@ export const GeoAlarm = {
       return null;
     }
   },
+  /** 1.51.0: a PDF with only these pages (0-based, in this order). dest = write into that document; null = new file. */
+  pdfKeepPages: async (src: string, pages: number[], dest: string | null): Promise<string | null> => {
+    try {
+      return native ? await native.pdfKeepPages(src, pages, dest) : null;
+    } catch {
+      return null;
+    }
+  },
+  /** 1.51.0: a copy with a diagonal "copy" text burnt into every page. */
+  watermarkDoc: async (src: string, mime: string, text: string, name: string): Promise<{ uri: string; mime: string } | null> => {
+    try {
+      return native ? await native.watermarkDoc(src, mime, text, name) : null;
+    } catch {
+      return null;
+    }
+  },
+  setFullBrightness: (on: boolean) => safe(() => native!.setFullBrightness(on), undefined),
+  /** Long-press on the app icon: [[id, label], …]. */
+  setDocShortcuts: (items: [string, string][]) => safe(() => native!.setDocShortcuts(items), undefined),
+  getInitialDocShortcut: (): string | null => safe(() => native!.getInitialDocShortcut(), null),
+  addDocShortcutListener: (cb: (id: string) => void) =>
+    safe(() => native!.addListener('onDocShortcut', (e) => cb(e.id)), { remove() {} }),
   scanDocument: async (quality = 'normal', pageLimit = 30): Promise<{ uri: string; pages: number } | null> => {
     if (!native) throw new Error('לא זמין במכשיר הזה');
     return native.scanDocument(quality, pageLimit);

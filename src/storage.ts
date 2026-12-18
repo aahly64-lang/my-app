@@ -449,12 +449,38 @@ export interface DocMeta {
   personal?: string; // slot in the "personal file" (id, license, passport…)
   renewYearly?: boolean; // the document is renewed every year (car license, insurance…)
   size?: number; // last known file size (for lists built from meta)
+  bill?: DocBill; // 1.51.0: a bill to pay
+  warranty?: DocWarranty; // 1.51.0: a receipt with a warranty (expiry = bought + months)
+  prev?: string; // 1.51.0: uri of the previous version (renewed document)
+  newer?: string; // 1.51.0: uri of the version that replaced this one
+}
+
+export interface DocBill {
+  amount?: number; // ₪
+  due?: string; // YYYY-MM-DD
+  paid?: boolean;
+}
+export interface DocWarranty {
+  product: string;
+  months: number;
+  bought: string; // YYYY-MM-DD
 }
 
 /** True when nothing worth keeping is left in a document's meta. */
 export const metaEmpty = (m: DocMeta | undefined) =>
   !m ||
-  (!m.fav && !m.expiry && !m.locked && !m.note && !(m.tags && m.tags.length) && !m.archived && !m.personal && !m.renewYearly);
+  (!m.fav &&
+    !m.expiry &&
+    !m.locked &&
+    !m.note &&
+    !(m.tags && m.tags.length) &&
+    !m.archived &&
+    !m.personal &&
+    !m.renewYearly &&
+    !m.bill &&
+    !m.warranty &&
+    !m.prev &&
+    !m.newer);
 
 export interface RecentDoc extends DocLink {
   at: number;
@@ -464,6 +490,18 @@ export const DOC_PERSONAL_HIDDEN_KEY = '@avi_doc_personal_hidden_v1';
 /** Personal-file slots the user marked as not relevant. */
 export const loadPersonalHidden = async () => (await readJson<string[]>(DOC_PERSONAL_HIDDEN_KEY)) ?? [];
 export const savePersonalHidden = (h: string[]) => writeJson(DOC_PERSONAL_HIDDEN_KEY, h);
+
+/** 1.51.0: the personal file for family members, and documents of my own in it. */
+export interface DocFamily {
+  people: { id: string; name: string }[];
+  custom: { key: string; label: string; expires: boolean; who: string }[]; // who = 'me' or a person id
+}
+export const DOC_FAMILY_KEY = '@avi_doc_family_v1';
+export const loadDocFamily = async (): Promise<DocFamily> => {
+  const f = await readJson<DocFamily>(DOC_FAMILY_KEY);
+  return { people: f?.people ?? [], custom: f?.custom ?? [] };
+};
+export const saveDocFamily = (f: DocFamily) => writeJson(DOC_FAMILY_KEY, f);
 
 export const loadDocMeta = async () => (await readJson<Record<string, DocMeta>>(DOC_META_KEY)) ?? {};
 export const saveDocMeta = (m: Record<string, DocMeta>) => writeJson(DOC_META_KEY, m);

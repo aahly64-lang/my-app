@@ -97,7 +97,17 @@ export async function scheduleMorning(tasks: Task[], cfg: MorningConfig) {
     const weekly = at.getDay() === weeklyDay ? weeklyLines(day, tasks, workouts, docs) : [];
     const gym = plannedInAll(day, plans).map((x) => `🏋️ היום: ${x.day.name}${plans.length > 1 ? ` (${x.plan.name})` : ''}`);
     const stepLines = stepsFor(day, at.getDay() === 5);
-    if (!open.length && !expiring.length && !dayMeetings.length && !weekly.length && !gym.length && !stepLines.length) continue;
+    // 💳 bills to pay within 3 days of that morning (or late) – 1.51.0
+    const billLines = Object.values(meta)
+      .filter((d) => d.bill && !d.bill.paid && d.bill.due && !d.archived && daysBetween(day, d.bill.due) <= 3)
+      .sort((a, b) => (a.bill!.due! < b.bill!.due! ? -1 : 1))
+      .slice(0, 3)
+      .map((d) => {
+        const left = daysBetween(day, d.bill!.due!);
+        const when = left < 0 ? `באיחור של ${-left} ימים` : left === 0 ? 'היום' : left === 1 ? 'עד מחר' : `עד ${d.bill!.due!.slice(8, 10)}/${d.bill!.due!.slice(5, 7)}`;
+        return `💳 ${d.name.replace(/\.[^.]+$/, '')}${d.bill!.amount ? ` ${d.bill!.amount.toLocaleString('he-IL')} ₪` : ''}: לשלם ${when}`;
+      });
+    if (!open.length && !expiring.length && !dayMeetings.length && !weekly.length && !gym.length && !stepLines.length && !billLines.length) continue;
     const late = open.filter((t) => t.due! < day).length;
     const sorted = [...open].sort((a, b) => Number(!!b.star) - Number(!!a.star) || (a.due! < b.due! ? -1 : 1));
     const lines = [...weekly, ...gym, ...stepLines];
@@ -107,6 +117,7 @@ export async function scheduleMorning(tasks: Task[], cfg: MorningConfig) {
     if (sorted.length > 6) lines.push(`ועוד ${sorted.length - 6}…`);
     for (const d of expiring.slice(0, 3)) lines.push(`📄 ${d.name}: ${expiryWords(d.left)}`);
     if (expiring.length > 3) lines.push(`📄 ועוד ${expiring.length - 3} מסמכים`);
+    lines.push(...billLines);
     const meet = dayMeetings.length ? ` · ${dayMeetings.length === 1 ? 'פגישה אחת' : `${dayMeetings.length} פגישות`}` : '';
     const title = open.length
       ? `☀️ ${open.length} משימות להיום${late ? ` (${late} באיחור)` : ''}${meet}`
@@ -117,6 +128,8 @@ export async function scheduleMorning(tasks: Task[], cfg: MorningConfig) {
         ? '📊 סיכום שבועי'
         : gym.length
         ? '🏋️ אימון היום'
+        : billLines.length
+        ? '💳 חשבון לתשלום'
         : '👣 הצעדים של אתמול'
       : `☀️ ${expiring.length === 1 ? 'מסמך שתוקפו מסתיים' : `${expiring.length} מסמכים שתוקפם מסתיים`}`;
     await Notifications.scheduleNotificationAsync({

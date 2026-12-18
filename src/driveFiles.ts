@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as FileSystem from 'expo-file-system';
 import { DocEntry, GeoAlarm } from '../modules/geo-alarm';
-import { DriveBackupConfig, UPLOAD, api, folderId, loadDriveBackup, saveDriveBackup, token } from './driveBackup';
+import { API, DriveBackupConfig, UPLOAD, api, folderId, loadDriveBackup, saveDriveBackup, token } from './driveBackup';
 import { isDriveUri, loadDocFolders } from './storage';
 
 /**
@@ -235,3 +236,153 @@ export async function syncDocFiles(force = false, onProgress?: (p: FilesProgress
 export const resetDocFilesIndex = () => AsyncStorage.removeItem(INDEX_KEY).catch(() => {});
 
 export const docsDriveFolderName = `גיבוי יומן ושולחן עבודה/${DOCS_FOLDER}`;
+
+// ---------------------------------------------------------------- ♻️ restore (1.51.0)
+
+interface DriveChild {
+  id: string;
+  name: string;
+  mimeType: string;
+  size?: string;
+}
+const FOLDER_MIME = 'application/vnd.google-apps.folder';
+
+async function children(t: string, parent: string): Promise<DriveChild[]> {
+  const out: DriveChild[] = [];
+  let pageToken = '';
+  do {
+    const qs = `'${parent}' in parents and trashed=false`;
+    const r = await (
+      await api(`/files?q=${enc(qs)}&fields=nextPageToken,files(id,name,mimeType,size)&pageSize=1000${pageToken ? '&pageToken=' + enc(pageToken) : ''}`, t)
+    ).json();
+    out.push(...(r.files ?? []));
+    pageToken = r.nextPageToken ?? '';
+  } while (pageToken);
+  return out;
+}
+
+export interface BackupFolder {
+  id: string;
+  name: string;
+}
+
+/** The folders backed up in "גיבוי יומן ושולחן עבודה/מסמכים" (one per connected folder). Throws with a Hebrew message. */
+export async function listBackupFolders(): Promise<BackupFolder[]> {
+  const cfg = await loadDriveBackup();
+  if (!cfg.enabled) throw new Error('קודם צריך להתחבר לגוגל דרייב: ⚙️ הגדרות ← גיבוי לגוגל דרייב.');
+  const t = await token();
+  const base = await folderId(t, cfg);
+  const docs = (await children(t, base)).find((f) => f.mimeType === FOLDER_MIME && f.name === DOCS_FOLDER);
+  if (!docs) return [];
+  return (await children(t, docs.id))
+    .filter((f) => f.mimeType === FOLDER_MIME)
+    .map((f) => ({ id: f.id, name: f.name }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'he'));
+}
+
+export interface RestoreResult {
+  restored: number;
+  skipped: number; // already on the phone (same name in the same place)
+  failed: number;
+  error?: string;
+}
+
+/**
+ * Copies the files of one backed-up folder (with its sub-folders) from Drive into a phone folder.
+ * Files that already exist there (same name, same sub-folder) are left as they are. The restored files are
+ * recorded as already backed up, so the next backup doesn't upload them again.
+ */
+export async function restoreBackupFolder(
+  driveId: string,
+  phoneRoot: { uri: string; name: string },
+  onProgress?: (p: FilesProgress) => void
+): Promise<RestoreResult> {
+  const res: RestoreResult = { restored: 0, skipped: 0, failed: 0 };
+  if (running) return { ...res, error: 'גיבוי הקבצים רץ עכשיו. נסה שוב בעוד כמה דקות.' };
+  running = true;
+  const idx = await loadIndex();
+  const restoredIn = new Map<string, Map<string, string>>(); // phone dir uri -> file name -> Drive id
+  try {
+    const t = await token();
+    // all the files under the Drive folder: [file, sub-folder path]
+    const files: [DriveChild, string[]][] = [];
+    const queue: [string, string[]][] = [[driveId, []]];
+    while (queue.length && files.length < MAX_FILES) {
+      const [id, rel] = queue.shift()!;
+      for (const ch of await children(t, id)) {
+        if (ch.mimeType === FOLDER_MIME) {
+          if (rel.length < 8) queue.push([ch.id, [...rel, ch.name]]);
+        } else if (!ch.mimeType.startsWith('application/vnd.google-apps')) files.push([ch, rel]);
+      }
+    }
+    onProgress?.({ done: 0, total: files.length });
+
+    // phone folders, created when missing; their listings are cached
+    const dirs = new Map<string, string>([['', phoneRoot.uri]]);
+    const listings = new Map<string, DocEntry[]>();
+    const listing = async (uri: string) => {
+      if (!listings.has(uri)) listings.set(uri, (await GeoAlarm.listDocuments(uri)) ?? []);
+      return listings.get(uri)!;
+    };
+    const dirFor = async (rel: string[]): Promise<string | null> => {
+      const key = rel.join('/');
+      if (dirs.has(key)) return dirs.get(key)!;
+      const parent = await dirFor(rel.slice(0, -1));
+      if (!parent) return null;
+      const name = rel[rel.length - 1];
+      const found = (await listing(parent)).find((e) => e.isDir && e.name === name);
+      const uri = found?.uri ?? (await GeoAlarm.createFolder(parent, name));
+      if (!uri) return null;
+      if (!found) listings.set(parent, [...(await listing(parent)), { uri, name, mime: '', isDir: true, size: 0, modified: 0 }]);
+      dirs.set(key, uri);
+      return uri;
+    };
+
+    const tmpDir = `${FileSystem.cacheDirectory}restore/`;
+    await FileSystem.makeDirectoryAsync(tmpDir, { intermediates: true }).catch(() => {});
+    for (let i = 0; i < files.length; i++) {
+      const [f, rel] = files[i];
+      onProgress?.({ done: i, total: files.length });
+      const dir = await dirFor(rel);
+      if (!dir) {
+        res.failed++;
+        continue;
+      }
+      if ((await listing(dir)).some((e) => !e.isDir && e.name === f.name)) {
+        res.skipped++;
+        continue;
+      }
+      const tmp = `${tmpDir}${f.id}`;
+      try {
+        const r = await FileSystem.downloadAsync(`${API}/files/${f.id}?alt=media`, tmp, {
+          headers: { Authorization: `Bearer ${await token()}` },
+        });
+        if (r.status < 200 || r.status >= 300) throw new Error(String(r.status));
+        const uri = await GeoAlarm.copyIntoFolder(r.uri, dir, f.name, f.mimeType || 'application/octet-stream');
+        if (!uri) throw new Error('copy');
+        if (!restoredIn.has(dir)) restoredIn.set(dir, new Map());
+        restoredIn.get(dir)!.set(f.name, f.id);
+        res.restored++;
+      } catch {
+        res.failed++;
+      } finally {
+        FileSystem.deleteAsync(tmp, { idempotent: true }).catch(() => {});
+      }
+    }
+    onProgress?.({ done: files.length, total: files.length });
+
+    // remember them as backed up (real size + date from the phone), so they aren't uploaded again
+    for (const [dir, names] of restoredIn) {
+      for (const e of (await GeoAlarm.listDocuments(dir)) ?? []) {
+        const id = names.get(e.name);
+        if (id && !e.isDir) idx.files[e.uri] = { id, size: e.size, modified: e.modified, root: phoneRoot.uri };
+      }
+    }
+  } catch (e: any) {
+    res.error = e?.message ?? 'השחזור נכשל.';
+  } finally {
+    running = false;
+  }
+  await saveIndex(idx);
+  return res;
+}
