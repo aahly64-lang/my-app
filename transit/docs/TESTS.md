@@ -35,3 +35,8 @@ Query performance pass after the first preview build request. Compared the two p
 shared identical times and stop. The new ordering breaks ties by trip ID. In a single desktop run,
 the central Tel Aviv station pair went from about 863 ms to 31 ms. No device benchmark yet.
 Re-ran engine tests, screen test, preview typecheck and Expo export after this optimization.
+
+GitHub run 50287239870 failed on the MOT connection after three attempts (curl exit 28).
+Pinned the locally verified official schedule for a repeatable preview. Check compressed and
+uncompressed SHA-256 and current coverage in Israel before packaging. Fixture instructions in
+tests/fixtures/README.md. The normal importer remains available for refreshing from source.

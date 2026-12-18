@@ -26,11 +26,22 @@ jobs:
           python3 transit/tests/test_import.py
           python3 transit/tests/test_import.py --fixture
           node --test transit/tests/queries.test.mjs
-      - name: Build schedule and test national queries
+      - name: Verify pinned timetable and test national queries
         run: |
-          curl --fail --silent --show-error --retry 2 --max-time 150 --max-filesize 419430400 \
-            https://gtfs.mot.gov.il/gtfsfiles/israel-public-transportation.zip -o "$RUNNER_TEMP/mot.zip"
-          python3 transit/tools/build.py --zip "$RUNNER_TEMP/mot.zip"
+          echo '763e3b49e198023d0b661628cc713a922c4c019e192cce1981ac7b181bfd12f8  transit/tests/fixtures/il-20261217.sqlite.xz' | sha256sum --check
+          xz -dc transit/tests/fixtures/il-20261217.sqlite.xz > transit/.cache/israel.db
+          echo '90a7ec11dfab6ab19a5f59f896be393c5ecb359d418c60139ec1998575b6cdc3  transit/.cache/israel.db' | sha256sum --check
+          python3 - <<'PY'
+          from datetime import datetime
+          import sqlite3
+          from zoneinfo import ZoneInfo
+          db = sqlite3.connect("file:transit/.cache/israel.db?mode=ro",uri=True)
+          start, end, digest = db.execute('select firstDay,lastDay,digest from meta').fetchone()
+          today = datetime.now(ZoneInfo("Asia/Jerusalem")).date().isoformat()
+          print("Schedule",start,end,digest)
+          if not start <= today <= end:
+              raise SystemExit("Refresh schedule before building this preview.")
+          PY
           CHECK_MOT=1 node --test transit/tests/queries.test.mjs
           echo "PREVIEW=$(python3 transit/tools/preview.py)" >> "$GITHUB_ENV"
       - name: Typecheck and test screen

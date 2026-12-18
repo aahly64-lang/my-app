@@ -11,7 +11,7 @@ active service dates. Bit 0 corresponds to meta.firstDay. Weekly flags are appli
 then calendar_dates exceptions. Keep all mask arithmetic inside SQLite or Python, never JS bitwise.
 A pattern owns its direction-specific route, headsign and exact ordered visits including both arrival
 and departure offsets, pickup and drop-off. Equal stop lists with different timings stay separate.
-The compiled file can be rebuilt without touching personal data. It is deliberately absent from Git.
+The compiled file can be rebuilt without touching personal data. The working database stays outside Git. One compressed, versioned test fixture supports offline CI.
 
 Current contract is the MOT feed in Asia/Jerusalem, up to 62 dates and stop times under 48 hours.
 Requests requiring notice are excluded. Out-of-order times or missing stops quarantine the whole trip.
