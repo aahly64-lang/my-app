@@ -107,7 +107,8 @@ test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
   }
   async function press(phrase) {
     await waitFor(phrase);
-    const el = tree.root.findAllByType('Pressable').find((e) => content(e).includes(phrase));
+    const buttons = tree.root.findAllByType('Pressable');
+    const el = buttons.find((e) => content(e) === phrase) ?? buttons.find((e) => content(e).includes(phrase));
     assert.ok(el, phrase + ' should be actionable');
     await act(async () => {
       await el.props.onPress();
@@ -232,6 +233,9 @@ test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
   await type('726');
   await press('726');
   await waitFor('תחנות לפי סדר הנסיעה');
+  await waitFor('זמני הרכבת');
+  await waitFor('09:26');
+  await waitFor('10:07');
   await press('חזרה');
   act(() => tree.unmount());
   mount();
@@ -265,4 +269,28 @@ test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
   await press('ללא הליכה');
   await press('נינוחה');
   await waitFor('הליכה להחלפה');
+  await pickDateTime('time', new Date(start + 7200000));
+  await press('עם רכבת');
+  await waitFor('מסלולים עם רכבת');
+  await press('רכבת ישראל');
+  await waitFor('רכבת 726');
+  await waitFor('09:26');
+  await waitFor('10:07');
+  await press('פירוט המסלול');
+  await waitFor('הליכה להחלפה');
+  await press('זמני הרכבת');
+  await waitFor('תחנות לפי סדר הנסיעה');
+  await waitFor('09:46');
+  await waitFor('10:02');
+  await press('חזרה');
+  await waitFor('מסלולים עם רכבת');
+  await waitFor('רכבת 726');
+  await press('ישיר בלבד');
+  await waitFor('לא נמצא מסלול עם רכבת');
+  assert.ok(!contains('פירוט המסלול'));
+  await press('ישיר בלבד');
+  await waitFor('רכבת 726');
+  await press('חיפוש רגיל');
+  await waitFor('הליכה להחלפה');
+  assert.ok(!contains('מסלולים עם רכבת'));
 });

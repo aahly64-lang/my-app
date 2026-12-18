@@ -238,3 +238,62 @@ if (process.env.CHECK_MOT) {
     assert.ok((await q.findStops(db, '63566', 'bus')).length);
   });
 }
+test('Timetables retain different arrival and departure times across service days', async () => {
+  const [run] = await q.departures(tiny, m, '2', wed, 'b');
+  const calls = await q.calls(tiny, run.pattern);
+  const times = q.callTimes(calls, run);
+  assert.equal(times[0].depart, tue);
+  assert.deepEqual(times[1], { arrive: wed, depart: wed + 60 });
+  assert.equal(times[2].arrive, wed + 300);
+  assert.throws(() => q.callTimes([], run), RangeError);
+  assert.deepEqual(
+    (await q.dailyRuns(tiny, m, 'b', tue)).map((r) => r.trip),
+    ['t1'],
+  );
+  assert.deepEqual(
+    (await q.dailyRuns(tiny, m, 'b', wed)).map((r) => r.trip),
+    ['t2'],
+  );
+});
+test('Rail planning includes access and onward buses without requiring rail endpoints', async () => {
+  const d = new DatabaseSync(':memory:');
+  try {
+    d.exec(
+      "ATTACH DATABASE '" +
+        new URL('../.cache/tiny.db', import.meta.url).pathname.replaceAll("'", "''") +
+        "' AS f",
+    );
+    for (const name of ['stops', 'routes', 'patterns', 'visits', 'runs'])
+      d.exec('CREATE TABLE ' + name + ' AS SELECT * FROM f.' + name);
+    const db = { getAllAsync: async (sql, ...values) => d.prepare(sql).all(...values) };
+    d.exec("UPDATE stops SET lat=32.04 WHERE id='4';UPDATE stops SET lat=32.01 WHERE id='2'");
+    d.exec("INSERT INTO stops SELECT '6','016','Train end',city,32.03,lon,search FROM stops WHERE id='2'");
+    d.exec("INSERT INTO routes VALUES ('train','91','Rail','Rail',2,'91')");
+    d.exec("INSERT INTO patterns VALUES (3,'train','Train end')");
+    d.exec("INSERT INTO visits VALUES (3,1,'2',0,0,0,1),(3,2,'6',600,600,1,0)");
+    d.exec("INSERT INTO runs VALUES (3,87600,2,'night-train')");
+    d.exec(
+      "UPDATE visits SET stop='6' WHERE pattern=2 AND seq=1;UPDATE runs SET start=88800 WHERE trip='t3'",
+    );
+    const a = (await q.getStops(db, ['1']))[0],
+      b = (await q.getStops(db, ['4']))[0];
+    const find = (direct = false, kind = 'all') => q.railPlans(db, m, a, b, tue, direct, 'none', kind);
+    const [option] = await find(false, 'national');
+    assert.deepEqual(
+      option.legs.map((l) => l.ride.trip),
+      ['t2', 'night-train', 't3'],
+    );
+    assert.equal(q.clock(option.train.depart, tue), '00:20 · 06/01');
+    assert.equal(q.clock(option.trainArrival, tue), '00:30 · 06/01');
+    assert.deepEqual(await find(true), []);
+    assert.deepEqual(await find(false, 'urban'), []);
+    d.exec("UPDATE runs SET start=88380 WHERE trip='t3'");
+    assert.deepEqual(await find(), []);
+    d.exec("UPDATE runs SET start=88800 WHERE trip='t3';UPDATE visits SET board=1 WHERE pattern=3 AND seq=1");
+    assert.deepEqual(await find(), []);
+    d.exec('UPDATE visits SET board=0 WHERE pattern=3 AND seq=1;UPDATE runs SET days=0 WHERE pattern=3');
+    assert.deepEqual(await find(), []);
+  } finally {
+    d.close();
+  }
+});
