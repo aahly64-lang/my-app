@@ -1532,7 +1532,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
           }}
         />
       )}
-      <ScheduleControl source={source} lastDay={meta?.lastDay} />
+      <ScheduleControl key={source?.name} source={source} lastDay={meta?.lastDay} firstDay={meta?.firstDay} today={q.localDay(time)} active={active} />
       <Message busy={!meta} error={bad} />
       {meta && !valid && (
         <Text style={s.warning}>
@@ -1817,7 +1817,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
       {meta && (
         <Text style={s.footer}>
           משרד התחבורה · שעון ישראל · עד {displayDate(meta.lastDay)}
-          {'\n'}הלוח אינו כולל עיכובים או ביטולים בזמן אמת.{'\n'}גרסת בדיקה 0.13.0
+          {'\n'}הלוח אינו כולל עיכובים או ביטולים בזמן אמת.{'\n'}גרסת בדיקה 0.14.0
         </Text>
       )}
       <LocationDiagnostics link />

@@ -57,6 +57,10 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+      - name: Test header-only update checking
+        run: |
+          javac -d "$RUNNER_TEMP/feed-test" transit/preview/native/FeedStatus.java transit/tests/FeedStatusCheck.java
+          java -cp "$RUNNER_TEMP/feed-test" il.board.transit.FeedStatusCheck
       - name: Build isolated Android test package
         run: |
           cd "$PREVIEW"

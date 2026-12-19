@@ -29,6 +29,8 @@ public final class UpdatesPackage implements ReactPackage {
     static final long MAX=400L*1024*1024;
     static final AtomicBoolean running=new AtomicBoolean();
     static final ExecutorService executor=Executors.newSingleThreadExecutor();
+    static final ExecutorService probeExecutor=Executors.newSingleThreadExecutor();
+    static final AtomicBoolean probing=new AtomicBoolean();
     static volatile boolean cancel;
     static volatile String status="";
     final File dir;
@@ -73,8 +75,6 @@ public final class UpdatesPackage implements ReactPackage {
       File file=new File(dir,name); if(!file.isFile())return false;
       try(SQLiteDatabase db=read(file)){
         return (name.equals("feed-"+scalar(db,"SELECT digest FROM meta")+".db")||name.equals("feed2-"+scalar(db,"SELECT digest FROM meta")+".db"))&&
-          scalar(db,"SELECT firstDay FROM meta").compareTo(today())<=0&&
-          scalar(db,"SELECT lastDay FROM meta").compareTo(today())>=0&&
           "ok".equals(scalar(db,"PRAGMA quick_check"));
       }catch(Exception invalid){return false;}
     }
@@ -111,7 +111,27 @@ public final class UpdatesPackage implements ReactPackage {
     }
     @ReactMethod public void progress(Promise p){p.resolve(status);}
     @ReactMethod public void stop(){cancel=true;}
+    @ReactMethod public void probe(String current,Promise p){
+      if(!legal(current)||!probing.compareAndSet(false,true)){p.reject("busy","busy");return;}
+      probeExecutor.execute(()->{
+        WritableMap result=Arguments.createMap();
+        try {
+          String hash;
+          try(SQLiteDatabase db=read(new File(dir,current))){hash=scalar(db,"SELECT digest FROM meta");}
+          FeedStatus.Headers installed=new FeedStatus.Headers(prefs.getLong("feed.modified."+hash,0),prefs.getString("feed.etag."+hash,""));
+          FeedStatus.Headers remote=FeedStatus.head((HttpsURLConnection)new URL(SOURCE).openConnection());
+          result.putString("kind",FeedStatus.classify(hash,installed,remote,System.currentTimeMillis()));
+          result.putDouble("modified",remote.modified);
+        }catch(Exception e){result.putString("kind","unavailable");result.putDouble("modified",0);}
+        finally{probing.set(false);}
+        p.resolve(result);
+      });
+    }
+    SharedPreferences.Editor remember(SharedPreferences.Editor e,String hash,FeedStatus.Headers h){
+      return e.putLong("feed.modified."+hash,h.modified).putString("feed.etag."+hash,h.etag);
+    }
     @ReactMethod public void refresh(String current,boolean automatic,Promise p){
+      if(automatic){p.resolve("skip");return;}
       if(!legal(current)||!running.compareAndSet(false,true)){p.reject("busy","busy");return;}
       cancel=false;status="מתחבר למשרד התחבורה…";
       executor.execute(()->{
@@ -130,16 +150,14 @@ public final class UpdatesPackage implements ReactPackage {
         }
       });
     }
-    long download(File file,boolean automatic,boolean haveShapes)throws Exception {
+    FeedStatus.Headers download(File file)throws Exception {
       HttpsURLConnection conn=(HttpsURLConnection)new URL(SOURCE).openConnection();
       try{
         conn.setInstanceFollowRedirects(false);
         conn.setConnectTimeout(20000);conn.setReadTimeout(45000);
         conn.setRequestProperty("Accept-Encoding","identity");
         conn.setRequestProperty("User-Agent","PersonalBoardTransit/0.10 (Android)");
-        if(automatic&&haveShapes&&prefs.getLong("lastModified",0)>0)conn.setIfModifiedSince(prefs.getLong("lastModified",0));
         int code=conn.getResponseCode();
-        if(code==304&&automatic)return -1;
         check(code==200,"network");
         long bytes=conn.getContentLength();check(bytes<=MAX,"unsafe");
         long written=0,report=0;
@@ -148,20 +166,16 @@ public final class UpdatesPackage implements ReactPackage {
           while((n=in.read(buf))!=-1){
             continuing();written+=n;check(written<=MAX,"unsafe");out.write(buf,0,n);
             if(written>=report){
-              if(automatic)check(unmetered(),"metered");
               status="מוריד לוח · "+written/1048576+(bytes>0?" / "+bytes/1048576:"")+" MB";
               report=written+1048576;
             }
           }
         }
         check(written>0&&(bytes<0||written==bytes),"network");
-        return conn.getLastModified();
+        return FeedStatus.headers(conn);
       } finally {conn.disconnect();}
     }
     String update(String current,boolean automatic,File zip,File temp)throws Exception{
-      if(automatic){
-        if(!unmetered())return "skip";
-      }
       check(dir.getUsableSpace()>650L*1024*1024,"space");
       File previous=new File(dir,current);
       String prior,first,last;boolean haveShapes;
@@ -169,19 +183,17 @@ public final class UpdatesPackage implements ReactPackage {
         haveShapes=number(old,"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='shape_geometry'")>0 && number(old,"SELECT COUNT(*) FROM shape_geometry")>0;
         prior=scalar(old,"SELECT digest FROM meta");first=scalar(old,"SELECT firstDay FROM meta");last=scalar(old,"SELECT lastDay FROM meta");
       }
-      if(automatic&&haveShapes&&System.currentTimeMillis()-prefs.getLong("checked",0)<6L*24*3600000)return "skip";
-      long modified;
-      try{modified=download(zip,automatic,haveShapes);}catch(IOException e){
+      FeedStatus.Headers headers;
+      try{headers=download(zip);}catch(IOException e){
         continuing();
         if("metered".equals(e.getMessage())||"unsafe".equals(e.getMessage()))throw e;
         throw new IOException("network");
       }
       status="מאמת קובץ…";
-      String hash=modified<0?prior:digest(zip);
+      String hash=digest(zip);
       if(hash.equals(prior)&&haveShapes){
         SharedPreferences.Editor e=prefs.edit().putLong("checked",System.currentTimeMillis());
-        if(modified>0)e.putLong("lastModified",modified);
-        e.apply();return "same";
+        remember(e,hash,headers).apply();return "same";
       }
       continuing();
       status="מכין תחנות וקווים…";
@@ -212,7 +224,7 @@ public final class UpdatesPackage implements ReactPackage {
       continuing();
       String name="feed2-"+hash+".db";File dest=new File(dir,name);
       check(temp.renameTo(dest),"storage");
-      check(prefs.edit().putLong("checked",System.currentTimeMillis()).putLong("lastModified",modified)
+      check(remember(prefs.edit().putLong("checked",System.currentTimeMillis()),hash,headers)
           .putString("previous",current).putString("selected",name).commit(),"storage");
       return name;
     }

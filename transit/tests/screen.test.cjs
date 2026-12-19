@@ -22,6 +22,8 @@ let mapFailure = false;
 const reminders = new Map();
 let updateResult = 'same';
 const refreshLog = [];
+const probeLog = [];
+let probeResult = { kind: "new", modified: 1797638400000 };
 const stubs = {
   'expo-file-system': {},
   'expo-sharing': {},
@@ -48,6 +50,7 @@ const stubs = {
   'react-native': {
     NativeModules: {
       ScheduleUpdates: {
+        probe: async (name) => { probeLog.push(name); return probeResult; },
         refresh: async (name, automatic) => {
           refreshLog.push([name, automatic]);
           if (updateResult === 'invalid') throw { code: 'invalid' };
@@ -584,6 +587,7 @@ test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
   act(() => tree.unmount());
   const testName = 'schedule-' + '0'.repeat(16) + '.db';
   const switched = [];
+  storage.set('transit.autoUpdate.v1', 'on');
   await act(async () => {
     tree = create(
       React.createElement(Pane, {
@@ -595,23 +599,31 @@ test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
   });
   await tapLabel('לוח מתוכנן ועדכונים');
   assert.equal(refreshLog.length, 0);
-  await press('עדכון כעת');
+  await press('בדיקת עדכונים');
+  await waitFor('קיים עדכון חדש ללוח');
+  assert.equal(probeLog.length, 1);
+  assert.equal(refreshLog.length, 0);
+  await act(async () => { await delay(850); });
+  assert.equal(probeLog.length, 1);
+  assert.equal(refreshLog.length, 0);
+  await press('הורדת עדכון');
   assert.equal(refreshLog.length, 0);
   await press('אישור הורדה');
   await waitFor('הלוח במכשיר זהה');
   updateResult = 'invalid';
-  await press('עדכון כעת');
+  await press('הורדת עדכון');
   await press('אישור הורדה');
   await waitFor('הלוח הנוכחי נשמר');
   assert.equal(switched.length, 0);
   updateResult = 'feed-' + '1'.repeat(64) + '.db';
-  await press('עדכון אוטומטי ברשת לא מוגבלת');
+  await press('הורדת עדכון');
+  await press('אישור הורדה');
   await waitFor('הפעלת הלוח החדש');
   assert.equal(switched.length, 0);
   assert.deepEqual(refreshLog, [
     [testName, false],
     [testName, false],
-    [testName, true],
+    [testName, false],
   ]);
   await press('הפעלת הלוח החדש');
   assert.deepEqual(switched, [updateResult]);

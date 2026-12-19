@@ -15,7 +15,7 @@ module.exports = function withUpdates(config) {
     async (cfg) => {
       const root = path.join(cfg.modRequest.platformProjectRoot, 'app/src/main/java/il/board/transit');
       fs.mkdirSync(root, { recursive: true });
-      for (const file of ['Schema.java', 'Timetable.java', 'UpdatesPackage.java', 'TransitPosition.java']) {
+      for (const file of ['Schema.java', 'Timetable.java', 'UpdatesPackage.java', 'FeedStatus.java', 'TransitPosition.java']) {
         fs.copyFileSync(path.join(__dirname, 'native', file), path.join(root, file));
       }
       return cfg;
