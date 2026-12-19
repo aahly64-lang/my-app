@@ -1188,3 +1188,118 @@ test('Origin displays the address in both layouts, supports correcting a pin and
     !JSON.stringify(load(path.resolve('transit/src/PositionLog.ts')).snapshot()).includes('רחוב מתוקן'),
   );
 });
+
+test('New trip remains above the scroll area and clears the whole search without deleting saved data', async (t) => {
+  const d = new DatabaseSync('israel.db', { readOnly: true });
+  const db = { getAllAsync: async (sql, ...args) => d.prepare(sql).all(...args) };
+  const Pane = load(path.resolve('transit/src/TransitPane.tsx')).default;
+  const originalNow = Date.now;
+  const originalStorage = new Map(storage);
+  const originalReminders = new Map(reminders);
+  const geo = stubs['expo-location'];
+  const savedGeo = { ...geo };
+  const a = d.prepare("SELECT id,code FROM stops WHERE code='63566' LIMIT 1").get();
+  const b = d.prepare("SELECT id,code FROM stops WHERE code='4218' LIMIT 1").get();
+  storage.set('transit.favoriteStops.v1', JSON.stringify([a]));
+  storage.set('transit.trips.v1', JSON.stringify([[a.id, b.id, a.code, b.code]]));
+  reminders.set('new-trip-test', { identifier: 'new-trip-test' });
+  const saved = JSON.stringify([...storage]);
+  let time = Date.parse('2026-12-20T06:00:00+02:00');
+  Date.now = () => time;
+  let tree, finishGps;
+  t.after(() => {
+    if (tree) act(() => tree.unmount());
+    Date.now = originalNow;
+    d.close();
+    storage.clear();
+    originalStorage.forEach((v, k) => storage.set(k, v));
+    reminders.clear();
+    originalReminders.forEach((v, k) => reminders.set(k, v));
+    Object.assign(geo, savedGeo);
+    if (!savedGeo.getForegroundPermissionsAsync) delete geo.getForegroundPermissionsAsync;
+  });
+  const content = (e) => (typeof e === 'string' ? e : e.children.map(content).join(''));
+  const buttons = () => tree.root.findAllByType('Pressable');
+  const has = (phrase) => content(tree.root).includes(phrase);
+  const until = async (phrase) => {
+    for (let i = 0; i < 80; i++) {
+      if (has(phrase)) return;
+      await act(async () => delay(25));
+    }
+    assert.fail('Missing ' + phrase + ' in ' + content(tree.root).slice(0, 700));
+  };
+  const button = (label) => buttons().find((e) => e.props.accessibilityLabel === label || content(e) === label);
+  const press = async (label) => {
+    await until(label === 'עריכת חיפוש' ? 'עריכה' : label);
+    const el = button(label) ?? buttons().find((e) => content(e).includes(label));
+    assert.ok(el, label);
+    await act(async () => { await el.props.onPress(); });
+  };
+  const tripCards = () => buttons().filter((e) => e.props.accessibilityLabel?.startsWith('יציאה '));
+  const type = (value) =>
+    act(async () => tree.root.findByType('TextInput').props.onChangeText(value));
+  await act(async () => { tree = create(React.createElement(Pane, { db })); });
+  await press('מסלול');
+  await press('תכנון במשפט אחד');
+  await type('מ63566 ל4218 מחר עד 11:00');
+  await press('איתור תחנות');
+  await press('63566');
+  await press('4218');
+  await until('הגעה עד 11:00');
+  assert.ok(tripCards().length > 0);
+  await press('עריכת חיפוש');
+  await press('ישיר בלבד');
+  await press('הליכה');
+  await press('נינוחה');
+  await press('עם רכבת');
+  await press('הצגת מסלולים');
+  // The action is a sibling of the main scroll area, not a row inside results.
+  let el = button('נסיעה חדשה');
+  assert.ok(el);
+  for (let p = el.parent; p; p = p.parent) assert.notEqual(p.type, 'ScrollView');
+  time += 5 * 60000;
+  await press('נסיעה חדשה');
+  await until('חיפוש תחנת מוצא');
+  await until('חיפוש תחנת יעד');
+  await until('נסיעות שמורות · 1');
+  assert.equal(tripCards().length, 0);
+  assert.equal(tree.root.findAllByType('TextInput').length, 0);
+  assert.ok(has('מתי יוצאים?') && !has('מתי מגיעים?'));
+  assert.equal(button('עכשיו').props.accessibilityState.selected, true);
+  assert.equal(button('בחירת שעת יציאה').props.accessibilityValue.text, '06:05');
+  assert.equal(button('כל המסלולים').props.accessibilityState.selected, true);
+  assert.ok(!has('הליכה נינוחה') && !has('מסלולים · הגעה עד 11:00'));
+  assert.equal(JSON.stringify([...storage]), saved);
+  assert.ok(reminders.has('new-trip-test'));
+  await press('תכנון במשפט אחד');
+  await type('חיפוש שטרם הושלם');
+  await press('נסיעה חדשה');
+  assert.equal(tree.root.findAllByType('TextInput').length, 0);
+  await press('תכנון במשפט אחד');
+  assert.equal(tree.root.findByType('TextInput').props.value, '');
+  await press('תכנון במשפט אחד');
+  // Reset during an outstanding GPS request; a late result must not restore an old origin.
+  geo.getForegroundPermissionsAsync = async () => ({ granted: true });
+  geo.hasServicesEnabledAsync = async () => true;
+  geo.getCurrentPositionAsync = () => new Promise((r) => { finishGps = r; });
+  const gps = button('המיקום שלי');
+  assert.ok(gps);
+  let locating;
+  await act(async () => { locating = gps.props.onPress(); await delay(30); });
+  assert.ok(finishGps, 'GPS request started');
+  await press('נסיעה חדשה');
+  await act(async () => {
+    finishGps({ coords: { latitude: 31.787569, longitude: 35.203469, accuracy: 9 }, timestamp: Date.now() });
+    await locating;
+  });
+  assert.ok(has('חיפוש תחנת מוצא') && has('חיפוש תחנת יעד'));
+  assert.equal(tripCards().length, 0);
+  assert.equal(JSON.stringify([...storage]), saved);
+  await press('חיפוש תחנת מוצא');
+  await type('63566');
+  await press('תחנה 63566');
+  await type('4218');
+  await press('תחנה 4218');
+  await until('נסיעה ישירה');
+  assert.ok(tripCards().length > 0);
+});

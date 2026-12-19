@@ -769,6 +769,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
   const [order, setOrder] = useState<q.PlanOrder>('depart');
   const [withRail, setWithRail] = useState(false);
   const [positionVersion, changePosition] = useState(0);
+  const [tripSession, nextTripSession] = useState(0);
   const [railKind, setRailKind] = useState<q.RailKind>('all');
   const [mode, setMode] = useState<q.Mode>('any');
   const [visible, setVisible] = useState(32);
@@ -799,6 +800,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
   const plan = view === 'plan';
   const departure = meta ? (
     <DeparturePicker
+      key={tripSession}
       meta={meta}
       at={at}
       live={fixed === undefined}
@@ -944,6 +946,28 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
     return () => h.remove();
   }, [active, goBack]);
 
+  function newTrip() {
+    // Cancel outstanding location and address selection, without changing saved journeys or alerts.
+    clear();
+    setFrom(undefined);
+    setTo(undefined);
+    setStation(undefined);
+    setLine(undefined);
+    setView('plan');
+    setTarget('station');
+    setForm(false);
+    fix(undefined);
+    setTime(q.now());
+    update({});
+    setOrder('depart');
+    setDirect(false);
+    setWithRail(false);
+    setRailKind('all');
+    setPace('normal');
+    setOptionsOpen(false);
+    setVisible(32);
+    nextTripSession((n) => n + 1);
+  }
   function change(next: typeof view) {
     setForm(false);
     clear();
@@ -1504,7 +1528,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
         }}
       />
     );
-  return (
+  const body = (
     <ScrollView
       ref={scroll}
       style={s.page}
@@ -1590,6 +1614,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
           )}
           {plan && !editing && !compact && (
             <RequestBox
+              key={tripSession}
               db={db}
               apply={(a, b, v) => {
                 clear();
@@ -1817,11 +1842,31 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
       {meta && (
         <Text style={s.footer}>
           משרד התחבורה · שעון ישראל · עד {displayDate(meta.lastDay)}
-          {'\n'}הלוח אינו כולל עיכובים או ביטולים בזמן אמת.{'\n'}גרסת בדיקה 0.14.0
+          {'\n'}הלוח אינו כולל עיכובים או ביטולים בזמן אמת.{'\n'}גרסת בדיקה 0.15.0
         </Text>
       )}
       <LocationDiagnostics link />
       <Notices />
     </ScrollView>
+  );
+  return (
+    <View style={s.page}>
+      {plan && (
+        <View style={s.newTripBar}>
+          <Text style={[s.title, { flex: 1 }]}>תכנון מסלול</Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="נסיעה חדשה"
+            accessibilityHint="מנקה את המסלול והשעה, ושומר על הנסיעות השמורות"
+            onPress={newTrip}
+            style={({ pressed }) => [s.newTripButton, pressed && s.pressed]}
+          >
+            <Feather name="plus" size={21} color={c.onAccent} />
+            <Text style={s.newTripLabel}>נסיעה חדשה</Text>
+          </Pressable>
+        </View>
+      )}
+      {body}
+    </View>
   );
 }
