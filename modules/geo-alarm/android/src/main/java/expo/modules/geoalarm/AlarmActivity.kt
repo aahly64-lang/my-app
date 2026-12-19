@@ -458,10 +458,9 @@ class AlarmActivity : Activity() {
     if (ring.optString("kind") == "alarm" && ring.optBoolean("speak", false)) speakThenClose() else stopAndClose()
   }
 
-  /** 🛡️ 1.62.0: the alarm was stopped here – ask the phone's clock to skip its backup of it. */
+  /** 🛡️ 1.62.0 / 1.63.0: the alarm was stopped here – ask the phone's clock to skip its backup of it (BackupDismissActivity). */
   private fun dismissBackup() {
-    val label = ring.optString("backupLabel", "")
-    if (label.isNotEmpty() && ring.optString("kind") == "alarm") PhoneClock.dismissBackup(this, this, label)
+    if (ring.optString("kind") == "alarm") PhoneClock.dismissAfterStop(this, this, ring)
   }
 
   private fun speakThenClose() {

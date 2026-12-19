@@ -31,8 +31,11 @@ const sigOf = (a: AlarmClock) => {
 /** Days the app's alarm skips but the phone's clock can't know about. */
 export function backupCaveats(a: AlarmClock): string[] {
   const out: string[] = [];
-  if (a.days.length && a.everyOtherWeek) out.push('השעון של הטלפון לא יודע "כל שבועיים" – הגיבוי יצלצל כל שבוע');
-  if (a.days.length && (a.skipHolidays || a.offDays?.length)) out.push('הגיבוי יצלצל גם בחגים ובימים שסימנת בלי צלצול');
+  // 1.63.0: on such days the app asks the phone's clock (at 23:00 the evening before) to skip the backup,
+  // and if it can't – a notification with a button to the phone's clock
+  if (a.days.length && (a.everyOtherWeek || a.skipHolidays || a.offDays?.length)) {
+    out.push('בימים שהשעון לא מצלצל (חג, יום שסימנת' + (a.everyOtherWeek ? ', השבוע בלי צלצול' : '') + ') האפליקציה תנסה לבטל את הגיבוי בערב שלפני. אם לא תצליח – תקבל התראה עם כפתור לשעון של הטלפון');
+  }
   if (!a.days.length && a.date) {
     const at = new Date(`${a.date}T${pad(a.hour)}:${pad(a.minute)}:00`).getTime();
     if (at - Date.now() > 24 * 3600_000) out.push('בשעון חד-פעמי רחוק הגיבוי ייקבע ביום שלפני, כשתפתח את האפליקציה');

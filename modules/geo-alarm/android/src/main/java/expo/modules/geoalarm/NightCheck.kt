@@ -60,6 +60,8 @@ object NightCheck {
     val out = ArrayList<String>()
     try {
       val now = System.currentTimeMillis()
+      // 🛡️ 1.63.0: a holiday / day without ringing tomorrow – ask the phone's clock to skip the backup
+      BackupSkip.check(ctx)
       val next = RingScheduler.nextAlarmClock(ctx, now + 14 * 3_600_000L) ?: return out
       val at = next.optLong("at")
       val prefs = RingScheduler.storage(ctx).getSharedPreferences(PREFS, Context.MODE_PRIVATE)
