@@ -42,6 +42,7 @@ import TimerCard from './src/TimerCard';
 import { applyTimerShortcut, loadTimers, saveTimers } from './src/timers';
 import { DurationWheels } from './src/Wheels';
 import DocsTab from './src/DocsTab';
+import { runRules as runMailRules } from './src/clean/gmail';
 import DragGrid from './src/DragGrid';
 import { syncGeofences, MIN_RADIUS_M, quietSetup } from './src/geoTask';
 import {
@@ -388,6 +389,11 @@ function ExpandToggle({ count, open, onToggle }: { count: number; open: boolean;
 export default function App() {
   const system = useColorScheme();
   const [themeMode, setThemeModeState] = useState<ThemeMode>('auto');
+  // 🧹 1.59.0: automatic Gmail rules ("older than N days from this sender → trash"), once a day, a bit after start
+  useEffect(() => {
+    const t = setTimeout(() => runMailRules().catch(() => 0), 20000);
+    return () => clearTimeout(t);
+  }, []);
   useEffect(() => {
     loadThemeMode().then((m) => setThemeModeState(m as ThemeMode));
   }, []);

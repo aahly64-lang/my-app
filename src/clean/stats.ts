@@ -13,6 +13,7 @@ export interface CleanStats {
   swipeToday: number;
   streak: number; // days in a row the swipe goal was reached
   streakDay: string; // last day the goal was reached
+  junk?: number; // 1.59.0: what the last scan found to clean (for the weekly line in the morning summary)
 }
 export const SWIPE_GOAL = 50;
 
@@ -30,8 +31,9 @@ async function update(fn: (s: CleanStats) => void): Promise<CleanStats> {
 
 export const addSaved = (bytes: number) => update((s) => (s.saved += Math.max(0, bytes)));
 
-export const recordScore = (score: number) =>
+export const recordScore = (score: number, junk?: number) =>
   update((s) => {
+    if (junk !== undefined) s.junk = junk;
     const d = localDateString();
     s.scores = [...s.scores.filter((x) => x.d !== d), { d, s: score }].slice(-60);
   });
@@ -115,3 +117,42 @@ export const WA_TYPES: { key: string; label: string; test: (f: CleanFile) => boo
 export const isSent = (f: CleanFile) => /\/Sent\//i.test(f.f);
 export const isStickerOrGif = (f: CleanFile) => /WhatsApp (Stickers|Animated Gifs)/i.test(f.f) || /\.gif$/i.test(f.n);
 export const MONTH = 30 * 86_400_000;
+
+// ---------- 31 + 33 (1.59.0): lines for the morning summary (no separate notifications – Avi's rule) ----------
+const FREE_KEY = '@avi_clean_free_v1';
+const GB = 1024 ** 3;
+
+/** Keeps one "free space" value per day (last 60) for the forecast. */
+export async function recordFree(free: number) {
+  if (!free) return;
+  const d = localDateString();
+  const h = (await readJson<{ d: string; f: number }[]>(FREE_KEY)) ?? [];
+  await writeJson(FREE_KEY, [...h.filter((x) => x.d !== d), { d, f: free }].slice(-60));
+}
+
+/** Days until the phone is full at the pace of the last weeks (null = not shrinking / not enough data). */
+export async function daysUntilFull(free: number): Promise<number | null> {
+  const h = (await readJson<{ d: string; f: number }[]>(FREE_KEY)) ?? [];
+  if (h.length < 3) return null;
+  const old = h[Math.max(0, h.length - 30)];
+  const days = (Date.parse(localDateString()) - Date.parse(old.d)) / 86_400_000;
+  const lost = old.f - free;
+  if (days < 5 || lost <= 0) return null;
+  return Math.round(free / (lost / days));
+}
+
+/** first = the nearest morning (space warning); weekly = the weekly day (how much there is to clean). */
+export async function morningCleanLines(free: number, first: boolean, weekly: boolean): Promise<string[]> {
+  const out: string[] = [];
+  if (first && free) {
+    const left = await daysUntilFull(free);
+    const gb = (free / GB).toFixed(1);
+    if (free < 2 * GB || (left !== null && left <= 45))
+      out.push(`💾 נשארו ${gb}GB פנויים${left !== null && left <= 120 ? ` – בקצב הזה ייגמר בעוד כ-${left} ימים` : ''} (🧹 ניקוי)`);
+  }
+  if (weekly) {
+    const st = await loadStats();
+    if ((st.junk ?? 0) > 300 * 1024 * 1024) out.push(`🧹 יש בערך ${(st.junk! / GB).toFixed(1)}GB לנקות בטלפון (📁 מסמכים ← 🧹 ניקוי)`);
+  }
+  return out;
+}

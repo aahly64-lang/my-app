@@ -78,3 +78,62 @@ export async function trashFiles(ids: string[], onProgress?: (done: number) => v
 export async function emptyTrash() {
   await call('/files/trash', { method: 'DELETE' });
 }
+
+// ---------------------------------------------------------------- 1.59.0
+
+/** 29: files with exactly the same content (same md5), biggest groups first. */
+export async function duplicateFiles(max = 5000): Promise<DriveItem[][]> {
+  const all: (DriveItem & { md5: string })[] = [];
+  let page = '';
+  do {
+    const q = encodeURIComponent("trashed=false and 'me' in owners and mimeType != 'application/vnd.google-apps.folder'");
+    const r = await call(
+      `/files?q=${q}&pageSize=1000&fields=nextPageToken,files(id,name,mimeType,quotaBytesUsed,size,modifiedTime,thumbnailLink,webViewLink,md5Checksum)${
+        page ? '&pageToken=' + page : ''
+      }`
+    );
+    for (const f of r?.files ?? [])
+      if (f.md5Checksum)
+        all.push({
+          id: f.id,
+          name: f.name,
+          mime: f.mimeType,
+          size: Number(f.quotaBytesUsed ?? f.size ?? 0),
+          modified: Date.parse(f.modifiedTime) || 0,
+          thumb: f.thumbnailLink,
+          link: f.webViewLink,
+          md5: f.md5Checksum,
+        });
+    page = r?.nextPageToken ?? '';
+  } while (page && all.length < max);
+  const by = new Map<string, DriveItem[]>();
+  for (const f of all) by.set(f.md5, [...(by.get(f.md5) ?? []), f]);
+  return [...by.values()]
+    .filter((g) => g.length > 1)
+    .map((g) => g.sort((a, b) => a.modified - b.modified))
+    .sort((a, b) => b[0].size * (b.length - 1) - a[0].size * (a.length - 1));
+}
+
+let mailFolder: string | null = null;
+/** 26: uploads one attachment (base64) into the Drive folder "📎 קבצים ממיילים". */
+export async function uploadFromMail(name: string, mime: string, b64: string) {
+  if (!mailFolder) {
+    const q = encodeURIComponent("name = '📎 קבצים ממיילים' and mimeType = 'application/vnd.google-apps.folder' and trashed = false");
+    const r = await call(`/files?q=${q}&fields=files(id)`);
+    mailFolder =
+      r?.files?.[0]?.id ??
+      (await call('/files?fields=id', { method: 'POST', body: JSON.stringify({ name: '📎 קבצים ממיילים', mimeType: 'application/vnd.google-apps.folder' }) }))?.id;
+  }
+  const boundary = 'clean' + Date.now();
+  const body =
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n` +
+    JSON.stringify({ name, parents: mailFolder ? [mailFolder] : undefined }) +
+    `\r\n--${boundary}\r\nContent-Type: ${mime}\r\nContent-Transfer-Encoding: base64\r\n\r\n` +
+    b64 +
+    `\r\n--${boundary}--`;
+  await googleFetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id', {
+    method: 'POST',
+    headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
+    body,
+  }, 'drive');
+}

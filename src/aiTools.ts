@@ -317,3 +317,13 @@ export async function aiRestTip(exercise: string, next?: string): Promise<string
     'טכניקה, נשימה או ריכוז. בלי הקדמות ובלי סימני עיצוב.';
   return (await askAi(`התרגיל: ${exercise}${next ? `\nהסט הבא: ${next}` : ''}`, { system })).trim();
 }
+
+// ---------------------------------------------------------------- 🧹 cleaner (1.59.0)
+
+/** 36: only a summary of numbers is sent – never photos, names of files or mails. */
+export async function aiCleanAdvice(summary: string[]): Promise<string> {
+  const system =
+    'אתה עוזר לנקות טלפון אנדרואיד וחשבון גוגל. לפניך סיכום מספרים בלבד. כתוב בעברית פשוטה, עד 7 שורות קצרות עם •: ' +
+    'מה הכי כדאי לנקות קודם (לפי כמה מקום זה מפנה ומה בטוח), ומה כדאי להשאיר. בלי הקדמות. לא להמציא נתונים שלא ברשימה.';
+  return (await askAi(summary.join('\n').slice(0, 6000), { system })).trim();
+}

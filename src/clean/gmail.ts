@@ -2,6 +2,7 @@
 // social mail. Deleting = Gmail's trash (Google keeps it 30 days). Nothing is sent anywhere but Gmail itself.
 import { GoogleSignin } from '@react-native-google-signin/google-signin';
 import { hasScope, requestScope } from '../driveBackup';
+import { localDateString, readJson, writeJson } from '../storage';
 
 export const GMAIL_SCOPE = 'https://www.googleapis.com/auth/gmail.modify';
 const API = 'https://gmail.googleapis.com/gmail/v1/users/me';
@@ -112,6 +113,7 @@ export interface MailMeta {
   size: number;
   unsub?: string; // List-Unsubscribe header
   oneClick?: boolean; // List-Unsubscribe-Post: One-Click
+  unread?: boolean;
 }
 
 const header = (m: any, name: string) =>
@@ -133,7 +135,7 @@ export async function metas(ids: string[], onProgress?: (done: number) => void):
       const id = ids[i++];
       try {
         const m = await call(
-          `/messages/${id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=List-Unsubscribe&metadataHeaders=List-Unsubscribe-Post&fields=id,internalDate,sizeEstimate,payload/headers`
+          `/messages/${id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=List-Unsubscribe&metadataHeaders=List-Unsubscribe-Post&fields=id,internalDate,sizeEstimate,labelIds,payload/headers`
         );
         const from = header(m, 'From');
         const p = parseFrom(from);
@@ -147,6 +149,7 @@ export async function metas(ids: string[], onProgress?: (done: number) => void):
           size: m.sizeEstimate ?? 0,
           unsub: header(m, 'List-Unsubscribe') || undefined,
           oneClick: /one-click/i.test(header(m, 'List-Unsubscribe-Post')),
+          unread: (m.labelIds ?? []).includes('UNREAD'),
         });
       } catch {
         // skipped
@@ -168,6 +171,7 @@ export interface Sender {
   unsub?: string;
   oneClick?: boolean;
   last: number;
+  unread: number; // 1.59.0: how many of them were never opened
 }
 
 /** "Who fills my inbox": the senders of the latest `sample` messages, most first. */
@@ -176,7 +180,8 @@ export async function topSenders(sample: number, onProgress?: (done: number, tot
   const ms = await metas(ids, (d) => onProgress?.(d, ids.length));
   const by = new Map<string, Sender>();
   for (const m of ms) {
-    const s = by.get(m.email) ?? { email: m.email, name: m.name, count: 0, size: 0, last: 0 };
+    const s = by.get(m.email) ?? { email: m.email, name: m.name, count: 0, size: 0, last: 0, unread: 0 };
+    if (m.unread) s.unread++;
     s.count++;
     s.size += m.size;
     if (m.unsub && !s.unsub) {
@@ -249,4 +254,110 @@ export const OLD_GROUPS: { key: string; label: string; q: string }[] = [
   { key: 'social', label: '👥 רשתות חברתיות', q: 'category:social older_than:1y -is:starred -in:trash' },
   { key: 'updates', label: '🔔 עדכונים', q: 'category:updates older_than:2y -is:starred -in:trash' },
   { key: 'forums', label: '💬 פורומים', q: 'category:forums older_than:1y -is:starred -in:trash' },
+  // 24 (1.59.0): automatic mails that are useless after a while
+  {
+    key: 'codes',
+    label: '🔢 קודי אימות',
+    q: 'older_than:30d -is:starred -in:trash subject:(קוד OR אימות OR "verification code" OR "security code" OR OTP OR "your code" OR "קוד חד פעמי")',
+  },
+  {
+    key: 'shipping',
+    label: '📦 אישורי הזמנה ומשלוח',
+    q: 'older_than:6m -is:starred -in:trash subject:(משלוח OR "ההזמנה שלך" OR "אישור הזמנה" OR shipped OR "has shipped" OR delivered OR "your order" OR "order confirmation" OR tracking)',
+  },
+  {
+    key: 'alerts',
+    label: '🏦 התראות ישנות (בנק, כרטיס אשראי)',
+    q: 'older_than:1y -is:starred -in:trash subject:(התראה OR "חיוב בכרטיס" OR "עסקה" OR alert OR transaction OR "פעולה בחשבון")',
+  },
 ];
+
+
+// ---------------------------------------------------------------- 1.59.0
+
+/** 23: unsubscribe from many senders. Returns the ones done right away and the links that still need a tap. */
+export async function unsubscribeMany(list: Sender[], onProgress?: (done: number) => void) {
+  const done: string[] = [];
+  const links: { s: Sender; url: string }[] = [];
+  let n = 0;
+  for (const s of list) {
+    const r = await unsubscribe(s).catch(() => null);
+    if (r === 'done') done.push(s.email);
+    else if (r) links.push({ s, url: r });
+    onProgress?.(++n);
+  }
+  return { done, links };
+}
+
+// 28: spam + trash, deleted for good (needs the full Gmail permission)
+export const MAIL_FULL_SCOPE = 'https://mail.google.com/';
+export async function countLabel(label: 'SPAM' | 'TRASH'): Promise<number> {
+  const r = await call(`/labels/${label}?fields=messagesTotal`);
+  return r?.messagesTotal ?? 0;
+}
+export async function emptyLabel(label: 'SPAM' | 'TRASH', onProgress?: (done: number) => void): Promise<number> {
+  await requestScope(MAIL_FULL_SCOPE, 'בלי ההרשאה המלאה גוגל לא מאפשרת למחוק לגמרי.');
+  const ids: string[] = [];
+  let page = '';
+  do {
+    const r = await call(`/messages?labelIds=${label}&includeSpamTrash=true&maxResults=500${page ? '&pageToken=' + enc(page) : ''}`);
+    (r.messages ?? []).forEach((m: { id: string }) => ids.push(m.id));
+    page = r.nextPageToken ?? '';
+  } while (page && ids.length < 50000);
+  let done = 0;
+  for (let k = 0; k < ids.length; k += 1000) {
+    await call('/messages/batchDelete', { method: 'POST', body: JSON.stringify({ ids: ids.slice(k, k + 1000) }) });
+    done += Math.min(1000, ids.length - k);
+    onProgress?.(done);
+  }
+  return done;
+}
+
+// 25: "every mail from this sender older than N days goes to the trash" – runs once a day when the app opens
+export interface MailRule {
+  email: string;
+  name: string;
+  days: number;
+}
+const RULES_KEY = '@avi_clean_mail_rules_v1';
+const RULES_RUN_KEY = '@avi_clean_mail_rules_run_v1';
+export const loadRules = async () => (await readJson<MailRule[]>(RULES_KEY)) ?? [];
+export const saveRules = (r: MailRule[]) => writeJson(RULES_KEY, r);
+export async function runRules(force = false): Promise<number> {
+  const rules = await loadRules();
+  if (!rules.length || !gmailConnected()) return 0;
+  const today = localDateString();
+  if (!force && (await readJson<string>(RULES_RUN_KEY)) === today) return 0;
+  await writeJson(RULES_RUN_KEY, today);
+  let n = 0;
+  for (const r of rules) {
+    try {
+      const ids = await listIds(`from:(${r.email}) older_than:${r.days}d -is:starred -in:trash`, 5000);
+      if (ids.length) n += await trashIds(ids);
+    } catch {
+      // next time
+    }
+  }
+  return n;
+}
+
+// 26: keep the attachments in Drive, then delete the mail
+const b64url = (s: string) => s.replace(/-/g, '+').replace(/_/g, '/');
+function attachmentsOf(part: any, out: { name: string; mime: string; id: string }[] = []) {
+  if (part?.filename && part?.body?.attachmentId) out.push({ name: part.filename, mime: part.mimeType || 'application/octet-stream', id: part.body.attachmentId });
+  for (const p of part?.parts ?? []) attachmentsOf(p, out);
+  return out;
+}
+export async function saveAttachmentsAndTrash(
+  id: string,
+  upload: (name: string, mime: string, b64: string) => Promise<void>
+): Promise<number> {
+  const m = await call(`/messages/${id}?format=full`);
+  const atts = attachmentsOf(m.payload);
+  for (const a of atts) {
+    const d = await call(`/messages/${id}/attachments/${a.id}`);
+    await upload(a.name, a.mime, b64url(d.data ?? ''));
+  }
+  await call(`/messages/${id}/trash`, { method: 'POST' });
+  return atts.length;
+}

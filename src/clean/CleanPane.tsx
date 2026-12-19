@@ -26,6 +26,7 @@ import * as P from './phone';
 import * as G from './gmail';
 import * as D from './drive';
 import * as S from './stats';
+import { aiCleanAdvice } from '../aiTools';
 import { PopupShell } from '../ui';
 
 type Styles = ReturnType<typeof useCleanStyles>;
@@ -640,9 +641,51 @@ function FilesScreen({
 
 // ---------------------------------------------------------------- ✉️ Gmail screens
 
-function SendersScreen({ senders, onClose }: { senders: G.Sender[]; onClose: () => void }) {
+function SendersScreen({
+  senders,
+  onClose,
+  mode = 'all',
+}: {
+  senders: G.Sender[];
+  onClose: () => void;
+  /** 'unsub' = 23: bulk unsubscribe (only senders with a link, multi-select) */
+  mode?: 'all' | 'unsub';
+}) {
   const styles = useCleanStyles();
-  const [list, setList] = useState(senders);
+  const [all, setList] = useState(senders);
+  const [filter, setFilter] = useState<'all' | 'unread'>('all');
+  const [rules, setRules] = useState<G.MailRule[]>([]);
+  const [pick, setPick] = useState<Set<string>>(new Set());
+  const [links, setLinks] = useState<{ s: G.Sender; url: string }[]>([]);
+  useEffect(() => {
+    G.loadRules().then(setRules);
+  }, []);
+  // 27: senders you (almost) never open
+  const isIgnored = (s: G.Sender) => s.count >= 3 && s.unread / s.count >= 0.8;
+  const list = all.filter((s) => (mode === 'unsub' ? !!s.unsub : true) && (filter === 'all' || isIgnored(s)));
+  const toggleRule = (s: G.Sender) => {
+    const has = rules.some((r) => r.email === s.email);
+    const next = has ? rules.filter((r) => r.email !== s.email) : [...rules, { email: s.email, name: s.name, days: 30 }];
+    setRules(next);
+    G.saveRules(next);
+    if (!has) Alert.alert('⏰ מחיקה אוטומטית', `מעכשיו, פעם ביום כשהאפליקציה נפתחת, מיילים מ-${s.name} שישנים מ-30 יום יעברו לאשפה (חוץ ממיילים עם כוכב).`);
+  };
+  const bulkUnsub = async () => {
+    const chosen = list.filter((s) => pick.has(s.email));
+    setBusy('bulk');
+    try {
+      const r = await G.unsubscribeMany(chosen);
+      setUnsubbed((u) => new Set([...u, ...r.done, ...r.links.map((l) => l.s.email)]));
+      setLinks(r.links);
+      setPick(new Set());
+      Alert.alert(
+        '🚫 ביטול הרשמה',
+        `${r.done.length} בוטלו אוטומטית.${r.links.length ? `\n${r.links.length} צריכים לחיצה אחת שלך באתר שלהם – הם מופיעים למעלה עם "פתח".` : ''}`
+      );
+    } finally {
+      setBusy(null);
+    }
+  };
   const [busy, setBusy] = useState<string | null>(null);
   const [unsubbed, setUnsubbed] = useState<Set<string>>(new Set());
   const delAll = (s: G.Sender) =>
@@ -681,22 +724,91 @@ function SendersScreen({ senders, onClose }: { senders: G.Sender[]; onClose: () 
     }
   };
   return (
-    <Screen title="📮 מי ממלא לי את התיבה" onClose={onClose} styles={styles}>
-      <Text style={styles.hint}>לפי 1,000 המיילים האחרונים. "מחק הכול" מוחק גם ישנים יותר מאותו שולח.</Text>
+    <Screen
+      title={mode === 'unsub' ? '🚫 ביטול הרשמה מרוכז' : '📮 מי ממלא לי את התיבה'}
+      onClose={onClose}
+      styles={styles}
+      footer={
+        mode === 'unsub' ? (
+          <TouchableOpacity style={[styles.dangerBtn, (!pick.size || !!busy) && styles.off]} disabled={!pick.size || !!busy} onPress={bulkUnsub}>
+            {busy === 'bulk' ? <ActivityIndicator color={styles.dangerBtnText.color} /> : <Text style={styles.dangerBtnText}>🚫 בטל הרשמה ל-{pick.size} נבחרים</Text>}
+          </TouchableOpacity>
+        ) : undefined
+      }
+    >
+      <Text style={styles.hint}>
+        {mode === 'unsub'
+          ? 'ניוזלטרים ורשימות דיוור מ-1,000 המיילים האחרונים. סמן ולחץ למטה – רובם מתבטלים לבד, את השאר פותחים בלחיצה.'
+          : 'לפי 1,000 המיילים האחרונים. "מחק הכול" מוחק גם ישנים יותר מאותו שולח. ⏰ = מחיקה אוטומטית של ישנים מ-30 יום.'}
+      </Text>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chips} contentContainerStyle={styles.chipsIn}>
+        {(
+          [
+            ['all', 'הכול'],
+            ['unread', `😴 אף פעם לא פותח (${all.filter(isIgnored).length})`],
+          ] as ['all' | 'unread', string][]
+        ).map(([k, l]) => (
+          <TouchableOpacity key={k} style={[styles.chip, filter === k && styles.chipOn]} onPress={() => setFilter(k)}>
+            <Text style={[styles.chipText, filter === k && styles.chipTextOn]}>{l}</Text>
+          </TouchableOpacity>
+        ))}
+        {mode === 'unsub' ? (
+          <TouchableOpacity style={styles.chip} onPress={() => setPick(pick.size === list.length ? new Set() : new Set(list.map((s) => s.email)))}>
+            <Text style={styles.chipText}>{pick.size === list.length ? '☐ נקה' : '☑ בחר הכול'}</Text>
+          </TouchableOpacity>
+        ) : null}
+      </ScrollView>
+      {links.length ? (
+        <View style={[styles.card, { margin: 12 }]}>
+          <Text style={styles.catTitle}>צריך לחיצה שלך:</Text>
+          {links.map((l) => (
+            <TouchableOpacity key={l.s.email} onPress={() => Linking.openURL(l.url).catch(() => null)}>
+              <Text style={styles.linkText}>🔗 פתח – {l.s.name}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+      ) : null}
       <FlatList
         data={list}
         keyExtractor={(s) => s.email}
         contentContainerStyle={styles.content}
         initialNumToRender={15}
         ListEmptyComponent={<Text style={styles.empty}>✨ אין שולחים עם יותר ממייל אחד</Text>}
-        renderItem={({ item: s }) => (
+        renderItem={({ item: s }) =>
+          mode === 'unsub' ? (
+            <TouchableOpacity
+              style={[styles.fileRow, pick.has(s.email) && styles.cellOn, unsubbed.has(s.email) && styles.off]}
+              disabled={unsubbed.has(s.email)}
+              onPress={() =>
+                setPick((p) => {
+                  const n = new Set(p);
+                  if (n.has(s.email)) n.delete(s.email);
+                  else n.add(s.email);
+                  return n;
+                })
+              }
+            >
+              <Text style={styles.fileCheck}>{unsubbed.has(s.email) ? '✓' : pick.has(s.email) ? '☑' : '☐'}</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.fileName} numberOfLines={1}>
+                  {s.name}
+                </Text>
+                <Text style={styles.fileSub} numberOfLines={1}>
+                  {s.count} מיילים{s.unread ? ` · ${s.unread} לא נפתחו` : ''} · {s.email}
+                </Text>
+              </View>
+            </TouchableOpacity>
+          ) : (
           <View style={styles.senderRow}>
             <Text style={styles.fileName} numberOfLines={1}>
               {s.name}
             </Text>
             <Text style={styles.fileSub} numberOfLines={1}>
-              {s.count} מיילים · {P.sizeText(s.size)} · {s.email}
+              {s.count} מיילים{s.unread ? ` (${s.unread} לא נפתחו)` : ''} · {P.sizeText(s.size)} · {s.email}
             </Text>
+            <TouchableOpacity onPress={() => toggleRule(s)}>
+              <Text style={styles.fileSub}>{rules.some((r) => r.email === s.email) ? '☑' : '☐'} ⏰ למחוק אוטומטית מיילים שלו שישנים מ-30 יום</Text>
+            </TouchableOpacity>
             <View style={styles.row}>
               <TouchableOpacity style={[styles.btn, busy === s.email && styles.off]} disabled={!!busy} onPress={() => delAll(s)}>
                 <Text style={[styles.btnText, styles.dangerText]}>🗑 מחק הכול</Text>
@@ -713,15 +825,37 @@ function SendersScreen({ senders, onClose }: { senders: G.Sender[]; onClose: () 
             </View>
             {busy === s.email ? <ActivityIndicator style={{ marginTop: 6 }} /> : null}
           </View>
-        )}
+          )
+        }
       />
     </Screen>
   );
 }
 
-function BigMailsScreen({ mails, onClose }: { mails: G.MailMeta[]; onClose: () => void }) {
+function BigMailsScreen({ mails, onClose, canDrive }: { mails: G.MailMeta[]; onClose: () => void; canDrive: boolean }) {
   const styles = useCleanStyles();
   const [list, setList] = useState(mails);
+  const [saving, setSaving] = useState<string | null>(null);
+  // 26: keep the attachments in Drive ("📎 קבצים ממיילים"), then delete the mail
+  const saveAndTrash = (m: G.MailMeta) =>
+    Alert.alert('💾 לשמור ולמחוק?', `הקבצים המצורפים יישמרו בדרייב בתיקייה "📎 קבצים ממיילים", והמייל יעבור לאשפה.`, [
+      { text: 'ביטול', style: 'cancel' },
+      {
+        text: 'שמור ומחק',
+        onPress: async () => {
+          setSaving(m.id);
+          try {
+            const n = await G.saveAttachmentsAndTrash(m.id, D.uploadFromMail);
+            setList((l) => l.filter((x) => x.id !== m.id));
+            Alert.alert('💾 נשמר', `${n} קבצים נשמרו בדרייב, והמייל באשפה.`);
+          } catch (e) {
+            Alert.alert('ג׳ימייל', errText(e));
+          } finally {
+            setSaving(null);
+          }
+        },
+      },
+    ]);
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const chosen = list.filter((m) => sel.has(m.id));
@@ -754,7 +888,7 @@ function BigMailsScreen({ mails, onClose }: { mails: G.MailMeta[]; onClose: () =
         </TouchableOpacity>
       }
     >
-      <Text style={styles.hint}>מיילים מעל 5 MB, הגדולים למעלה.</Text>
+      <Text style={styles.hint}>מיילים מעל 5 MB, הגדולים למעלה.{canDrive ? ' "💾 לדרייב" = שומר את הקבצים בדרייב ומוחק את המייל.' : ''}</Text>
       <FlatList
         data={list}
         keyExtractor={(m) => m.id}
@@ -783,6 +917,11 @@ function BigMailsScreen({ mails, onClose }: { mails: G.MailMeta[]; onClose: () =
                   {P.sizeText(m.size)} · {dateText(m.date)} · {m.name}
                 </Text>
               </View>
+              {canDrive ? (
+                <TouchableOpacity style={[styles.smallBtn, !!saving && styles.off]} disabled={!!saving} onPress={() => saveAndTrash(m)}>
+                  {saving === m.id ? <ActivityIndicator /> : <Text style={styles.btnText}>💾 לדרייב</Text>}
+                </TouchableOpacity>
+              ) : null}
             </TouchableOpacity>
           );
         }}
@@ -793,15 +932,21 @@ function BigMailsScreen({ mails, onClose }: { mails: G.MailMeta[]; onClose: () =
 
 function DriveFilesScreen({
   files,
+  title = '📦 הקבצים הכי גדולים בדרייב',
+  hint = 'הגדולים למעלה. לחיצה על השורה מסמנת, לחיצה על התמונה הקטנה פותחת בדרייב.',
+  pre,
   onClose,
   onTrashed,
 }: {
+  title?: string;
+  hint?: string;
+  pre?: string[];
   files: D.DriveItem[];
   onClose: () => void;
   onTrashed: (ids: string[]) => void;
 }) {
   const styles = useCleanStyles();
-  const [sel, setSel] = useState<Set<string>>(new Set());
+  const [sel, setSel] = useState<Set<string>>(() => new Set(pre ?? []));
   const [busy, setBusy] = useState<string | null>(null);
   const [token, setToken] = useState('');
   useEffect(() => {
@@ -835,7 +980,7 @@ function DriveFilesScreen({
     m.startsWith('image/') ? '🖼️' : m.startsWith('video/') ? '🎬' : m.includes('pdf') ? '📕' : m.includes('zip') || m.includes('compressed') ? '🗜️' : m.startsWith('audio/') ? '🎵' : '📄';
   return (
     <Screen
-      title="📦 הקבצים הכי גדולים בדרייב"
+      title={title}
       onClose={onClose}
       styles={styles}
       footer={
@@ -848,7 +993,7 @@ function DriveFilesScreen({
         </TouchableOpacity>
       }
     >
-      <Text style={styles.hint}>הגדולים למעלה. לחיצה על השורה מסמנת, לחיצה על התמונה הקטנה פותחת בדרייב.</Text>
+      <Text style={styles.hint}>{hint}</Text>
       <FlatList
         data={files}
         keyExtractor={(f) => f.id}
@@ -932,6 +1077,11 @@ export default function CleanPane() {
   const [apiOff, setApiOff] = useState<'gmail' | 'drive' | null>(null);
   const [dq, setDq] = useState<D.Quota | null>(null);
   const [dFiles, setDFiles] = useState<D.DriveItem[] | null>(null);
+  // 1.59.0
+  const [junkMail, setJunkMail] = useState<{ spam: number; trash: number } | null>(null);
+  const [dDupes, setDDupes] = useState<D.DriveItem[][] | null>(null);
+  const [rulesN, setRulesN] = useState(0);
+  const [aiText, setAiText] = useState<string | null>(null);
   const [gProg, setGProg] = useState<string | null>(null);
   const [senders, setSenders] = useState<G.Sender[] | null>(null);
   const [big, setBig] = useState<G.MailMeta[] | null>(null);
@@ -955,6 +1105,8 @@ export default function CleanPane() {
     try {
       for (const g of G.OLD_GROUPS) out[g.key] = await G.countEstimate(g.q);
       setOldCounts(out);
+      setJunkMail({ spam: await G.countLabel('SPAM'), trash: await G.countLabel('TRASH') });
+      setRulesN((await G.loadRules()).length);
       setApiOff((a) => (a === 'gmail' ? null : a));
     } catch (e) {
       if (e instanceof G.ApiOffError) setApiOff(e.api);
@@ -1123,7 +1275,8 @@ export default function CleanPane() {
   // 34: cleanliness score, recorded once the scan is done
   const score = S.cleanScore(storage.total, storage.free, totalFree);
   useEffect(() => {
-    if (photos && storage.total) S.recordScore(score).then(setStats);
+    if (photos && storage.total) S.recordScore(score, totalFree).then(setStats);
+    if (storage.free) S.recordFree(storage.free);
   }, [photos ? 1 : 0, score]);
 
   // 8: this month
@@ -1290,6 +1443,50 @@ export default function CleanPane() {
   const retryApi = () => {
     if (apiOff === 'drive') loadQuota();
     else loadOld();
+  };
+  const scanDriveDupes = () => gRun('מחפש קבצים כפולים בדרייב…', async () => setDDupes(await D.duplicateFiles()));
+  const emptyMail = (label: 'SPAM' | 'TRASH') =>
+    Alert.alert(
+      label === 'SPAM' ? '🗑 לרוקן את הספאם?' : '🗑 לרוקן את האשפה של ג׳ימייל?',
+      `${label === 'SPAM' ? junkMail?.spam : junkMail?.trash} מיילים יימחקו לגמרי ולא יהיה אפשר להחזיר אותם.\nבפעם הראשונה גוגל תבקש הרשאה מלאה לג׳ימייל (בלעדיה אי אפשר למחוק לגמרי).`,
+      [
+        { text: 'ביטול', style: 'cancel' },
+        {
+          text: 'רוקן',
+          style: 'destructive',
+          onPress: () =>
+            gRun('מוחק…', async (p) => {
+              const n = await G.emptyLabel(label, (d) => p(`מוחק… ${d}`));
+              setJunkMail((j) => j && { ...j, [label === 'SPAM' ? 'spam' : 'trash']: 0 });
+              Alert.alert('🗑 נמחקו', `${n} מיילים.`);
+            }),
+        },
+      ]
+    );
+  // 36: only numbers go to the AI – no photos, no names
+  const askAiAdvice = async () => {
+    const lines: string[] = [
+      `אחסון בטלפון: ${P.sizeText(storage.total)}, פנוי ${P.sizeText(storage.free)}`,
+      ...cats.map((c) => `${c.title}: ${countOf(c)} פריטים, אפשר לפנות ${P.sizeText(freeable(c))}`),
+    ];
+    if (filesV) {
+      lines.push(`קבצים בהורדות/וואטסאפ/טלגרם: ${filesV.length}, ${P.sizeText(P.sumSize(filesV))}`);
+      lines.push(`קבצים כפולים: ${fileDupeExtras.length}, ${P.sizeText(P.sumSize(fileDupeExtras))}; קבצי התקנה מיותרים: ${installedApks.length}, ${P.sizeText(P.sumSize(installedApks))}`);
+      for (const t of S.WA_TYPES) {
+        const l = filesV.filter((f) => f.a === 'whatsapp' && t.test(f));
+        if (l.length) lines.push(`וואטסאפ ${t.label}: ${l.length}, ${P.sizeText(P.sumSize(l))}`);
+      }
+    }
+    if (dq) lines.push(`חשבון גוגל: ${P.sizeText(dq.usage)} מתוך ${P.sizeText(dq.limit)}, דרייב ${P.sizeText(dq.drive)}, בסל של דרייב ${P.sizeText(dq.trash)}`);
+    if (junkMail) lines.push(`ג׳ימייל: ספאם ${junkMail.spam}, אשפה ${junkMail.trash}`);
+    for (const g of G.OLD_GROUPS) if (oldCounts[g.key]) lines.push(`ג׳ימייל ${g.label}: ${oldCounts[g.key]}`);
+    if (senders) lines.push(`שולחים עם ביטול הרשמה: ${senders.filter((x) => x.unsub).length}; שולחים שלא נפתחים: ${senders.filter((x) => x.count >= 3 && x.unread / x.count >= 0.8).length}`);
+    setAiText('⏳ חושב…');
+    try {
+      setAiText(await aiCleanAdvice(lines));
+    } catch (e) {
+      setAiText(errText(e));
+    }
   };
   const scanDrive = () => gRun('קורא את הקבצים בדרייב…', async () => setDFiles(await D.bigFiles(200)));
   const emptyDriveTrash = () =>
@@ -1500,6 +1697,11 @@ export default function CleanPane() {
           })()}
         </>
       ) : null}
+      {photos ? (
+        <TouchableOpacity style={styles.linkBtn} onPress={() => Linking.openURL('https://photos.google.com/settings')}>
+          <Text style={styles.linkText}>☁️ לפני שמוחקים: לבדוק שהגיבוי של גוגל תמונות פעיל</Text>
+        </TouchableOpacity>
+      ) : null}
       {row('🛡️', 'תיקיות מוגנות', prot.length ? `${prot.length} תיקיות שלא יוצעו אף פעם` : 'תיקיות שאף פעם לא יוצעו למחיקה', () => setProtOpen(true))}
 
       {/* google: gmail + drive */}
@@ -1542,6 +1744,28 @@ export default function CleanPane() {
           {row('📎', 'מיילים עם קבצים כבדים', big ? `${big.length} מיילים מעל 5 MB` : 'מיילים מעל 5 MB', () =>
             big ? setOpen('big') : scanBig().then(() => setOpen('big')), !!gProg
           )}
+          {row('🚫', 'ביטול הרשמה מרוכז', senders ? `${senders.filter((x) => x.unsub).length} ניוזלטרים ורשימות דיוור` : 'כל הניוזלטרים ברשימה אחת, ביטול של כמה ביחד', () =>
+            senders ? setOpen('unsub') : scanSenders().then(() => setOpen('unsub')), !!gProg
+          )}
+          {rulesN ? row('⏰', 'מחיקה אוטומטית', `${rulesN} שולחים · ישנים מ-30 יום נמחקים פעם ביום (משנים ב-📮)`, () => G.runRules(true).then((n) => Alert.alert('⏰ מחיקה אוטומטית', `רץ עכשיו: ${n} מיילים עברו לאשפה.`))) : null}
+          {junkMail ? (
+            <>
+              {(['SPAM', 'TRASH'] as const).map((l) => {
+                const n = l === 'SPAM' ? junkMail.spam : junkMail.trash;
+                return (
+                  <View key={l} style={styles.oldRow}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.catTitle}>{l === 'SPAM' ? '🚯 ספאם' : '🗑 אשפה של ג׳ימייל'}</Text>
+                      <Text style={styles.catSub}>{n ? `${n} מיילים · מחיקה לגמרי` : '✨ ריק'}</Text>
+                    </View>
+                    <TouchableOpacity style={[styles.smallBtn, (!n || !!gProg) && styles.off]} disabled={!n || !!gProg} onPress={() => emptyMail(l)}>
+                      <Text style={[styles.btnText, styles.dangerText]}>🗑 רוקן</Text>
+                    </TouchableOpacity>
+                  </View>
+                );
+              })}
+            </>
+          ) : null}
           <Text style={styles.subSection}>🗓️ מיילים ישנים</Text>
           {G.OLD_GROUPS.map((g) => (
             <View key={g.key} style={styles.oldRow}>
@@ -1549,7 +1773,7 @@ export default function CleanPane() {
                 <Text style={styles.catTitle}>{g.label}</Text>
                 <Text style={styles.catSub}>
                   {oldCounts[g.key] === undefined ? '…' : oldCounts[g.key] ? `≈ ${oldCounts[g.key]} מיילים` : '✨ אין'} ·{' '}
-                  {g.key === 'updates' ? 'מעל שנתיים' : 'מעל שנה'}
+                  {({ updates: 'מעל שנתיים', codes: 'מעל חודש', shipping: 'מעל חצי שנה' } as Record<string, string>)[g.key] ?? 'מעל שנה'}
                 </Text>
               </View>
               <TouchableOpacity style={[styles.smallBtn, (!oldCounts[g.key] || !!gProg) && styles.off]} disabled={!oldCounts[g.key] || !!gProg} onPress={() => delOld(g)}>
@@ -1586,6 +1810,10 @@ export default function CleanPane() {
           {row('📦', 'הקבצים הכי גדולים בדרייב', dFiles ? `${dFiles.length} קבצים · לחץ לרשימה` : 'רשימה לפי גודל, בחירה ומחיקה', () =>
             dFiles ? setOpen('drive') : scanDrive().then(() => setOpen('drive')), !!gProg
           )}
+          {row('📑', 'קבצים כפולים בדרייב', dDupes ? `${dDupes.reduce((n, g) => n + g.length - 1, 0)} עותקים מיותרים · ${P.sizeText(dDupes.reduce((n, g) => n + g[0].size * (g.length - 1), 0))}` : 'קבצים עם אותו תוכן בדיוק', () =>
+            dDupes ? setOpen('ddupes') : scanDriveDupes().then(() => setOpen('ddupes')), !!gProg
+          )}
+          {row('💻', 'גיבויים של מכשירים ישנים', 'גוגל לא מראה אותם לאפליקציות – פותח את העמוד של גוגל שבו מוחקים', () => Linking.openURL('https://drive.google.com/drive/backups'))}
           {row('🗑', 'רוקן את הסל של דרייב', dq ? (dq.trash ? `${P.sizeText(dq.trash)} בסל · מפנה מקום מיד` : '✨ הסל ריק') : 'מפנה מקום מיד', emptyDriveTrash, !!gProg || !dq?.trash)}
           <View style={[styles.card, styles.guideCard]}>
             <Text style={styles.cardTitle}>💬 גיבוי הוואטסאפ</Text>
@@ -1621,6 +1849,11 @@ export default function CleanPane() {
         </View>
       </PopupShell>
 
+      {photos || gOn ? (
+        <TouchableOpacity style={[styles.btn, { marginTop: 14 }]} onPress={askAiAdvice}>
+          <Text style={styles.btnText}>✨ שאל את ה-AI: מה הכי כדאי למחוק?</Text>
+        </TouchableOpacity>
+      ) : null}
       {openCat ? <MediaScreen cat={openCat} onClose={() => setOpen(null)} onDeleted={removeMedia} onKeep={keep} /> : null}
       {swipeList ? (
         <SwipeScreen
@@ -1670,7 +1903,25 @@ export default function CleanPane() {
         {!folders.length ? <Text style={styles.catSub}>קודם סרוק את הטלפון.</Text> : null}
       </PopupShell>
       {open === 'senders' && senders ? <SendersScreen senders={senders} onClose={() => setOpen(null)} /> : null}
-      {open === 'big' && big ? <BigMailsScreen mails={big} onClose={() => setOpen(null)} /> : null}
+      {open === 'big' && big ? <BigMailsScreen mails={big} canDrive={dOn} onClose={() => setOpen(null)} /> : null}
+      {open === 'unsub' && senders ? <SendersScreen senders={senders} mode="unsub" onClose={() => setOpen(null)} /> : null}
+      {open === 'ddupes' && dDupes ? (
+        <DriveFilesScreen
+          files={dDupes.flat()}
+          title="📑 קבצים כפולים בדרייב"
+          hint="אותו תוכן בדיוק. מסומנים כולם חוץ מהעותק הראשון (הישן) בכל קבוצה."
+          pre={dDupes.flatMap((g) => g.slice(1).map((f) => f.id))}
+          onClose={() => setOpen(null)}
+          onTrashed={(ids) => {
+            setDDupes((d) => d && d.map((g) => g.filter((f) => !ids.includes(f.id))).filter((g) => g.length > 1));
+            loadQuota();
+          }}
+        />
+      ) : null}
+      <PopupShell visible={aiText !== null} title="✨ מה הכי כדאי לנקות" onClose={() => setAiText(null)}>
+        <Text style={styles.guideStep}>{aiText}</Text>
+        <Text style={styles.catSub}>{'\n'}נשלחו רק מספרים – בלי תמונות, שמות קבצים או מיילים.</Text>
+      </PopupShell>
       {open === 'drive' && dFiles ? (
         <DriveFilesScreen
           files={dFiles}

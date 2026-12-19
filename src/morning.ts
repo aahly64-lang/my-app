@@ -5,6 +5,7 @@ import { eventTime, eventYmd, loadMeetings } from './calendarSync';
 import type { CalendarEvent } from '../modules/geo-alarm';
 import { loadPlans, plannedInAll } from './workoutPlan';
 import { daySum, fmtSteps, goalFor, isTrainingDay, loadStepsSettings } from './steps';
+import { morningCleanLines, recordFree } from './clean/stats';
 
 // v2: no number on the app icon (a channel's badge setting can't be changed later)
 const MORNING_CHANNEL = 'morning_v2';
@@ -83,9 +84,15 @@ export async function scheduleMorning(tasks: Task[], cfg: MorningConfig) {
     }
     return out;
   };
+  // 🧹 1.59.0: free space forecast (nearest morning) + weekly "how much to clean"
+  const freeNow = GeoAlarm.phoneStorage().free;
+  await recordFree(freeNow).catch(() => {});
+  let firstMorning = true;
   for (let i = 0; i < 7; i++) {
     const at = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i, h, m, 0, 0);
     if (at.getTime() <= now.getTime()) continue;
+    const cleanLines = await morningCleanLines(freeNow, firstMorning, at.getDay() === weeklyDay).catch(() => [] as string[]);
+    firstMorning = false;
     const day = ymd(at);
     const open = tasks.filter((t) => !t.done && t.due && t.due <= day);
     // documents whose expiry is within DOC_DAYS days of that morning (or passed in the last week)
@@ -107,7 +114,7 @@ export async function scheduleMorning(tasks: Task[], cfg: MorningConfig) {
         const when = left < 0 ? `באיחור של ${-left} ימים` : left === 0 ? 'היום' : left === 1 ? 'עד מחר' : `עד ${d.bill!.due!.slice(8, 10)}/${d.bill!.due!.slice(5, 7)}`;
         return `💳 ${d.name.replace(/\.[^.]+$/, '')}${d.bill!.amount ? ` ${d.bill!.amount.toLocaleString('he-IL')} ₪` : ''}: לשלם ${when}`;
       });
-    if (!open.length && !expiring.length && !dayMeetings.length && !weekly.length && !gym.length && !stepLines.length && !billLines.length) continue;
+    if (!open.length && !expiring.length && !dayMeetings.length && !weekly.length && !gym.length && !stepLines.length && !billLines.length && !cleanLines.length) continue;
     const late = open.filter((t) => t.due! < day).length;
     const sorted = [...open].sort((a, b) => Number(!!b.star) - Number(!!a.star) || (a.due! < b.due! ? -1 : 1));
     const lines = [...weekly, ...gym, ...stepLines];
@@ -118,6 +125,7 @@ export async function scheduleMorning(tasks: Task[], cfg: MorningConfig) {
     for (const d of expiring.slice(0, 3)) lines.push(`📄 ${d.name}: ${expiryWords(d.left)}`);
     if (expiring.length > 3) lines.push(`📄 ועוד ${expiring.length - 3} מסמכים`);
     lines.push(...billLines);
+    lines.push(...cleanLines);
     const meet = dayMeetings.length ? ` · ${dayMeetings.length === 1 ? 'פגישה אחת' : `${dayMeetings.length} פגישות`}` : '';
     const title = open.length
       ? `☀️ ${open.length} משימות להיום${late ? ` (${late} באיחור)` : ''}${meet}`
