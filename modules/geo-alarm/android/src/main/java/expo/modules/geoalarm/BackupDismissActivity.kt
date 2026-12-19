@@ -58,13 +58,39 @@ class BackupDismissActivity : Activity() {
     at = intent.getLongExtra(EXTRA_AT, 0L)
     why = intent.getStringExtra(EXTRA_WHY) ?: WHY_STOP
     dayText = intent.getStringExtra(EXTRA_DAY) ?: ""
-    if (label.isEmpty() || at == 0L) { finishNow(); return }
+    if (label.isEmpty() || at == 0L) {
+      RingScheduler.log(this, "⚠️ ביטול הגיבוי: חסרים פרטי הגיבוי")
+      finishNow()
+      return
+    }
+    // 1.63.1: a line at once, so the log always shows that the attempt started
+    RingScheduler.log(this, "🛡️ מנסה לבטל את הגיבוי של " + time() + when (why) {
+      WHY_HOLIDAY -> " (" + (if (dayText.isNotEmpty()) dayText else "יום בלי צלצול") + ")"
+      WHY_RINGING -> " בזמן שהוא מצלצל"
+      else -> " (עצרת את השעון)"
+    })
     // safety: never stay longer than 20 seconds
-    handler.postDelayed({ finishNow() }, 20_000L)
+    handler.postDelayed({
+      if (!done) RingScheduler.log(this, "⚠️ ביטול הגיבוי לא הסתיים תוך 25 שנ'")
+      finishNow()
+    }, 25_000L)
     if (why == WHY_RINGING) ringingTry() else tryModes()
   }
 
   private fun time(): String = SimpleDateFormat("HH:mm", Locale.US).format(Date(at))
+
+  // 1.63.1: the phone's clock may come to the front for a moment – this screen must NOT close then
+  // (1.63.0 had noHistory, so it closed after the first try and nothing more ran or was logged)
+  private var resumed = false
+  override fun onResume() { super.onResume(); resumed = true }
+  override fun onPause() { resumed = false; super.onPause() }
+
+  /** Sends one try and writes it to the log ("ברקע" = this screen was covered at that moment). */
+  private fun send(m: String): Boolean {
+    val ok = PhoneClock.sendDismiss(this, this, m, label, at)
+    if (ok) RingScheduler.log(this, "🛡️ נשלח ביטול " + PhoneClock.modeText(m) + (if (resumed) "" else " (ברקע)"))
+    return ok
+  }
 
   private fun prefs() = RingScheduler.storage(this).getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -79,7 +105,7 @@ class BackupDismissActivity : Activity() {
     val modes = order()
     if (!baseline) {
       // the phone doesn't show the backup as its next alarm – send all three, can't check the result
-      modes.forEachIndexed { i, m -> handler.postDelayed({ PhoneClock.sendDismiss(this, this, m, label, at) }, i * 1_200L) }
+      modes.forEachIndexed { i, m -> handler.postDelayed({ send(m) }, i * 1_200L) }
       handler.postDelayed({
         RingScheduler.log(this, "🛡️ ביקשתי מהשעון של הטלפון לבטל את הגיבוי של " + time() + " (3 דרכים) – אי אפשר לוודא מכאן")
         onFailed(false)
@@ -96,7 +122,7 @@ class BackupDismissActivity : Activity() {
       return
     }
     val m = modes[i]
-    if (!PhoneClock.sendDismiss(this, this, m, label, at)) { step(modes, i + 1); return }
+    if (!send(m)) { step(modes, i + 1); return }
     handler.postDelayed({
       if (PhoneClock.backupGone(this, at)) {
         RingScheduler.log(this, "✅ הגיבוי של " + time() + " בוטל בשעון של הטלפון (" + PhoneClock.modeText(m) + ")")
@@ -119,7 +145,7 @@ class BackupDismissActivity : Activity() {
   }
 
   private fun ringingTry() {
-    MODES.forEachIndexed { i, m -> handler.postDelayed({ PhoneClock.sendDismiss(this, this, m, label, at) }, i * 1_000L) }
+    MODES.forEachIndexed { i, m -> handler.postDelayed({ send(m) }, i * 1_000L) }
     handler.postDelayed({
       RingScheduler.log(this, "🛡️ ביקשתי מהשעון של הטלפון לעצור את הגיבוי של " + time() + " בזמן שהוא מצלצל")
       finishNow()

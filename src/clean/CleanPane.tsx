@@ -667,14 +667,14 @@ function FilesScreen({
         </>
       }
     >
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chips} contentContainerStyle={styles.chipsIn}>
+      <View style={styles.chipsWrap}>
         {chip(!area, 'הכול', () => setArea(''))}
         {areas.map((a) => chip(area === a, AREA[a], () => setArea(area === a ? '' : a)))}
-      </ScrollView>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chips} contentContainerStyle={styles.chipsIn}>
+      </View>
+      <View style={styles.chipsWrap}>
         {chip(!kind, 'כל הסוגים', () => setKind(''))}
         {kinds.map((k) => chip(kind === k, KIND[k], () => setKind(kind === k ? '' : k)))}
-      </ScrollView>
+      </View>
       <Text style={styles.hint}>
         {hint ? hint + '\n' : ''}
         {list.length} קבצים · {P.sizeText(P.sumSize(list))} · הגדולים למעלה. לחיצה על השורה מסמנת, לחיצה על התמונה הקטנה פותחת כאן (‹ › עוברים לקובץ הבא).
@@ -811,7 +811,7 @@ function SendersScreen({
           ? 'ניוזלטרים ורשימות דיוור מ-1,000 המיילים האחרונים. סמן ולחץ למטה – רובם מתבטלים לבד, את השאר פותחים בלחיצה.'
           : 'לפי 1,000 המיילים האחרונים. "מחק הכול" מוחק גם ישנים יותר מאותו שולח. ⏰ = מחיקה אוטומטית של ישנים מ-30 יום.'}
       </Text>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chips} contentContainerStyle={styles.chipsIn}>
+      <View style={styles.chipsWrap}>
         {(
           [
             ['all', 'הכול'],
@@ -827,7 +827,7 @@ function SendersScreen({
             <Text style={styles.chipText}>{pick.size === list.length ? '☐ נקה' : '☑ בחר הכול'}</Text>
           </TouchableOpacity>
         ) : null}
-      </ScrollView>
+      </View>
       {links.length ? (
         <View style={[styles.card, { margin: 12 }]}>
           <Text style={styles.catTitle}>צריך לחיצה שלך:</Text>
@@ -2586,6 +2586,8 @@ const makeStyles = (c: Palette) => {
   roundText: { fontSize: 26, color: c.text },
   chips: { flexGrow: 0, marginTop: 8 },
   chipsIn: { paddingHorizontal: 12, gap: 8 },
+  // 1.63.1: filter chips wrap to more lines – all visible, nothing cut at the sides (was a sideways scroll)
+  chipsWrap: { flexDirection: 'row' as const, flexWrap: 'wrap' as const, gap: 8, paddingHorizontal: 12, marginTop: 8 },
   chip: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 16, backgroundColor: c.subtle, borderWidth: 1, borderColor: c.border },
   chipOn: { backgroundColor: c.accent, borderColor: c.accent },
   chipText: { fontSize: 13.5, color: c.text, fontWeight: '600' as const },

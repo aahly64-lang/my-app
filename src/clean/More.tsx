@@ -77,7 +77,7 @@ export function AppsScreen({ onClose }: { onClose: () => void }) {
           </Text>
         </TouchableOpacity>
       ) : null}
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chips} contentContainerStyle={styles.chipsIn}>
+      <View style={styles.chipsWrap}>
         {(
           [
             ['size', '📦 לפי גודל'],
@@ -88,7 +88,7 @@ export function AppsScreen({ onClose }: { onClose: () => void }) {
             <Text style={[styles.chipText, filter === k && styles.chipTextOn]}>{l}</Text>
           </TouchableOpacity>
         ))}
-      </ScrollView>
+      </View>
       <Text style={styles.hint}>לחיצה על אפליקציה מסירה אותה (אנדרואיד שואל לאישור).</Text>
       {!apps ? (
         <ActivityIndicator style={{ marginTop: 30 }} />
@@ -416,6 +416,7 @@ const makeStyles = (c: Palette) => ({
   warnText: { color: c.warnText, fontSize: 13.5, lineHeight: 19 },
   chips: { flexGrow: 0, marginTop: 8 },
   chipsIn: { paddingHorizontal: 12, gap: 8 },
+  chipsWrap: { flexDirection: 'row' as const, flexWrap: 'wrap' as const, gap: 8, paddingHorizontal: 12, marginTop: 8 },
   chip: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 16, backgroundColor: c.subtle, borderWidth: 1, borderColor: c.border },
   chipOn: { backgroundColor: c.accent, borderColor: c.accent },
   chipText: { fontSize: 13.5, color: c.text, fontWeight: '600' as const },

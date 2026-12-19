@@ -54,7 +54,6 @@
       android:directBootAware="true"
       android:showWhenLocked="true"
       android:excludeFromRecents="true"
-      android:noHistory="true"
       android:taskAffinity=""
       android:theme="@android:style/Theme.Translucent.NoTitleBar" />
     <receiver

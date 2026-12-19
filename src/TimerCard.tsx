@@ -260,7 +260,7 @@ export default function TimerCard({ active, command }: Props) {
 
       {data.running.length === 0 ? (
         <TouchableOpacity onPress={() => setPickOpen(true)} accessibilityLabel="בחר זמן לטיימר">
-          <Text style={styles.timerText}>00:00</Text>
+          <Text style={styles.timerText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.5}>00:00</Text>
           <Text style={[styles.hintText, { textAlign: 'center', marginTop: -2 }]}>👆 לחץ כדי לבחור זמן</Text>
         </TouchableOpacity>
       ) : null}
@@ -492,7 +492,7 @@ function TimerRow({
     return (
       <View style={{ backgroundColor: c.dangerSoft, borderRadius: 14, padding: 12, marginBottom: 8 }}>
         <Text style={{ fontSize: 16, fontWeight: '700', color: c.onDangerSoft }}>⏰ {defTitle(t.def)} – הזמן נגמר</Text>
-        <Text style={{ fontSize: 22, color: c.onDangerSoft, fontVariant: ['tabular-nums'], textAlign: 'left', writingDirection: 'ltr' }}>-{clock(over)}</Text>
+        <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.5} style={{ fontSize: 22, color: c.onDangerSoft, fontVariant: ['tabular-nums'], textAlign: 'left', writingDirection: 'ltr' }}>-{clock(over)}</Text>
         <View style={[styles.row, { marginTop: 6, marginBottom: 0 }]}>
           <TouchableOpacity style={[styles.darkBtn, styles.flex1, { backgroundColor: c.danger }]} onPress={onStop}>
             <Text style={[styles.whiteBtnText, { color: '#FFFFFF', textAlign: 'center' }]}>⏹ עצור</Text>
@@ -529,7 +529,13 @@ function TimerRow({
         <Text style={styles.itemTitle} numberOfLines={1}>
           {defTitle(t.def)}
         </Text>
-        <Text style={{ fontSize: 28, fontWeight: '300', color: c.text, fontVariant: ['tabular-nums'], textAlign: 'left', writingDirection: 'ltr' }}>
+        {/* 1.63.1: always one line – with a big phone font the time wrapped ("03:0" / "5"); it shrinks instead */}
+        <Text
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.5}
+          style={{ fontSize: 28, fontWeight: '300', color: c.text, fontVariant: ['tabular-nums'], textAlign: 'left', writingDirection: 'ltr' }}
+        >
           {clock(left)}
         </Text>
         {sub.length ? (
