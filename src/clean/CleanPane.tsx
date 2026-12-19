@@ -21,14 +21,14 @@ import {
 import { PaneModal as Modal } from '../perf';
 import { CleanFile, CleanMedia, GeoAlarm } from '../../modules/geo-alarm';
 import { Palette, useThemedStyles } from '../theme';
-import { useScreenFrame } from '../ui';
+import { useNavBarPad, useScreenFrame } from '../ui';
 import * as P from './phone';
 import * as G from './gmail';
 import * as D from './drive';
 import * as S from './stats';
 import { aiCleanAdvice } from '../aiTools';
 import { PopupShell } from '../ui';
-import { AppsScreen, TrimScreen } from './More';
+import { AppsScreen, FileViewer, TrimScreen } from './More';
 import { readJson, writeJson } from '../storage';
 
 type Styles = ReturnType<typeof useCleanStyles>;
@@ -72,7 +72,7 @@ async function getThumb(uri: string): Promise<string | null> {
 
 // thumbnails of files outside the gallery (by path)
 const fileThumbs = new Map<string, string | null>();
-function FileThumb({ f, size, styles }: { f: CleanFile; size: number; styles: Styles }) {
+function FileThumb({ f, size, styles, onOpen }: { f: CleanFile; size: number; styles: Styles; onOpen?: () => void }) {
   const media = f.k === 'image' || f.k === 'video';
   const [src, setSrc] = useState<string | null>(fileThumbs.get(f.f) ?? null);
   useEffect(() => {
@@ -93,6 +93,8 @@ function FileThumb({ f, size, styles }: { f: CleanFile; size: number; styles: St
     <TouchableOpacity
       hitSlop={6}
       onPress={async () => {
+        // 1.60.1: photos, videos and voice open inside the app (the outside player made the app lose its place)
+        if (onOpen && (media || f.k === 'voice' || f.k === 'audio')) return onOpen();
         if (!(await GeoAlarm.cleanOpenFile(f.f))) Alert.alert('פתיחה', 'לא מצאתי אפליקציה שפותחת את הקובץ הזה.');
       }}
     >
@@ -132,6 +134,7 @@ function Screen({
   styles: Styles;
 }) {
   const frame = useScreenFrame();
+  const navPad = useNavBarPad();
   return (
     <Modal visible animationType="slide" onRequestClose={onClose}>
       <View style={[styles.root, frame.root]}>
@@ -144,7 +147,7 @@ function Screen({
           </Text>
         </View>
         <View style={{ flex: 1 }}>{children}</View>
-        {footer ? <View style={styles.footer}>{footer}</View> : null}
+        {footer ? <View style={[styles.footer, { paddingBottom: 12 + navPad }]}>{footer}</View> : null}
       </View>
     </Modal>
   );
@@ -572,13 +575,36 @@ function FilesScreen({
   const [kind, setKind] = useState<CleanFile['k'] | ''>('');
   const [sel, setSel] = useState<Set<string>>(() => new Set(pre ?? []));
   const [busy, setBusy] = useState(false);
+  const [gone, setGone] = useState<Set<string>>(new Set()); // deleted one by one in the viewer
+  const [goneBytes, setGoneBytes] = useState(0);
+  const [viewAt, setViewAt] = useState<number | null>(null);
   const list = useMemo(
-    () => files.filter((f) => (!area || f.a === area) && (!kind || f.k === kind)).sort((a, b) => b.s - a.s),
-    [files, area, kind]
+    () => files.filter((f) => !gone.has(f.f) && (!area || f.a === area) && (!kind || f.k === kind)).sort((a, b) => b.s - a.s),
+    [files, area, kind, gone]
   );
+  const close = () => {
+    if (goneBytes) onDeleted(goneBytes);
+    onClose();
+  };
+  const viewable = useMemo(() => list.filter((f) => ['image', 'video', 'voice', 'audio'].includes(f.k)), [list]);
+  const deleteOne = async (f: CleanFile) => {
+    const n = await GeoAlarm.cleanDeleteFiles([f.f]);
+    if (!n) {
+      Alert.alert('🗑', 'לא הצלחתי למחוק את הקובץ.');
+      return false;
+    }
+    setGone((g) => new Set(g).add(f.f));
+    setGoneBytes((b) => b + f.s);
+    setSel((s) => {
+      const x = new Set(s);
+      x.delete(f.f);
+      return x;
+    });
+    return true;
+  };
   const areas = [...new Set(files.map((f) => f.a))];
   const kinds = [...new Set(files.map((f) => f.k))];
-  const chosen = files.filter((f) => sel.has(f.f));
+  const chosen = files.filter((f) => sel.has(f.f) && !gone.has(f.f));
   const size = P.sumSize(chosen);
   const toggle = (p: string) =>
     setSel((s) => {
@@ -598,7 +624,8 @@ function FilesScreen({
           const n = await GeoAlarm.cleanDeleteFiles(chosen.map((f) => f.f));
           setBusy(false);
           setSel(new Set());
-          onDeleted(size);
+          onDeleted(size + goneBytes);
+          setGoneBytes(0);
           Alert.alert('🗑 נמחקו', `${n} קבצים.`);
         },
       },
@@ -612,7 +639,7 @@ function FilesScreen({
   return (
     <Screen
       title={title}
-      onClose={onClose}
+      onClose={close}
       styles={styles}
       footer={
         <>
@@ -648,7 +675,7 @@ function FilesScreen({
       </ScrollView>
       <Text style={styles.hint}>
         {hint ? hint + '\n' : ''}
-        {list.length} קבצים · {P.sizeText(P.sumSize(list))} · הגדולים למעלה. לחיצה על השורה מסמנת, לחיצה על התמונה הקטנה פותחת.
+        {list.length} קבצים · {P.sizeText(P.sumSize(list))} · הגדולים למעלה. לחיצה על השורה מסמנת, לחיצה על התמונה הקטנה פותחת כאן (‹ › עוברים לקובץ הבא).
       </Text>
       <FlatList
         data={list}
@@ -668,11 +695,14 @@ function FilesScreen({
                   {KIND[f.k].split(' ')[0]} {P.sizeText(f.s)} · {dateText(f.m)} · {AREA[f.a]}
                 </Text>
               </View>
-              <FileThumb f={f} size={52} styles={styles} />
+              <FileThumb f={f} size={52} styles={styles} onOpen={() => setViewAt(Math.max(0, viewable.findIndex((x) => x.f === f.f)))} />
             </TouchableOpacity>
           );
         }}
       />
+      {viewAt !== null && viewable.length ? (
+        <FileViewer list={viewable} start={viewAt} selected={sel} onToggle={toggle} onDelete={deleteOne} onClose={() => setViewAt(null)} />
+      ) : null}
     </Screen>
   );
 }

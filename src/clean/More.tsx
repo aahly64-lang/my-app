@@ -3,9 +3,9 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Alert, AppState, FlatList, Image, ScrollView, Text, TouchableOpacity, View, useWindowDimensions } from 'react-native';
 import { VideoView, useVideoPlayer } from 'expo-video';
 import { PaneModal as Modal } from '../perf';
-import { CleanApp, CleanMedia, GeoAlarm } from '../../modules/geo-alarm';
+import { CleanApp, CleanFile, CleanMedia, GeoAlarm } from '../../modules/geo-alarm';
 import { Palette, useThemedStyles } from '../theme';
-import { useScreenFrame } from '../ui';
+import { useNavBarPad, useScreenFrame } from '../ui';
 import { sizeText } from './phone';
 
 const DAY = 86_400_000;
@@ -17,6 +17,7 @@ const sec = (ms: number) => {
 function Frame({ title, onClose, children, footer }: { title: string; onClose: () => void; children: React.ReactNode; footer?: React.ReactNode }) {
   const styles = useThemedStyles(makeStyles);
   const frame = useScreenFrame();
+  const navPad = useNavBarPad();
   return (
     <Modal visible animationType="slide" onRequestClose={onClose}>
       <View style={[styles.root, frame.root]}>
@@ -29,7 +30,7 @@ function Frame({ title, onClose, children, footer }: { title: string; onClose: (
           </Text>
         </View>
         <View style={{ flex: 1 }}>{children}</View>
-        {footer ? <View style={styles.footer}>{footer}</View> : null}
+        {footer ? <View style={[styles.footer, { paddingBottom: 12 + navPad }]}>{footer}</View> : null}
       </View>
     </Modal>
   );
@@ -194,7 +195,101 @@ export function TrimScreen({ video, onClose, onDone }: { video: CleanMedia; onCl
   );
 }
 
+// ---------------------------------------------------------------- 👀 1.60.1: look at a file without leaving the app
+
+const fileUri = (path: string) => 'file://' + path.split('/').map(encodeURIComponent).join('/');
+
+function FilePlayer({ uri, height }: { uri: string; height: number }) {
+  const { width } = useWindowDimensions();
+  const player = useVideoPlayer(uri, (p) => p.play());
+  return <VideoView player={player} style={{ width, height }} contentFit="contain" nativeControls />;
+}
+
+/**
+ * The file (video / photo / voice / audio) opens here, over the list – Android never leaves the cleaning
+ * screen (an outside player could make the phone close the app in the background). ‹ › go through the list.
+ */
+export function FileViewer({
+  list,
+  start,
+  selected,
+  onToggle,
+  onDelete,
+  onClose,
+}: {
+  list: CleanFile[];
+  start: number;
+  selected: Set<string>;
+  onToggle: (path: string) => void;
+  /** deletes for good; resolves true when deleted */
+  onDelete: (f: CleanFile) => Promise<boolean>;
+  onClose: () => void;
+}) {
+  const styles = useThemedStyles(makeStyles);
+  const { width, height } = useWindowDimensions();
+  const [i, setI] = useState(start);
+  const f = list[Math.min(i, list.length - 1)];
+  useEffect(() => {
+    if (!list.length) onClose();
+  }, [list.length]);
+  if (!f) return null;
+  const on = selected.has(f.f);
+  const media = f.k === 'video' || f.k === 'voice' || f.k === 'audio';
+  const del = () =>
+    Alert.alert('🗑 למחוק לצמיתות?', `${f.n}\n${sizeText(f.s)} – קבצים מחוץ לגלריה נמחקים לגמרי.`, [
+      { text: 'ביטול', style: 'cancel' },
+      {
+        text: 'מחק',
+        style: 'destructive',
+        onPress: async () => {
+          if (await onDelete(f)) setI((x) => Math.min(x, list.length - 2));
+        },
+      },
+    ]);
+  return (
+    <Frame
+      title={`${i + 1} / ${list.length} · ${f.n}`}
+      onClose={onClose}
+      footer={
+        <>
+          <View style={styles.rowBtns0}>
+            <TouchableOpacity style={[styles.btn, i <= 0 && styles.off]} disabled={i <= 0} onPress={() => setI(i - 1)}>
+              <Text style={styles.btnText}>› הקודם</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={[styles.btn, on && styles.btnOn]} onPress={() => onToggle(f.f)}>
+              <Text style={styles.btnText}>{on ? '☑ מסומן' : '☐ סמן'}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={[styles.btn, i >= list.length - 1 && styles.off]} disabled={i >= list.length - 1} onPress={() => setI(i + 1)}>
+              <Text style={styles.btnText}>הבא ‹</Text>
+            </TouchableOpacity>
+          </View>
+          <TouchableOpacity style={styles.dangerBtn} onPress={del}>
+            <Text style={styles.dangerBtnText}>🗑 מחק את הקובץ הזה ({sizeText(f.s)})</Text>
+          </TouchableOpacity>
+        </>
+      }
+    >
+      <View style={styles.viewerBox}>
+        {media ? (
+          <FilePlayer key={f.f} uri={fileUri(f.f)} height={f.k === 'video' ? height * 0.5 : 120} />
+        ) : (
+          <Image key={f.f} source={{ uri: fileUri(f.f) }} style={{ width, height: height * 0.5 }} resizeMode="contain" />
+        )}
+      </View>
+      <Text style={styles.hint}>{sizeText(f.s)} · {new Date(f.m).toLocaleDateString('he-IL')}</Text>
+      <TouchableOpacity style={styles.linkBtn} onPress={() => GeoAlarm.cleanOpenFile(f.f)}>
+        <Text style={styles.link}>↗ פתח באפליקציה אחרת</Text>
+      </TouchableOpacity>
+    </Frame>
+  );
+}
+
 const makeStyles = (c: Palette) => ({
+  rowBtns0: { flexDirection: 'row' as const, gap: 8 },
+  btnOn: { borderColor: c.accent, borderWidth: 2 },
+  viewerBox: { backgroundColor: c.dark ? c.bg : c.text, alignItems: 'center' as const, justifyContent: 'center' as const, minHeight: 120 },
+  dangerBtn: { backgroundColor: c.danger, minHeight: 48, borderRadius: 14, alignItems: 'center' as const, justifyContent: 'center' as const },
+  dangerBtnText: { color: c.dark ? c.text : c.card, fontSize: 15.5, fontWeight: '800' as const },
   root: { flex: 1, backgroundColor: c.bg },
   header: {
     flexDirection: 'row' as const,

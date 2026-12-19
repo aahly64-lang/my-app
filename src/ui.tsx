@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, Keyboard, ScrollView, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
+import { Alert, Dimensions, Keyboard, ScrollView, StatusBar, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
 import { PaneModal as Modal } from './perf';
 import { useAppStyles } from './appStyles';
 import { DAY_LETTERS, displayYMD, hhmm, parseHHMM, pickDate, pickTimeWheels } from './pickers';
@@ -10,6 +10,17 @@ import { localDateString } from './storage';
  * navigation bar drawn over them), which hides the bottom of their content. Cap the root
  * at the window height and leave generous room at the bottom of scrolling content.
  */
+/**
+ * 🧹 1.60.1: room under fixed bottom buttons of a full-screen Modal, so the phone's navigation bar
+ * (gesture line / 3 buttons) never covers them. At least 48, more when the bar is taller.
+ */
+export function useNavBarPad() {
+  const win = useWindowDimensions();
+  const scr = Dimensions.get('screen');
+  const nav = scr.height - win.height - (StatusBar.currentHeight ?? 0);
+  return Math.min(80, Math.max(48, Math.round(nav)));
+}
+
 export function useScreenFrame() {
   const { height } = useWindowDimensions();
   return { root: { maxHeight: height }, bottomSpace: 140 };
