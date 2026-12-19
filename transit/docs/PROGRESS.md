@@ -56,3 +56,12 @@ direct plus nearby comparisons, and access-time-aware sorting. Preview-only tool
 on explicit request, locally parsed Hebrew searches, favorite stop pairs, return planning, an offline
 interactive stop diagram with optional street layer, foreground GPS, local timetable notifications and
 manual calendar export. No parent app changes. No operator live data. Physical QA still required.
+
+## 0.9.0 · 19.12.2026
+
+The isolated Android package can download the official static timetable directly using HTTPS and compile it on
+the device. Automatic checks are opt-in at startup on validated unmetered networks, with a six-day interval
+after success. Manual refresh has an explicit download action. The on-device import is a separate worker with
+cancellation checkpoints, size limits and rollback. A new file name is selected only after validation. The
+bundled asset remains available. The preview also searches for evening return journeys with an earlier fallback.
+The optional SIRI-SM adapter remains server-side only, without a provider connection or deployment.

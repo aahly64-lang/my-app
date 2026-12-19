@@ -248,3 +248,53 @@ radii and transfer constraints. All 55 captured SQL results matched Expo SQLite
 including 13 different national trains. The 158 legs matched the source GTFS
 calendar, pickup and drop-off rules, stop order and times. These checks do not
 measure coverage, walkability or real-time vehicle operation.
+
+## Preview 0.8.0 and 0.9.0, 2026-12-19
+
+[Build 50451263767](https://github.com/aahly64-lang/my-app/actions/runs/50451263767) from 51297472
+produced version 0.8.0, SHA-256 8b0ec96b838b97a838666dd0519ec3995a7f2652162894137b4ce79f1295d1d8.
+Checked v2 test signer, package ID, version code, native architectures, archive and SQLite structure and
+content. Notification-related permissions were introduced. The background location permission is blocked.
+The initial search regression on the identical packaged snapshot ran 240 cases, half with simulated GPS.
+It checked 23,812 options and 54,707 scheduled legs. 194 queries returned options. SQLite 3.45.3 from Expo
+matched all 79 captured query results. This is not a measure of optimality or actual service.
+
+Local 0.9.0 verification:
+- Three Python importer tests, 22 Node router tests with CHECK_MOT=1, TypeScript and Android JS export passed.
+- Mounted screen with mocked native bridges covered geocoding, travel tools, scheduled alerts, saved pairs,
+  arrival filtering, manual confirmation, invalid update, opt-in automatic update and activating a new schedule.
+- Native prebuild inserted the isolated Java package. The compiler was exercised with a JVM on the desktop.
+  With the bundled GTFS source, the replay matched seven old SQLite tables except for intended extra stop search
+  tokens. A deliberately broken ZIP was rejected. To repeat, run python3 transit/tests/test_mobile.py
+  <GTFS-zip> <enriched-preview-database> <new-temporary-database> from the checkout with JDK 17+.
+- A new HTTPS download of 150,485,591 bytes (SHA-256
+  3da8b27d26f0f7c32ab696233aaabc897b83625f8c69621b7b7752b478b8a93d) covered 2026-12-19 to 2027-01-18.
+  The Java compiler with a 160 MiB heap produced 277,342 active runs. An independent full Python import
+  agreed on the six timetable tables including all visits, calendars and runs, except intentionally enriched
+  search columns. The test applied 17,094 walking links for unchanged stops, using the old asset as reference.
+  The real feed had 380 invalid-sequence or timing trips skipped. The original bundled schedule remains valid
+  through January 17. No claim of a live vehicle position is made.
+- Browser rendering proxy using React Native Web at widths 320, 360 and 420 showed cards, return choices,
+  the local Leaflet diagram, and arrival mode. No street requests. Native permissions and OEM behavior untested.
+- Five server adapter tests with synthetic input passed, including cache expiry, wrong-service rejection, lack of
+  credentials, rate limiting, no vehicle identifiers, and transfer margins. No real SIRI requests performed.
+
+Physical Android QA remains open for update, free space, recovery after interruption, actual worker performance,
+push/notification reliability, map service, foreground fixes, walking estimates, addresses and calendar handlers.
+
+The separately downloaded replacement schedule passed the December snapshot validation matrix
+(`node transit/tests/arrival_matrix.mjs /path/to/prepared.db`). The 120 arrive-by checks returned
+6,135 alternatives containing 13,256 legs. 74 searches had at least one match. Empty searches are
+possible under date, transfer, walking and train constraints. The check verifies the returned rows,
+not that every possible path was found. On both snapshots, Sunday Dec 20 arrival by 11:00 from
+63542 to 57919 returned 24 alternatives including seven distinct national train runs.
+
+[Build 50474654929](https://github.com/aahly64-lang/my-app/actions/runs/50474654929) passed at
+1d06299a. Verified SHA-256 ee2f0fdbebc426903ce6185162810db44b7278d04f275901ca66ddff1274e959
+against the build log, artifact digest a2545509727a25c25b81714ae831ca80ea870049fceffbcbdb006bd4ab0337a7,
+version 0.9.0/code 9, same separate app ID, v2 test signer matching 0.7 and 0.8, identical permission
+set to 0.8, both ARM ABIs, expected Hebrew strings, UpdatesPackage in DEX and all seven bundled tables.
+79 saved SQL queries replayed using Expo SQLite 3.45.3 against the new APK asset and matched.
+The packaged asset matched 0.8 byte-for-byte. The separate 120-case arrive-by matrix against this
+snapshot checked 4,017 alternatives and 8,585 legs in 55 searches with results. The test days are
+relative to firstDay, so this is a different mix of weekdays from the newer download.

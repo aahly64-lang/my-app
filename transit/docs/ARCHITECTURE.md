@@ -133,3 +133,27 @@ The list adds twelve items per tap. An individual card expands into a timeline
 and each walking section can be opened independently. Sorting uses existing rows.
 A change of origin, destination, time or filters requests a fresh result. A new
 clock tick retains visible results during refresh and hides past departures.
+
+## Addendum superseding the initial preview design for 0.8 and 0.9
+
+The Android preview can now compile the ministry ZIP locally on a separate executor. An Expo config plugin
+registers a preview-only package. No root application or production build changes are needed. A native
+timetable worker downloads only the official HTTPS URL without redirects into private temporary storage,
+hashes the archive for duplicate detection and parses bounded GTFS text streams. It uses a rolling
+calendar bitmask, shares repeated stop patterns and writes to a distinct SQLite file. The mobile schema
+is generated from the importer tables at staging. Link reuse requires unchanged codes and coordinates.
+ZIP digest comparison is for identity, not a provider signature. Integrity, date and minimum-coverage checks
+precede the atomic rename. Only then does the worker select the new file for next launch and remember the
+previous name. No active database is overwritten. The bundled schedule is a fallback. Offline searches do
+not require a provider account. Reopening a newer valid snapshot and all cancellation or crash paths need
+testing on a real device. No background scheduling service is installed.
+
+Departure and arrive-by searches merge exact and nearby options. Displayed times include walking estimates
+and boarding reserves. The optional bus bridge intersects reachable transfer stops and applies a budget
+on the number of intermediate candidates. The six-hour arrive-by interval is bounded and is not a proof
+of the optimal or last route. The evening return check uses overlapping windows ending at local midnight.
+The route summary contains the detailed service timetable as well as the separate walking estimate.
+Street tiles, system geocoding, location tracking, scheduled notifications, and calendar sharing are opt-in.
+Web maps may see the viewport, the device geocoder receives the address, and sharing a calendar file
+discloses the selected stops and times to the app chosen by the user. The preview neither reads a personal
+calendar nor connects to the production data store. See live/README.md for the server-only adapter.
