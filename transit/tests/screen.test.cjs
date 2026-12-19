@@ -465,6 +465,8 @@ test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
   await waitFor('יציאות מ־');
   await tapLabel('יציאה ', 'רכבת ');
   await waitFor('יצחק נבון');
+  await waitFor('יפו 1, ירושלים');
+  assert.ok(labels().some((l) => l.startsWith('עריכת מוצא') && l.includes('יפו 1, ירושלים')));
   assert.equal(gpsQueries, 1);
   assert.equal(prompts, deniedPrompts);
   await edit();
@@ -1019,4 +1021,158 @@ test('Android skips the hanging Expo permission dialog, recovers from missing OS
   await failed;
   assert.equal(expoPrompts, 0);
   assert.equal(fixes, 4);
+});
+
+test('Reverse address uses reported precision, bounded device lookup and conservative offline landmarks', async (t) => {
+  const { phoneLabel, resolvePointName } = load(path.resolve('transit/src/PositionAddress.ts'));
+  const q = load(path.resolve('transit/src/queries.ts'));
+  const geo = stubs['expo-location'],
+    original = geo.reverseGeocodeAsync;
+  const d = new DatabaseSync('addresses.db', { readOnly: true });
+  t.after(() => {
+    geo.reverseGeocodeAsync = original;
+    d.close();
+  });
+  const db = { getAllAsync: async (sql, ...args) => d.prepare(sql).all(...args) };
+  const row = d
+    .prepare("select street,area,lat,lon from addresses where number='' and street='הנרקיס' and area='עלי'")
+    .get();
+  const p = q.locationPoint(row.lat, row.lon, 8);
+  const v = { street: 'רחוב לדוגמה', streetNumber: '12א', city: 'עיר' };
+  assert.equal(phoneLabel(v, p).street, 'רחוב לדוגמה 12א, עיר');
+  assert.equal(phoneLabel({ ...v, street: 'רחוב לדוגמה 12א' }, p).street, 'רחוב לדוגמה 12א, עיר');
+  assert.equal(phoneLabel(v, { ...p, accuracy: 110 }).street, 'באזור רחוב לדוגמה, עיר');
+  assert.equal(phoneLabel({ ...v, streetNumber: null }, p).street, 'רחוב לדוגמה, עיר');
+  assert.equal(
+    phoneLabel({ ...v, street: 'רחוב לדוגמה 12א', streetNumber: null }, { ...p, accuracy: 90 }).street,
+    'באזור רחוב לדוגמה, עיר',
+  );
+  let calls = 0;
+  geo.reverseGeocodeAsync = async () => {
+    calls++;
+    return [{ street: null, streetNumber: '9', city: 'אזור' }];
+  };
+  const pinned = q.addressPoint('סיכה', p.lat, p.lon);
+  assert.equal(await resolvePointName(pinned, db), 'סיכה');
+  assert.equal(calls, 0);
+  assert.equal(await resolvePointName(p, db), 'באזור אזור');
+  geo.reverseGeocodeAsync = async () => {
+    throw Error('no connection');
+  };
+  assert.equal(await resolvePointName(p, db), 'ליד רחוב ' + row.street + ', ' + row.area);
+  assert.equal(
+    await resolvePointName({ ...p, accuracy: 80, landmark: 'ליד תחנת בדיקה' }, db),
+    'ליד תחנת בדיקה',
+  );
+  const junction = { getAllAsync: async () => [row, { ...row, street: 'רחוב אחר' }] };
+  assert.match(await resolvePointName(p, junction), /כתובת לא זמינה/);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  geo.reverseGeocodeAsync = () => new Promise(() => {});
+  const pending = resolvePointName(p, db);
+  t.mock.timers.tick(4001);
+  assert.equal(await pending, 'ליד רחוב ' + row.street + ', ' + row.area);
+});
+
+test('Origin displays the address in both layouts, supports correcting a pin and ignores an older answer', async (t) => {
+  const d = new DatabaseSync('israel.db', { readOnly: true });
+  const db = { getAllAsync: async (sql, ...args) => d.prepare(sql).all(...args) };
+  const Pane = load(path.resolve('transit/src/TransitPane.tsx')).default;
+  const geo = stubs['expo-location'],
+    saved = { ...geo };
+  const previous = Date.now;
+  Date.now = () => Date.parse('2026-12-20T06:30:00+02:00');
+  const values = JSON.stringify([...storage]);
+  let tree,
+    release,
+    calls = [];
+  const chosen = { latitude: 31.787569, longitude: 35.203469 };
+  geo.getForegroundPermissionsAsync = async () => ({ granted: true });
+  geo.getCurrentPositionAsync = async () => ({ coords: { ...chosen, accuracy: 9 }, timestamp: Date.now() });
+  geo.reverseGeocodeAsync = async (p) => {
+    calls.push(p);
+    if (calls.length === 1)
+      return new Promise((r) => {
+        release = r;
+      });
+    return [{ street: 'רחוב מתוקן', streetNumber: '43', city: 'ירושלים' }];
+  };
+  t.after(() => {
+    act(() => tree?.unmount());
+    Date.now = previous;
+    d.close();
+    Object.assign(geo, saved);
+    if (!saved.getForegroundPermissionsAsync) delete geo.getForegroundPermissionsAsync;
+  });
+  const content = (e) => (typeof e === 'string' ? e : e.children.map(content).join(''));
+  const until = async (s) => {
+    for (let i = 0; i < 100; i++) {
+      if (content(tree.root).includes(s)) return;
+      await act(async () => delay(25));
+    }
+    assert.fail('Missing ' + s + ' in ' + content(tree.root).slice(0, 440));
+  };
+  const press = async (label) => {
+    const button = () =>
+      tree.root
+        .findAllByType('Pressable')
+        .find((x) => x.props.accessibilityLabel === label || content(x) === label);
+    for (let i = 0; i < 60 && !button(); i++) await act(async () => delay(25));
+    assert.ok(button(), label);
+    await act(async () => {
+      await button().props.onPress();
+    });
+  };
+  await act(async () => {
+    tree = create(React.createElement(Pane, { db }));
+  });
+  await press('מסלול');
+  await press('המיקום שלי');
+  await until('מזהה כתובת…');
+  assert.deepEqual(calls, [chosen]);
+  await until('דיוק כ־9 מ׳');
+  await press('תחנות ליד המוצא');
+  await until('תחנות עלייה קרובות');
+  await until('דק׳ הליכה');
+  await press('תחנות ליד המוצא');
+  await act(async () => tree.root.findByType('TextInput').props.onChangeText('17038'));
+  await until('תחנה 17038');
+  await act(async () => {
+    tree.root
+      .findAllByType('Pressable')
+      .find((x) => content(x).includes('תחנה 17038'))
+      .props.onPress();
+  });
+  await until('יציאות מ־');
+  assert.ok(content(tree.root).includes('מזהה כתובת…'));
+  await press('מפה ותיקון');
+  const map = tree.root.findByType('MapView');
+  assert.equal(map.props.mapType, 'standard');
+  assert.equal(map.props.provider, 'google');
+  assert.equal(tree.root.findByType('Circle').props.radius, 9);
+  const marker = () => tree.root.findByType('Marker');
+  assert.deepEqual(marker().props.coordinate, chosen);
+  const corrected = { latitude: chosen.latitude + 0.00023, longitude: chosen.longitude };
+  const move = async () =>
+    act(async () => marker().props.onDragEnd({ nativeEvent: { coordinate: corrected } }));
+  await move();
+  await press('חזרה לנקודה המקורית');
+  assert.deepEqual(marker().props.coordinate, chosen);
+  await move();
+  assert.equal(calls.length, 1);
+  await press('אישור נקודת מוצא');
+  await until('רחוב מתוקן 43, ירושלים');
+  await until('יציאות מ־');
+  await act(async () => release([{ street: 'תשובה ישנה', streetNumber: '3', city: 'ירושלים' }]));
+  assert.ok(!content(tree.root).includes('תשובה ישנה'));
+  assert.deepEqual(calls, [chosen, corrected]);
+  await press('היפוך כיוון');
+  await until('תחנות ליד היעד');
+  await until('רחוב מתוקן 43, ירושלים');
+  await press('תחנות ליד היעד');
+  await until('תחנות ירידה קרובות');
+  assert.equal(calls.length, 2);
+  assert.equal(JSON.stringify([...storage]), values);
+  assert.ok(
+    !JSON.stringify(load(path.resolve('transit/src/PositionLog.ts')).snapshot()).includes('רחוב מתוקן'),
+  );
 });

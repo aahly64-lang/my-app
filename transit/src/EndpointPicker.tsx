@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Modal,
   View,
@@ -9,11 +9,12 @@ import {
   Keyboard,
   useWindowDimensions,
 } from 'react-native';
-import MapView, { Marker, PROVIDER_GOOGLE, LatLng } from 'react-native-maps';
+import MapView, { Circle, Marker, PROVIDER_GOOGLE, LatLng } from 'react-native-maps';
 import Feather from '@expo/vector-icons/Feather';
 import { useTheme, useThemedStyles } from '../../src/theme';
 import { styles } from './styles';
 import { bounded } from './Position';
+import { usesDeviceAddress, useNamedPoint } from './PositionAddress';
 import * as q from './queries';
 
 type Props = {
@@ -21,6 +22,7 @@ type Props = {
   role: 'board' | 'alight';
   pace: q.Pace;
   seed?: q.Stop;
+  addresses?: q.Reader;
   choose: (point: q.Stop) => void;
   close: () => void;
 };
@@ -81,17 +83,77 @@ export function NearbySummary({
     </View>
   );
 }
-export function EndpointPicker({ db, role, pace, seed, choose, close }: Props) {
+
+export function PointTools({
+  db,
+  role,
+  pace,
+  point,
+  open,
+}: Pick<Props, 'db' | 'role' | 'pace'> & { point: q.Stop; open: () => void }) {
+  const s = useThemedStyles(styles),
+    c = useTheme();
+  const [expanded, toggle] = useState(false);
+  const label = role === 'board' ? 'מוצא' : 'יעד';
+  return (
+    <View style={{ gap: 6 }}>
+      <View style={s.wrap}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={'הצגה ותיקון של נקודת ה' + label + ' במפה'}
+          onPress={open}
+          style={s.locationAction}
+        >
+          <Feather name="map" color={c.accentText} size={16} />
+          <Text style={s.locationText}>מפה ותיקון</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded }}
+          onPress={() => toggle(!expanded)}
+          style={s.locationAction}
+        >
+          <Text style={s.locationText}>{'תחנות ליד ה' + label}</Text>
+          <Feather name={expanded ? 'chevron-up' : 'chevron-down'} color={c.accentText} size={15} />
+        </Pressable>
+      </View>
+      {expanded && (
+        <View style={s.transfer}>
+          <NearbySummary db={db} role={role} pace={pace} point={point} showAll />
+        </View>
+      )}
+    </View>
+  );
+}
+
+export function EndpointPicker({ db, role, pace, seed, addresses, choose, close }: Props) {
   const s = useThemedStyles(styles),
     c = useTheme(),
     { height } = useWindowDimensions();
   const [point, pick] = useState<q.Stop | undefined>(seed);
+  const map = useRef<MapView>(null);
+  const namedSeed = useNamedPoint(seed, addresses);
+  const title = point === seed ? namedSeed?.name : point?.name;
   const center = seed ? { latitude: seed.lat, longitude: seed.lon } : { latitude: 31.9, longitude: 35 };
-  const zoom = seed ? Math.max(0.009, (seed.accuracy || 0) / 20000) : 2.7;
+  const zoom = seed ? Math.max(usesDeviceAddress(seed) ? 0.0035 : 0.009, (seed.accuracy || 0) / 20000) : 2.7;
+  const region = { ...center, latitudeDelta: zoom, longitudeDelta: zoom };
   const set = (v: LatLng) => {
-    if (!Number.isFinite(v.latitude) || !Number.isFinite(v.longitude) || Math.abs(v.latitude) >= 89) return;
+    if (
+      !Number.isFinite(v.latitude) ||
+      !Number.isFinite(v.longitude) ||
+      Math.abs(v.latitude) >= 89 ||
+      Math.abs(v.longitude) > 180
+    )
+      return;
     const next = q.addressPoint('נקודה במפה', v.latitude, v.longitude);
-    if (seed?.address && seed.name !== 'נקודה לבדיקה' && q.metersBetween(seed, next) <= 600)
+    if (seed && usesDeviceAddress(seed)) {
+      if (q.metersBetween(seed, next) === 0) {
+        pick(seed);
+        return;
+      }
+      next.corrected = true;
+      next.name = 'נקודה מתוקנת במפה';
+    } else if (seed?.address && seed.name !== 'נקודה לבדיקה' && q.metersBetween(seed, next) <= 600)
       next.name = 'סיכה ליד ' + seed.name;
     pick(next);
   };
@@ -123,18 +185,29 @@ export function EndpointPicker({ db, role, pace, seed, choose, close }: Props) {
           <MapView
             style={StyleSheet.absoluteFill}
             provider={PROVIDER_GOOGLE}
-            initialRegion={{ ...center, latitudeDelta: zoom, longitudeDelta: zoom }}
+            ref={map}
+            mapType="standard"
+            initialRegion={region}
             toolbarEnabled={false}
             showsMyLocationButton={false}
             moveOnMarkerPress={false}
             rotateEnabled={false}
             onPress={(e) => set(e.nativeEvent.coordinate)}
           >
+            {seed?.accuracy && usesDeviceAddress(seed) ? (
+              <Circle
+                center={center}
+                radius={seed.accuracy}
+                strokeColor="#3478da"
+                strokeWidth={1.5}
+                fillColor="rgba(37,112,224,0.14)"
+              />
+            ) : null}
             {point && (
               <Marker
                 coordinate={{ latitude: point.lat, longitude: point.lon }}
                 draggable
-                title={point.name}
+                title={title}
                 onDragEnd={(e) => set(e.nativeEvent.coordinate)}
               />
             )}
@@ -143,7 +216,23 @@ export function EndpointPicker({ db, role, pace, seed, choose, close }: Props) {
         <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 8 }}>
           {point && (
             <>
-              <Text style={s.title}>{point.name}</Text>
+              <Text style={s.title}>{title}</Text>
+              {seed === point && !!point.accuracy && usesDeviceAddress(point) && (
+                <Text style={s.detail}>דיוק כ־{point.accuracy} מ׳ · הכתובת משוערת</Text>
+              )}
+              {seed && seed !== point && (
+                <Pressable
+                  accessibilityRole="button"
+                  style={s.action}
+                  onPress={() => {
+                    pick(seed);
+                    map.current?.animateToRegion(region, 250);
+                  }}
+                >
+                  <Feather name="rotate-ccw" size={16} color={c.text} />
+                  <Text style={s.actionLabel}>חזרה לנקודה המקורית</Text>
+                </Pressable>
+              )}
               <NearbySummary db={db} role={role} point={point} pace={pace} showAll />
             </>
           )}

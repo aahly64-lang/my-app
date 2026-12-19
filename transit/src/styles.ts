@@ -218,6 +218,18 @@ export const styles = (c: Palette) =>
     },
     walkLabel: { fontSize: 14, fontWeight: '700', flexShrink: 1, color: c.onAccentSoft },
     endpointRow: { flexDirection: 'row', alignItems: 'center', gap: 9 },
+    locationAction: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      flexGrow: 1,
+      gap: 5,
+      paddingHorizontal: 8,
+      borderRadius: 12,
+      backgroundColor: c.subtle,
+      minHeight: 44,
+    },
+    locationText: { fontSize: 13, fontWeight: '600', color: c.accentText, flexShrink: 1 },
     gpsButton: {
       backgroundColor: c.accentSoft,
       borderRadius: 13,

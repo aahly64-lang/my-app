@@ -311,3 +311,9 @@ relative to firstDay, so this is a different mix of weekdays from the newer down
 
 - Local importer tests (3), routing tests (22), staged tests (6), TypeScript, Android prebuild and Metro export passed. Android permission mocks cover pre-granted fine and coarse location, a lost dialog callback after a grant, a stalled dialog, rejection and the read-only diagnostic view. Diagnostic events contain step labels and relative times only.
 - Checked opening, refreshing and closing the diagnostic view in a simulated layout at widths 320, 360 and 420. Real Android permission state, signal availability, installation and GPS reception still need device verification.
+
+### 0.13.0
+
+- Passed local TypeScript check, 3 importer tests, 22 query tests and 8 staged tests. Android prebuild and Metro export succeeded.
+- Tested a delayed phone address while routing, dragging the pin, restoring the initial selection, confirming a correction and reversing direction. A late response for the old fix did not replace the corrected label. Verified station roles, walking estimates, location accuracy, Google map type and unchanged local storage. Tested device timeout, partial results, low accuracy, ambiguous streets and offline lookup against the bundled directory.
+- Reviewed simulated right-to-left screens at 320, 360 and 420 pixels. The phone response, map and GPS were simulated. Actual address coverage, GPS reception and native tiles require Android testing.

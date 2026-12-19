@@ -17,6 +17,7 @@ export function Notices() {
       </Pressable>
       {open && (
         <Text selectable style={s.small}>
+          בחירת ״המיקום שלי״ ואישור תיקון שלו במפה מעבירים את הנקודה לשירות הכתובות של המכשיר. השירות עשוי להשתמש ברשת. הכתובת ומספר הבית משוערים.{'\n\n'}
           {licenses}
         </Text>
       )}

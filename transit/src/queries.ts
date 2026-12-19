@@ -19,6 +19,8 @@ export interface Stop {
   direction?: string;
   current?: boolean;
   address?: boolean;
+  corrected?: boolean;
+  landmark?: string;
   accuracy?: number;
 }
 export interface Route {

@@ -14,7 +14,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import Feather from '@expo/vector-icons/Feather';
 import { LocationDiagnostics } from './LocationDiagnostics';
 import { begin } from './PositionLog';
-import { EndpointPicker, NearbySummary } from './EndpointPicker';
+import { EndpointPicker, NearbySummary, PointTools } from './EndpointPicker';
+import { useNamedPoint, usesDeviceAddress } from './PositionAddress';
 import { bounded, acquirePosition, phaseText, PositionError, positionMessage } from './Position';
 import { useTheme, useThemedStyles } from '../../src/theme';
 import { styles } from './styles';
@@ -433,6 +434,8 @@ function Departures({
 }
 
 function TripResults({
+  namedFrom,
+  namedTo,
   db,
   meta,
   from,
@@ -454,6 +457,8 @@ function TripResults({
   startTrip,
   returnTrip,
 }: {
+  namedFrom: Stop;
+  namedTo: Stop;
   prefs: q.Choices;
   update: (p: q.Choices) => void;
   startTrip: (p: q.PlannedTrip) => void;
@@ -656,13 +661,13 @@ function TripResults({
         <View style={s.section}>
           {from.current && (
             <>
-              <Text style={s.title}>{from.name}</Text>
+              <Text style={s.title}>{namedFrom.name}</Text>
               <NearbySummary db={db} point={from} role="board" pace={pace} showAll />
             </>
           )}
           {to.current && (
             <>
-              <Text style={s.title}>{to.name}</Text>
+              <Text style={s.title}>{namedTo.name}</Text>
               <NearbySummary db={db} point={to} role="alight" pace={pace} showAll />
             </>
           )}
@@ -685,8 +690,8 @@ function TripResults({
         <ItineraryCard
           key={trip.key}
           trip={trip}
-          from={from}
-          to={to}
+          from={namedFrom}
+          to={namedTo}
           time={time}
           open={open}
           useStops={useStops}
@@ -779,6 +784,9 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
   const [phase, progress] = useState<keyof typeof phaseText>('permission');
   const [manual, pin] = useState<{ target: 'from' | 'to'; seed?: Stop }>();
   const [fallback, suggest] = useState<Stop>();
+  const namedFrom = useNamedPoint(from, addresses);
+  const namedTo = useNamedPoint(to, addresses);
+  const namedFallback = useNamedPoint(fallback, addresses);
   const [retryOrigin, retry] = useState(false);
   const [settings, setSettings] = useState(false);
   const [local, setLocal] = useState<Station[]>();
@@ -1044,11 +1052,17 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
         return;
       }
       if (!rows.length) {
-        notify('המיקום התקבל. לא נמצאה תחנת עלייה בטווח 2 ק״מ. אפשר לדייק את הנקודה במפה.');
+        notify(
+          'המיקום התקבל. לא נמצאה תחנת עלייה בטווח 2 ק״מ. ' +
+            (from ? 'המוצא הקודם נשאר מסומן. ' : '') +
+            'אפשר לדייק את הנקודה במפה.',
+        );
         retry(true);
-        suggest(q.addressPoint('נקודה לבדיקה', latitude, longitude));
+        suggest(point);
         return;
       }
+      if (rows[0].meters <= 350)
+        point.landmark = 'ליד תחנת ' + rows[0].name + (rows[0].city ? ', ' + rows[0].city : '');
       setTime(q.now());
       setFrom(point);
       setForm(false);
@@ -1105,6 +1119,11 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
       <Text accessibilityRole="alert" style={s.warning}>
         {warning}
       </Text>
+      {retryOrigin && namedFallback && usesDeviceAddress(namedFallback) && (
+        <Text style={s.detail}>
+          {namedFallback.name} · דיוק כ־{namedFallback.accuracy} מ׳
+        </Text>
+      )}
       {retryOrigin && plan && (
         <View style={s.wrap}>
           <Action label="ניסיון נוסף" icon="refresh-cw" onPress={() => near(true)} />
@@ -1316,7 +1335,8 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
   }
   function endpoint(key: 'from' | 'to', value?: Stop) {
     const label = key === 'from' ? 'מוצא' : 'יעד';
-    const current = value ? value.name + (value.code ? ' · ' + value.code : '') : '';
+    const display = key === 'from' ? namedFrom : namedTo;
+    const current = value ? (display?.name ?? value.name) + (value.code ? ' · ' + value.code : '') : '';
     if (target === key)
       return (
         <View key={key} style={s.editor}>
@@ -1350,12 +1370,14 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
         >
           <Feather name={key === 'from' ? 'circle' : 'map-pin'} color={c.accentText} size={18} />
           <View style={s.grow}>
-            <Text style={s.small}>{label}</Text>
+            <Text style={s.small}>
+              {label}
+              {usesDeviceAddress(value) ? (value?.corrected ? ' · נקודה מתוקנת' : ' · מיקום חד־פעמי') : ''}
+            </Text>
             <Text style={s.title}>{current || 'חיפוש תחנת ' + label}</Text>
             {value?.current ? (
               <Text style={s.small}>
-                {value.address ? 'כתובת משוערת' : 'מיקום חד־פעמי'}
-                {value.accuracy ? ' · דיוק כ־' + value.accuracy + ' מ׳' : ''}
+                {value.accuracy ? 'דיוק כ־' + value.accuracy + ' מ׳' : 'כתובת משוערת'}
               </Text>
             ) : (
               value && !!stopArea(value) && <Text style={s.small}>{stopArea(value)}</Text>
@@ -1368,22 +1390,53 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
     );
   }
 
+  function locationTools(key: 'from' | 'to', value?: Stop) {
+    if (!value || !usesDeviceAddress(value) || key === target || locating) return null;
+    return (
+      <PointTools
+        key={'tools-' + key}
+        db={db}
+        role={key === 'from' ? 'board' : 'alight'}
+        point={value}
+        pace={pace}
+        open={() => manualPoint(key, value)}
+      />
+    );
+  }
   function compactField(key: 'from' | 'to', stop: Stop) {
     const label = key === 'from' ? 'מוצא' : 'יעד';
+    const display = (key === 'from' ? namedFrom : namedTo) ?? stop;
+    const located = usesDeviceAddress(stop);
+    const detail = stop.corrected
+      ? 'סיכה מתוקנת'
+      : stop.accuracy
+        ? 'דיוק כ־' + stop.accuracy + ' מ׳'
+        : 'מיקום חד־פעמי';
     return (
       <Pressable
         style={s.compactField}
         accessibilityRole="button"
-        accessibilityLabel={'עריכת ' + label + ' · ' + stop.name + ' ' + stop.code}
+        accessibilityLabel={
+          'עריכת ' +
+          label +
+          ' · ' +
+          stop.name +
+          ' ' +
+          stop.code +
+          (located ? ' · ' + display.name + ' · ' + detail : '')
+        }
         onPress={() => {
           clear(true);
           setTarget(key);
         }}
       >
         <Feather name={key === 'from' ? 'circle' : 'map-pin'} size={14} color={c.accentText} />
-        <Text style={s.compactText} numberOfLines={1}>
-          {stop.name}
-        </Text>
+        <View style={s.grow}>
+          <Text style={s.compactText} numberOfLines={located ? 2 : 1}>
+            {display.name}
+          </Text>
+          {located && <Text style={s.small}>{detail}</Text>}
+        </View>
       </Pressable>
     );
   }
@@ -1437,7 +1490,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
         close={() => guide(undefined)}
         reroute={(point) => {
           setFrom(point);
-          setTo(guided.to);
+          setTo(to ?? guided.to);
           fix(undefined);
           setTime(q.now());
           update({});
@@ -1462,11 +1515,19 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
         <EndpointPicker
           db={db}
           role={manual.target === 'from' ? 'board' : 'alight'}
+          addresses={addresses}
           seed={manual.seed}
           pace={pace}
           close={() => pin(undefined)}
           choose={(p) => {
             pin(undefined);
+            const prior = manual.target === 'from' ? from : to;
+            if (prior === p && usesDeviceAddress(p)) return;
+            if (manual.target === 'from' && target === 'to' && usesDeviceAddress(p) && p.id !== to?.id) {
+              setFrom(p);
+              changePosition((v) => v + 1);
+              return;
+            }
             choose(p, manual.target);
           }}
         />
@@ -1508,6 +1569,8 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
           {compact && from && to && (
             <>
               {summary(from, to)}
+              {locationTools('from', from)}
+              {locationTools('to', to)}
               {notice}
             </>
           )}
@@ -1546,10 +1609,16 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
           {plan && !compact && (
             <View style={s.card}>
               {endpoint('from', from)}
-              {from?.current && !editing && <NearbySummary db={db} point={from} role="board" pace={pace} />}
+              {locationTools('from', from)}
+              {from?.current && !usesDeviceAddress(from) && !editing && (
+                <NearbySummary db={db} point={from} role="board" pace={pace} />
+              )}
               {!editing && notice}
               {endpoint('to', to)}
-              {to?.current && !editing && <NearbySummary db={db} point={to} role="alight" pace={pace} />}
+              {locationTools('to', to)}
+              {to?.current && !usesDeviceAddress(to) && !editing && (
+                <NearbySummary db={db} point={to} role="alight" pace={pace} />
+              )}
               {!editing && (
                 <>
                   <View style={s.tabs}>
@@ -1699,7 +1768,9 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
                     chosen={fixed}
                     prefs={prefs}
                     update={update}
-                    startTrip={(trip) => guide({ trip, from, to })}
+                    namedFrom={namedFrom ?? from}
+                    namedTo={namedTo ?? to}
+                    startTrip={(trip) => guide({ trip, from: namedFrom ?? from, to: namedTo ?? to })}
                     returnTrip={(trip, selectedReturn) => {
                       clear();
                       setFrom(to);
@@ -1746,7 +1817,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
       {meta && (
         <Text style={s.footer}>
           משרד התחבורה · שעון ישראל · עד {displayDate(meta.lastDay)}
-          {'\n'}הלוח אינו כולל עיכובים או ביטולים בזמן אמת.{'\n'}גרסת בדיקה 0.12.0
+          {'\n'}הלוח אינו כולל עיכובים או ביטולים בזמן אמת.{'\n'}גרסת בדיקה 0.13.0
         </Text>
       )}
       <LocationDiagnostics link />

@@ -44,7 +44,7 @@ function Report({ close }: { close: () => void }) {
       </View>
       <ScrollView contentContainerStyle={s.content}>
         <View style={s.card}>
-          <Text style={s.title}>תחבורה · גרסה 0.12.0</Text>
+          <Text style={s.title}>תחבורה · גרסה 0.13.0</Text>
           <View style={s.between}>
             <Text style={s.detail}>הרשאה לאפליקציה</Text>
             <Text style={s.highlight}>{state ? grants[state.permission] : 'בודק…'}</Text>
