@@ -298,3 +298,7 @@ set to 0.8, both ARM ABIs, expected Hebrew strings, UpdatesPackage in DEX and al
 The packaged asset matched 0.8 byte-for-byte. The separate 120-case arrive-by matrix against this
 snapshot checked 4,017 alternatives and 8,585 legs in 55 searches with results. The test days are
 relative to firstDay, so this is a different mix of weekdays from the newer download.
+
+### 0.10.0
+- Native preview screen mock regression covers foreground permission denied, disabled location, valid accurate fix, stale/cancelled requests, native Google provider with mapType=standard and polyline children. Route geometry test validates encoded polyline, partial/invalid clipping, 277 sampled patterns (235 published geometry, 40 inferred rail, 2 schematic), one actual Jerusalem to Tel Aviv rail search and reversed validated pedestrian paths. No live device claims.
+- 22 query tests, importer and fixture, native Java compiler replay of 289,484 trips, 288,126 shape mappings, 6,787 geometries and matching core timetable snapshot. Native update bridge still requires device testing.

@@ -1,6 +1,7 @@
 """Generate table definitions for the native importer from the shared feed schema."""
 import json
 from build import SCHEMA, INDEXES
+from geometry import SCHEMA as GEOMETRY_SCHEMA
 
 FINISH = """
 CREATE TABLE walks(a TEXT,b TEXT,meters INTEGER,flags INTEGER,PRIMARY KEY(a,b)) WITHOUT ROWID;
@@ -22,7 +23,7 @@ ANALYZE main;
 def split(s):
     return [v.strip() for v in s.split(';') if v.strip()]
 
-tables = [v for v in split(SCHEMA) if v.startswith("CREATE TABLE")]
+tables = [v for v in split(SCHEMA + GEOMETRY_SCHEMA) if v.startswith("CREATE TABLE")]
 finish = [v for v in split(INDEXES) if v.startswith("CREATE INDEX")] + split(FINISH)
 
 def write_java(path):

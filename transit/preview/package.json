@@ -1,12 +1,12 @@
 {
   "name": "personal-board-transit-preview",
   "private": true,
-  "version": "0.9.0",
+  "version": "0.10.0",
   "main": "index.js",
   "scripts": {
     "start": "expo start",
     "android": "expo run:android",
-    "check": "node scripts/gen-leaflet.js && tsc --noEmit",
+    "check": "tsc --noEmit",
     "bundle": "expo export --platform android",
     "test": "node --test screen.test.cjs"
   },
@@ -23,10 +23,9 @@
     "expo-location": "18.0.10",
     "expo-sqlite": "15.1.4",
     "react": "18.3.1",
-    "leaflet": "1.9.4",
-    "react-native-webview": "13.12.5",
     "react-native": "0.76.9",
-    "@react-native-community/datetimepicker": "8.2.0"
+    "@react-native-community/datetimepicker": "8.2.0",
+    "react-native-maps": "1.18.0"
   },
   "devDependencies": {
     "@types/react": "18.3.12",

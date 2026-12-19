@@ -25,7 +25,7 @@ const refreshLog = [];
 const stubs = {
   'expo-file-system': {},
   'expo-sharing': {},
-  'react-native-webview': { WebView: 'WebView' },
+  'react-native-maps': { __esModule:true, default:'MapView', PROVIDER_GOOGLE:'google', Marker:'Marker', Circle:'Circle', Polyline:'Polyline' },
   'expo-notifications': {
     AndroidImportance: { HIGH: 4 },
     SchedulableTriggerInputTypes: { DATE: 'date' },
@@ -61,6 +61,8 @@ const stubs = {
     ScrollView: 'ScrollView',
     Text: 'Text',
     View: 'View',
+    Modal: 'Modal',
+    useWindowDimensions: () => ({height:800,width:400}),
     TextInput: 'TextInput',
     ActivityIndicator: 'ActivityIndicator',
     StyleSheet: { create: (x) => x, hairlineWidth: 1 },
@@ -84,8 +86,11 @@ const stubs = {
   'expo-location': {
     geocodeAsync: async () => [fix],
     reverseGeocodeAsync: async () => [{ street: 'יפו', streetNumber: '1', city: 'ירושלים' }],
+    getLastKnownPositionAsync: async () => null,
     watchPositionAsync: async (_, cb) => {
-      cb({ coords: fix, timestamp: Date.now() });
+      gpsQueries++;
+      if (pendingFix) cb({...await pendingFix,timestamp:Date.now()});
+      else cb({ coords: fix, timestamp: Date.now() });
       return { remove() {} };
     },
     Accuracy: { High: 4, Balanced: 3 },
@@ -508,9 +513,11 @@ test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
   assert.ok(reminders.size > 0);
   await press('מפה וליווי נסיעה');
   await waitFor('תחנות בדרך');
-  await waitFor('הצגת רחובות ברשת');
-  const html = tree.root.findByType('WebView').props.source.html;
-  assert.ok(html.includes('if(false)L.tileLayer') && html.includes('L.polyline'));
+  await waitFor('Google Maps');
+  const map = tree.root.findByType('MapView');
+  assert.equal(map.props.provider,'google');
+  assert.equal(map.props.mapType,'standard');
+  assert.ok(tree.root.findAllByType('Polyline').length>0);
   await press('הפעלת מיקום');
   await waitFor('מסלול חדש מכאן ועכשיו');
   await press('הפסקת מיקום');
@@ -567,4 +574,46 @@ test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
   ]);
   await press('הפעלת הלוח החדש');
   assert.deepEqual(switched, [updateResult]);
+});
+
+test('Decode, clip and validate published route and pedestrian geometry', async () => {
+  const g=load(path.resolve('transit/src/Geometry.ts'));
+  const q=load(path.resolve('transit/src/queries.ts'));
+  assert.deepEqual(g.decodePolyline('_p~iF~ps|U_ulLnnqC_mqNvxq\`@'),[
+    {lat:38.5,lon:-120.2},{lat:40.7,lon:-120.95},{lat:43.252,lon:-126.453}]);
+  assert.throws(()=>g.decodePolyline('~'));
+  const p=[{lat:32,lon:35},{lat:32,lon:35.01},{lat:32,lon:35.02}];
+  const clipped=g.clipShape(p,[p[0],{lat:32,lon:35.003},{lat:32,lon:35.017}],1,2);
+  assert.ok(clipped&&Math.abs(clipped[0].lon-35.003)<1e-5&&Math.abs(clipped.at(-1).lon-35.017)<1e-5);
+  assert.equal(g.clipShape(p,[p[0],{lat:33,lon:35}]),undefined);
+  const d=new DatabaseSync('israel.db',{readOnly:true});
+  try {
+    const db={getAllAsync:async(sql,...values)=>d.prepare(sql).all(...values)};
+    assert.equal(d.prepare('select count(*) as n from shape_geometry').get().n,6787);
+    assert.equal(d.prepare('select count(*) as n from walk_geometry').get().n,15520);
+    let count=0, verified=0, trains=0, buses=0, inferred=0;
+    for(const row of d.prepare('select r.trip,r.pattern,t.mode,t.agency,t.line from runs r join patterns p on p.id=r.pattern join routes t on t.id=p.route group by r.pattern').all().filter((_,i)=>i%29===0)){
+      const calls=await q.calls(db,row.pattern);
+      const mid=calls.length>4?1:0,end=calls.length-1,first=calls[mid],last=calls[end];
+      const leg={ride:{...row,seq:first.seq,depart:first.dep},board:first,alight:last,arrive:last.arr};
+      const seg=await g.routeSegment(db,leg,calls.slice(mid,end+1),calls);
+      count++;
+      if(seg.inferredRail)inferred++;
+      if(seg.verified){
+        assert.ok(q.metersBetween(seg.points[0],first)<=180&&q.metersBetween(seg.points.at(-1),last)<=180);
+        verified++; if(q.isTrain(row))trains++;else buses++;
+      }
+    }
+    assert.ok(verified/count>0.80&&trains>0&&buses>0,JSON.stringify({count,verified,trains,buses}));
+    const pair=d.prepare('select a,b from walk_geometry limit 1').get(),[a,b]=await q.getStops(db,[pair.a,pair.b]);
+    const path=await g.walkSegments(db,a,b),reverse=await g.walkSegments(db,b,a);
+    assert.ok(path.some(p=>p.verified));
+    assert.deepEqual(path.find(p=>p.verified).points,reverse.find(p=>p.verified).points.slice().reverse());
+    console.log({count,verified,trains,buses,inferred});
+    const n=d.prepare("select count(*) as n from rail_geometry").get().n;assert.equal(n,98);
+    const station= (await q.findStops(db,"17118"))[0],dest=(await q.findStops(db,"17046"))[0];
+    const meta=await q.metadata(db);const {rows}=await q.searchTrips(db,meta,station,dest,Date.parse("2026-12-20T06:00:00+02:00")/1000,{railOnly:true,kind:"national"});
+    const rail=rows.flatMap(t=>t.legs).find(l=>l.ride.mode===2);assert.ok(rail);
+    const calls=await q.calls(db,rail.ride.pattern);assert.ok((await g.routeSegment(db,rail,q.mappedLeg(calls,rail),calls)).inferredRail);
+  } finally {d.close();}
 });

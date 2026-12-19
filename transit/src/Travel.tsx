@@ -5,8 +5,9 @@ import * as FileSystem from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import * as Notifications from 'expo-notifications';
 import Feather from '@expo/vector-icons/Feather';
-import { WebView } from 'react-native-webview';
-import { LEAFLET_CSS, LEAFLET_JS } from '../../src/leafletAssets';
+import { TransitMap } from './TransitMap';
+import { routeSegment, walkSegments, Segment } from './Geometry';
+import { locationAccess, usableFix, positionMessage } from './Position';
 import { useTheme, useThemedStyles } from '../../src/theme';
 import { styles } from './styles';
 import { Button } from './Places';
@@ -159,98 +160,6 @@ export function TripTools({
   );
 }
 type Stops = ReturnType<typeof q.mappedLeg>;
-type Series = { lat: number; lon: number; name: string }[];
-function htmlForMap(lines: Series[], tiles: boolean, dark: boolean) {
-  // Only isolated JSON embedded in a local document. Popup text goes to textContent.
-  const data = JSON.stringify(lines.map((line) => line.map((p) => [p.lat, p.lon, p.name]))).replace(
-    /</g,
-    '\\u003c',
-  );
-  return `<!doctype html><html lang="he"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
- <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: ${tiles ? 'https://tile.openstreetmap.org' : ''}; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
- <style>${LEAFLET_CSS}
- html,body,#map{height:100%;margin:0} #map{background:${dark ? '#1e2733' : '#ebeff6'}} .leaflet-popup-content{direction:rtl;font-size:14px}</style></head>
- <body><div id="map"></div><script>${LEAFLET_JS}
- </script><script>
- const map=L.map('map',{attributionControl:false,maxZoom:19,minZoom:5});
- const lines=${data},colors=${dark ? "['#ffd443','#79c5ff','#87edbb']" : "['#a55409','#0754ab','#066042']"};
- if(${tiles})L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,keepBuffer:0}).addTo(map);
- const all=[];let prev;
- lines.forEach((part,i)=>{
- const line=part.map(p=>[p[0],p[1]]);if(!line.length)return;
- if(prev)L.polyline([prev,line[0]],{color:'#888',weight:4,dashArray:'5,6'}).addTo(map);
- const color=colors[i%3];L.polyline(line,{color,weight:4}).addTo(map);prev=line[line.length-1];
- line.forEach((p,j)=>{all.push(p);const tag=document.createElement('b');tag.textContent=part[j][2];
- L.circleMarker(p,{radius:j===0||j===line.length-1?7:4,color,weight:2,fillColor:'#fff',fillOpacity:1}).bindPopup(tag).addTo(map)});
- });
- if(all.length)map.fitBounds(all,{padding:[25,25],maxZoom:16});else map.setView([31.8,35.1],8);
- let gps; window.fix=(a,b)=>{if(gps)map.removeLayer(gps);if(a!==null)gps=L.circleMarker([a,b],{radius:8,color:'#fff',fillColor:'#2765dd',fillOpacity:1}).addTo(map)};
- </script></body></html>`;
-}
-function Diagram({ lines, point }: { lines: Series[]; point?: q.Stop }) {
-  const s = useThemedStyles(styles),
-    c = useTheme();
-  const [tiles, enable] = useState(false),
-    [failed, fail] = useState(false);
-  const web = useRef<WebView>(null);
-  const source = useMemo(
-    () => ({
-      html: htmlForMap(lines, tiles, c.dark),
-      baseUrl: 'https://com.avi.personalboard.transitpreview.invalid/',
-    }),
-    [lines, tiles, c.dark],
-  );
-  const locate = () =>
-    web.current?.injectJavaScript(
-      'window.fix&&window.fix(' +
-        JSON.stringify(point?.lat ?? null) +
-        ',' +
-        JSON.stringify(point?.lon ?? null) +
-        ');true;',
-    );
-  useEffect(() => {
-    locate();
-  }, [point]);
-  return (
-    <View style={s.section}>
-      <View style={{ height: 300, overflow: 'hidden', borderRadius: 14 }}>
-        <WebView
-          ref={web}
-          source={source}
-          applicationNameForUserAgent="PersonalBoardTransitPreview/0.8 (com.avi.personalboard.transitpreview)"
-          cacheEnabled
-          allowFileAccess={false}
-          geolocationEnabled={false}
-          javaScriptCanOpenWindowsAutomatically={false}
-          mixedContentMode="never"
-          onShouldStartLoadWithRequest={({ url }) => url === 'about:blank' || url === source.baseUrl}
-          onLoadEnd={locate}
-          onError={() => fail(true)}
-        />
-      </View>
-      {failed && <Text style={s.warning}>טעינת המפה נכשלה. אפשר להיעזר ברשימת התחנות.</Text>}
-      <Text style={s.small}>
-        הקווים מחברים תחנות לפי הסדר. הם אינם תוואי הכביש או נתיב להליכה. לחיצה על נקודה מציגה שם.
-      </Text>
-      <View style={s.wrap}>
-        <Button
-          label={tiles ? 'הסתרת רחובות' : 'הצגת רחובות ברשת'}
-          icon="layers"
-          on={tiles}
-          action={() => enable(!tiles)}
-        />
-        <Pressable
-          accessibilityRole="link"
-          onPress={() => Linking.openURL('https://www.openstreetmap.org/copyright').catch(() => fail(true))}
-        >
-          <Text style={s.detail}>© OpenStreetMap contributors</Text>
-        </Pressable>
-      </View>
-      {!tiles && <Text style={s.small}>טעינת רחובות שולחת לאתר המפה את אזור התצוגה.</Text>}
-    </View>
-  );
-}
-
 export function Companion({
   db,
   trip,
@@ -271,24 +180,29 @@ export function Companion({
   const [stops, set] = useState<Stops[]>(),
     [step, select] = useState(0),
     [all, full] = useState(true);
-  const [gps, track] = useState(false),
+  const [geometry, draw] = useState<Segment[]>();
+  const [walking, setWalking] = useState<Segment[][]>();
+  const [gps, track] = useState(!!from.current && !from.address),
     [fix, mark] = useState<{ point: q.Stop; timestamp: number }>(),
     [warning, show] = useState(''),
     [time, tick] = useState(q.now);
   const [err, fail] = useState(false);
   useEffect(() => {
     let active = true;
-    Promise.all(trip.legs.map(async (leg) => q.mappedLeg(await q.calls(db, leg.ride.pattern), leg))).then(
-      (rows) => {
-        if (active) {
-          set(rows);
-          fail(rows.some((r) => r.length < 2));
-        }
-      },
-      () => {
-        if (active) fail(true);
-      },
-    );
+    set(undefined); draw(undefined); setWalking(undefined); fail(false);
+    const edges = trip.legs.map((l,i)=>[trip.legs[i-1]?.alight ?? from,l.board] as const);
+    edges.push([trip.legs[trip.legs.length-1].alight,to]);
+    Promise.all(edges.map(([a,b])=>walkSegments(db,a,b))).then(rows=>{if(active)setWalking(rows);});
+    Promise.all(trip.legs.map(async (leg) => {
+      const calls = await q.calls(db, leg.ride.pattern);
+      const points = q.mappedLeg(calls, leg);
+      return { points, segment: await routeSegment(db,leg,points,calls) };
+    })).then(rows => {
+      if (active) {
+        set(rows.map(r=>r.points)); draw(rows.map(r=>r.segment));
+        fail(rows.some(r=>r.points.length<2));
+      }
+    },()=>{if(active)fail(true);});
     const id = setInterval(() => tick(q.now()), 10000);
     return () => {
       active = false;
@@ -301,7 +215,9 @@ export function Companion({
       return;
     }
     let active = true,
+      gotFix = false,
       sub: Location.LocationSubscription | undefined;
+    const timer = setTimeout(()=>{if(active&&!gotFix)show("עדיין אין מיקום מדויק. בדקו את הרשאת המיקום ונסו במקום פתוח.");},35000);
     const stop = (txt: string) => {
       if (active) {
         show(txt);
@@ -309,27 +225,31 @@ export function Companion({
       }
     };
     (async () => {
-      if (!(await Location.requestForegroundPermissionsAsync()).granted)
-        return stop('נדרשת הרשאת מיקום לליווי.');
+      await locationAccess();
       if (!active) return;
-      if (!(await Location.hasServicesEnabledAsync())) return stop('שירותי המיקום כבויים.');
+      const last = await Location.getLastKnownPositionAsync({maxAge:30000,requiredAccuracy:100}).catch(()=>null);
       if (!active) return;
+      if (usableFix(last,30000,100)) { gotFix=true; mark({point:q.locationPoint(last!.coords.latitude,last!.coords.longitude,last!.coords.accuracy),timestamp:last!.timestamp}); }
       const watch = await Location.watchPositionAsync(
-        { accuracy: Location.Accuracy.High, timeInterval: 5000, distanceInterval: 10 },
+        { accuracy: Location.Accuracy.Balanced, timeInterval: 3000, distanceInterval: 5, mayShowUserSettingsDialog: true },
         (p) => {
-          if (active)
+          if (active && usableFix(p)) {
+            if(!gotFix)show("");
+            gotFix=true;
             mark({
               point: q.locationPoint(p.coords.latitude, p.coords.longitude, p.coords.accuracy),
               timestamp: p.timestamp,
             });
+          }
         },
         () => stop('עדכון המיקום הופסק.'),
       );
       if (!active) watch.remove();
       else sub = watch;
-    })().catch(() => stop('לא ניתן להתחיל ליווי מיקום.'));
+    })().catch(e => stop(positionMessage(e)));
     return () => {
       active = false;
+      clearTimeout(timer);
       sub?.remove();
     };
   }, [gps]);
@@ -337,13 +257,20 @@ export function Companion({
   const leg = trip.legs[step],
     points = stops?.[step] ?? [];
   const lines = useMemo(() => {
-    if (!stops) return [];
-    if (!all) return [stops[step]];
-    const route: Series[] = stops.slice();
-    if (from.id !== trip.legs[0].board.id) route.unshift([from]);
-    if (to.id !== trip.legs[trip.legs.length - 1].alight.id) route.push([to]);
+    if (!geometry || !walking) return [];
+    if (!all) return [geometry[step]];
+    const route: Segment[] = [];
+    trip.legs.forEach((leg,i)=>route.push(...walking[i],geometry[i]));
+    route.push(...walking[trip.legs.length]);
     return route;
-  }, [all, from, to, trip, stops, step]);
+  }, [all, trip, geometry, walking, step]);
+  const pins = useMemo(()=> {
+    const selected = all ? trip.legs : [trip.legs[step]];
+    const result = selected.flatMap(l=>[l.board,l.alight]);
+    if(all&&from.id!==result[0].id)result.unshift(from);
+    if(all&&to.id!==result[result.length-1].id)result.push(to);
+    return result;
+  },[all,trip,step,from,to]);
   const prev = trip.legs[step - 1]?.alight ?? from;
   const final = step === trip.legs.length - 1;
   const distance = point ? q.metersBetween(point, leg.alight) : undefined;
@@ -378,8 +305,8 @@ export function Companion({
         </View>
         {err ? (
           <Text style={s.warning}>חסרים נתוני תחנות לתצוגת המפה.</Text>
-        ) : stops ? (
-          <Diagram lines={lines} point={point} />
+        ) : stops && geometry && walking ? (
+          <TransitMap segments={lines} pins={pins} point={point} />
         ) : (
           <ActivityIndicator color={c.accentText} />
         )}

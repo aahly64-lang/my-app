@@ -40,7 +40,7 @@ public final class UpdatesPackage implements ReactPackage {
       prefs=ctx.getSharedPreferences("board_schedule_v1",Context.MODE_PRIVATE);
     }
     @Override public String getName(){return "ScheduleUpdates";}
-    static boolean legal(String name){return name!=null && name.matches("(schedule-[0-9a-f]{16}|feed-[0-9a-f]{64})\\.db");}
+    static boolean legal(String name){return name!=null && name.matches("(schedule-[0-9a-f]{16}|feed2?-[0-9a-f]{64})\\.db");}
     static String today(){
       SimpleDateFormat format=new SimpleDateFormat("yyyy-MM-dd",Locale.US);
       format.setTimeZone(TimeZone.getTimeZone("Asia/Jerusalem"));return format.format(new Date());
@@ -69,10 +69,10 @@ public final class UpdatesPackage implements ReactPackage {
       return SQLiteDatabase.openDatabase(file.getAbsolutePath(),null,SQLiteDatabase.OPEN_READONLY|SQLiteDatabase.NO_LOCALIZED_COLLATORS);
     }
     private boolean valid(String name){
-      if(!legal(name)||!name.startsWith("feed-"))return false;
+      if(!legal(name)||!name.startsWith("feed"))return false;
       File file=new File(dir,name); if(!file.isFile())return false;
       try(SQLiteDatabase db=read(file)){
-        return name.equals("feed-"+scalar(db,"SELECT digest FROM meta")+".db")&&
+        return (name.equals("feed-"+scalar(db,"SELECT digest FROM meta")+".db")||name.equals("feed2-"+scalar(db,"SELECT digest FROM meta")+".db"))&&
           scalar(db,"SELECT firstDay FROM meta").compareTo(today())<=0&&
           scalar(db,"SELECT lastDay FROM meta").compareTo(today())>=0&&
           "ok".equals(scalar(db,"PRAGMA quick_check"));
@@ -84,14 +84,15 @@ public final class UpdatesPackage implements ReactPackage {
         if(!valid(active))active=valid(previous)?previous:shipped;
         if(!active.equals(shipped)&&new File(dir,shipped).isFile()){
           try(SQLiteDatabase bundled=read(new File(dir,shipped));SQLiteDatabase next=read(new File(dir,active))){
-            if(scalar(bundled,"SELECT firstDay FROM meta").compareTo(scalar(next,"SELECT firstDay FROM meta"))>0)active=shipped;
+            if(scalar(bundled,"SELECT firstDay FROM meta").compareTo(scalar(next,"SELECT firstDay FROM meta"))>0 ||
+              (scalar(bundled,"SELECT digest FROM meta").equals(scalar(next,"SELECT digest FROM meta")) && number(next,"SELECT COUNT(*) FROM sqlite_master WHERE name='shape_geometry' AND type='table'")==0))active=shipped;
           }catch(Exception bad){active=shipped;}
         }
         if(!running.get()){
           File[] files=dir.listFiles();
           if(files!=null)for(File f:files){
             String n=f.getName();
-            if(n.startsWith("feed-")&&legal(n)&&!n.equals(active)&&!n.equals(previous))f.delete();
+            if(n.startsWith("feed")&&legal(n)&&!n.equals(active)&&!n.equals(previous))f.delete();
           }
           new File(dir,"next.zip").delete();SQLiteDatabase.deleteDatabase(new File(dir,"next.tmp.db"));
         }
@@ -129,14 +130,14 @@ public final class UpdatesPackage implements ReactPackage {
         }
       });
     }
-    long download(File file,boolean automatic)throws Exception {
+    long download(File file,boolean automatic,boolean haveShapes)throws Exception {
       HttpsURLConnection conn=(HttpsURLConnection)new URL(SOURCE).openConnection();
       try{
         conn.setInstanceFollowRedirects(false);
         conn.setConnectTimeout(20000);conn.setReadTimeout(45000);
         conn.setRequestProperty("Accept-Encoding","identity");
-        conn.setRequestProperty("User-Agent","PersonalBoardTransit/0.9 (Android)");
-        if(automatic&&prefs.getLong("lastModified",0)>0)conn.setIfModifiedSince(prefs.getLong("lastModified",0));
+        conn.setRequestProperty("User-Agent","PersonalBoardTransit/0.10 (Android)");
+        if(automatic&&haveShapes&&prefs.getLong("lastModified",0)>0)conn.setIfModifiedSince(prefs.getLong("lastModified",0));
         int code=conn.getResponseCode();
         if(code==304&&automatic)return -1;
         check(code==200,"network");
@@ -159,24 +160,25 @@ public final class UpdatesPackage implements ReactPackage {
     }
     String update(String current,boolean automatic,File zip,File temp)throws Exception{
       if(automatic){
-        if(System.currentTimeMillis()-prefs.getLong("checked",0)<6L*24*3600000)return "skip";
         if(!unmetered())return "skip";
       }
-      check(dir.getUsableSpace()>550L*1024*1024,"space");
+      check(dir.getUsableSpace()>650L*1024*1024,"space");
       File previous=new File(dir,current);
-      String prior,first,last;
+      String prior,first,last;boolean haveShapes;
       try(SQLiteDatabase old=read(previous)){
+        haveShapes=number(old,"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='shape_geometry'")>0 && number(old,"SELECT COUNT(*) FROM shape_geometry")>0;
         prior=scalar(old,"SELECT digest FROM meta");first=scalar(old,"SELECT firstDay FROM meta");last=scalar(old,"SELECT lastDay FROM meta");
       }
+      if(automatic&&haveShapes&&System.currentTimeMillis()-prefs.getLong("checked",0)<6L*24*3600000)return "skip";
       long modified;
-      try{modified=download(zip,automatic);}catch(IOException e){
+      try{modified=download(zip,automatic,haveShapes);}catch(IOException e){
         continuing();
         if("metered".equals(e.getMessage())||"unsafe".equals(e.getMessage()))throw e;
         throw new IOException("network");
       }
       status="מאמת קובץ…";
       String hash=modified<0?prior:digest(zip);
-      if(hash.equals(prior)){
+      if(hash.equals(prior)&&haveShapes){
         SharedPreferences.Editor e=prefs.edit().putLong("checked",System.currentTimeMillis());
         if(modified>0)e.putLong("lastModified",modified);
         e.apply();return "same";
@@ -197,6 +199,10 @@ public final class UpdatesPackage implements ReactPackage {
           check(number(db,"SELECT COUNT(*) FROM main.stops")>=25000&&number(db,"SELECT COUNT(*) FROM main.runs")>=100000
             &&number(db,"SELECT COUNT(*) FROM main.routes WHERE mode=2")>0,"invalid");
           for(String sql:Schema.FINISH){continuing();db.execSQL(sql);}
+          if(number(db,"SELECT COUNT(*) FROM old.sqlite_master WHERE type='table' AND name='walk_geometry'")>0)
+            db.execSQL("INSERT INTO main.walk_geometry SELECT g.* FROM old.walk_geometry g JOIN main.walks w ON w.a=g.a AND w.b=g.b");
+          if(number(db,"SELECT COUNT(*) FROM old.sqlite_master WHERE type='table' AND name='rail_geometry'")>0)
+            db.execSQL("INSERT INTO main.rail_geometry SELECT g.* FROM old.rail_geometry g JOIN old.stops a ON a.id=g.a JOIN old.stops b ON b.id=g.b JOIN main.stops x ON x.id=a.id AND x.code=a.code AND x.lat=a.lat AND x.lon=a.lon JOIN main.stops y ON y.id=b.id AND y.code=b.code AND y.lat=b.lat AND y.lon=b.lon");
           check(number(db,"SELECT COUNT(DISTINCT stop) FROM main.visits")>=25000,"invalid");
           db.setTransactionSuccessful();
         }finally{db.endTransaction();}
@@ -204,7 +210,7 @@ public final class UpdatesPackage implements ReactPackage {
         check("ok".equals(scalar(db,"PRAGMA quick_check")),"invalid");
       }
       continuing();
-      String name="feed-"+hash+".db";File dest=new File(dir,name);
+      String name="feed2-"+hash+".db";File dest=new File(dir,name);
       check(temp.renameTo(dest),"storage");
       check(prefs.edit().putLong("checked",System.currentTimeMillis()).putLong("lastModified",modified)
           .putString("previous",current).putString("selected",name).commit(),"storage");

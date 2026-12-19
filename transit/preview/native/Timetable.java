@@ -20,6 +20,7 @@ public final class Timetable {
   private final Map<String,String> agencies = new HashMap<>();
   private final Set<String> stops = new HashSet<>(), routes = new HashSet<>();
   private final Map<String,Trip> trips = new HashMap<>();
+  private final Set<String> usedShapes = new HashSet<>();
   private final Map<String,Integer> patterns = new HashMap<>();
   private final Sink sink;
   private long first = Long.MAX_VALUE, last = Long.MIN_VALUE;
@@ -44,8 +45,8 @@ public final class Timetable {
     return BREAK.matcher(IGNORE.matcher(s.toLowerCase(Locale.ROOT)).replaceAll("")).replaceAll(" ").trim();
   }
   private static final class Trip {
-    final String route, head; final long days;
-    Trip(String r,String h,long d){route=r;head=h;days=d;}
+    final String route, head, shape; final long days;
+    Trip(String r,String h,long d,String s){route=r;head=h;days=d;shape=s;}
   }
   // CSV names may include escaped punctuation. Fail closed on unsupported or broken rows.
   static String[] split(String line) throws IOException {
@@ -153,7 +154,9 @@ public final class Timetable {
         Long days=masks.get(r.get("service_id"));check(days!=null);
         if(!pool.containsKey(head))pool.put(head,head);
         if(!pool.containsKey(route))pool.put(route,route);
-        check(trips.put(id,new Trip(pool.get(route),pool.get(head),days))==null);
+        String shape=r.optional("shape_id");
+        if(!pool.containsKey(shape))pool.put(shape,shape);
+        check(trips.put(id,new Trip(pool.get(route),pool.get(head),days,pool.get(shape)))==null);
       }
     }
   }
@@ -197,7 +200,64 @@ public final class Timetable {
       for(Visit e:events)sink.insert("visits",pattern,e.seq,e.stop,e.arr-start,e.dep-start,e.board,e.alight);
     }
     sink.insert("runs",pattern,start,t.days,id);
+    if(!t.shape.isEmpty()){usedShapes.add(t.shape);sink.insert("ride_shapes",id,t.shape);}
     accepted++;longest=Math.max(longest,end);
+  }
+  private static final class Pt {
+    final int seq;final double lat,lon;
+    Pt(int s,double a,double b){seq=s;lat=a;lon=b;}
+  }
+  private static void delta(StringBuilder out,int d) {
+    int v=d<0?~(d<<1):d<<1;
+    while(v>=32){out.append((char)(63+32+(v&31)));v>>=5;}
+    out.append((char)(63+v));
+  }
+  private void shape(String id,List<Pt> points)throws IOException{
+    if(id==null||points.size()<2)return;
+    points.sort(Comparator.comparingInt(p->p.seq));
+    for(int i=1;i<points.size();i++)if(points.get(i-1).seq>=points.get(i).seq)return;
+    BitSet keep=new BitSet();keep.set(0);keep.set(points.size()-1);
+    ArrayDeque<int[]> jobs=new ArrayDeque<>();jobs.add(new int[]{0,points.size()-1});
+    while(!jobs.isEmpty()){
+      int[] pair=jobs.pop();int a=pair[0],b=pair[1];
+      Pt first=points.get(a),last=points.get(b);
+      double dx=(last.lat-first.lat)*111195,dy=(last.lon-first.lon)*94000,den=dx*dx+dy*dy,best=25;
+      int at=-1;
+      for(int i=a+1;i<b;i++){
+        Pt p=points.get(i);double px=(p.lat-first.lat)*111195,py=(p.lon-first.lon)*94000;
+        double t=den>0?Math.max(0,Math.min(1,(px*dx+py*dy)/den)):0;
+        double dist=(px-t*dx)*(px-t*dx)+(py-t*dy)*(py-t*dy);
+        if(dist>best){best=dist;at=i;}
+      }
+      if(at>=0){keep.set(at);jobs.push(new int[]{a,at});jobs.push(new int[]{at,b});}
+    }
+    StringBuilder out=new StringBuilder();int lat=0,lon=0;
+    for(int i=keep.nextSetBit(0);i>=0;i=keep.nextSetBit(i+1)){
+      Pt p=points.get(i);int x=(int)Math.round(p.lat*100000),y=(int)Math.round(p.lon*100000);
+      delta(out,x-lat);delta(out,y-lon);lat=x;lon=y;
+    }
+    sink.insert("shape_geometry",id,out.toString());
+  }
+  private void geometry(ZipFile z)throws IOException {
+    if(z.getEntry("shapes.txt")==null||usedShapes.isEmpty())return;
+    try(Rows r=new Rows(z,"shapes")){
+      int key=r.index("shape_id"),seq=r.index("shape_pt_sequence"),lat=r.index("shape_pt_lat"),lon=r.index("shape_pt_lon");
+      String id=null;List<Pt> points=new ArrayList<>();Set<String> seen=new HashSet<>();int count=0;
+      while(r.next()){
+        String next=r.cells[key];
+        if(!next.equals(id)){
+          if(id!=null&&usedShapes.contains(id)&&seen.add(id))shape(id,points);
+          points.clear();id=next;
+        }
+        if(usedShapes.contains(id)){
+          double x=Double.parseDouble(r.cells[lat]),y=Double.parseDouble(r.cells[lon]);
+          check(Math.abs(x)<90&&Math.abs(y)<180&&points.size()<30000);
+          points.add(new Pt(Integer.parseInt(r.cells[seq]),x,y));
+        }
+        if(++count%100000==0)sink.progress(count);
+      }
+      if(id!=null&&usedShapes.contains(id)&&seen.add(id))shape(id,points);
+    }
   }
   public void compile(File file,String digest)throws IOException{
     try(ZipFile z=new ZipFile(file)){
@@ -226,6 +286,7 @@ public final class Timetable {
       }
       check(accepted>0 && (bad+trips.size())*50<=accepted);
       sink.insert("meta",iso.format(new Date(first)),iso.format(new Date(last)),digest,longest);
+      geometry(z);
     }
   }
 }

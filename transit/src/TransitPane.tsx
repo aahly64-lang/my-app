@@ -12,7 +12,7 @@ import {
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Feather from '@expo/vector-icons/Feather';
-import * as Location from 'expo-location';
+import { acquirePosition, PositionError, positionMessage } from './Position';
 import { useTheme, useThemedStyles } from '../../src/theme';
 import { styles } from './styles';
 import { ScheduleControl, type ScheduleSource } from './ScheduleControl';
@@ -963,28 +963,7 @@ export default function TransitPane({ db, active = true, source }: Props) {
     const token = request.current;
     locate(true);
     try {
-      const permission = await Location.requestForegroundPermissionsAsync();
-      if (token !== request.current) return;
-      if (!permission.granted) {
-        setSettings(permission.canAskAgain === false);
-        notify('אין הרשאת מיקום. אפשר לאפשר גישה בעת השימוש או להזין תחנה ידנית.');
-        return;
-      }
-      const enabled = await Location.hasServicesEnabledAsync();
-      if (token !== request.current) return;
-      if (!enabled) {
-        notify('שירותי המיקום כבויים. הפעילו מיקום בטלפון ונסו שוב, או בחרו תחנה ידנית.');
-        return;
-      }
-      let timeout: ReturnType<typeof setTimeout> | undefined;
-      const position = await Promise.race([
-        Location.getCurrentPositionAsync({
-          accuracy: asOrigin ? Location.Accuracy.High : Location.Accuracy.Balanced,
-        }),
-        new Promise<never>((_, reject) => {
-          timeout = setTimeout(() => reject(Error('Timeout')), 15000);
-        }),
-      ]).finally(() => clearTimeout(timeout));
+      const position = await acquirePosition(() => token === request.current);
       if (token !== request.current) return;
       const { latitude, longitude, accuracy } = position.coords;
       if (asOrigin) {
@@ -1011,8 +990,11 @@ export default function TransitPane({ db, active = true, source }: Props) {
       }
       const rows = await q.nearby(db, latitude, longitude);
       if (token === request.current) setLocal(rows);
-    } catch {
-      if (token === request.current) notify('המיקום לא זמין כרגע. אפשר לנסות שוב או לחפש ידנית.');
+    } catch (e) {
+      if (token === request.current) {
+        setSettings(e instanceof PositionError && (e.kind === 'settings' || e.kind === 'accuracy'));
+        notify(positionMessage(e));
+      }
     } finally {
       if (token === request.current) locate(false);
     }
@@ -1627,7 +1609,7 @@ export default function TransitPane({ db, active = true, source }: Props) {
       {meta && (
         <Text style={s.footer}>
           משרד התחבורה · שעון ישראל · עד {displayDate(meta.lastDay)}
-          {'\n'}הלוח אינו כולל עיכובים או ביטולים בזמן אמת.{'\n'}גרסת בדיקה 0.9.0
+          {'\n'}הלוח אינו כולל עיכובים או ביטולים בזמן אמת.{'\n'}גרסת בדיקה 0.10.0
         </Text>
       )}
       <Notices />

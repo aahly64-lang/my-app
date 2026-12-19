@@ -37,7 +37,7 @@ def replay(feed, old, target):
             with (folder/'out.tsv').open(encoding='utf8') as source:
                 for row in source:
                     table,*values=row.rstrip('\n').split('\t')
-                    assert table in ('stops','routes','patterns','visits','runs','meta')
+                    assert table in ('stops','routes','patterns','visits','runs','meta','ride_shapes','shape_geometry')
                     if table not in commands:
                         commands[table]='INSERT INTO main.'+table+' VALUES ('+','.join('?'*len(values))+')'
                     db.execute(commands[table],values)

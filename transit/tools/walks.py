@@ -93,7 +93,7 @@ def graph(filename):
     return links, coords
 
 
-def walk_index(stops, links, coords):
+def walk_index(stops, links, coords, with_paths=False):
     # A stop pin can be offset slightly from a sidewalk. Never create through-links
     # between nearby paths. Limit the offset at both ends and retain a warning flag.
     grid = defaultdict(list)
@@ -120,14 +120,16 @@ def walk_index(stops, links, coords):
     for ident, offsets in access.items():
         pin, plaza = stops[ident]
         best = {}
-        queue = [(d, False, d > 15, n) for d, n in offsets]
+        queue = [(d, False, d > 15, n, -1) for d, n in offsets]
         heapq.heapify(queue)
         seen = set()
+        previous = {}
         while queue:
-            length, stairs, offset, node = heapq.heappop(queue)
+            length, stairs, offset, node, parent = heapq.heappop(queue)
             if node in seen:
                 continue
             seen.add(node)
+            if with_paths: previous[node] = parent
             for other, extra in by_node.get(node, ()):
                 if other <= ident:
                     continue
@@ -146,15 +148,21 @@ def walk_index(stops, links, coords):
                     | (4 if (indoor or plaza) else 0)
                 )
                 pair = (math.ceil(length + extra), flags)
-                if other not in best or pair < best[other]:
-                    best[other] = pair
+                if other not in best or pair < best[other][:2]:
+                    best[other] = (*pair, node)
             for key, step, has_steps in links[node]:
                 if key not in seen and length + step <= 950:
                     heapq.heappush(
-                        queue, (length + step, stairs or has_steps, offset, key)
+                        queue, (length + step, stairs or has_steps, offset, key, node)
                     )
-        for target, (length, flags) in sorted(best.items()):
-            yield ident, target, length, flags
+        for target, (length, flags, node) in sorted(best.items()):
+            if with_paths:
+                coords_path=[]
+                while node!=-1:
+                    coords_path.append(coords[node]);node=previous[node]
+                yield ident,target,length,flags,list(reversed(coords_path))
+            else:
+                yield ident, target, length, flags
 
 
 def build(pbf, db, output):
