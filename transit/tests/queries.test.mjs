@@ -65,6 +65,48 @@ test('Direct routing and station transfer obey order, buffers and boarding', asy
   assert.equal(via[0].arrive, wed + 900);
   assert.deepEqual(await q.plan(tiny, m, '1', '4', tue + 60), []);
 });
+test('Six hours constrain first boarding only, including overnight changes', async () => {
+  const since = tue - 6 * 3600;
+  assert.deepEqual(await q.plan(tiny, m, '1', '3', since), []);
+  const [ride] = await q.plan(tiny, m, '1', '3', since + 1);
+  assert.equal(ride.trip, 't1');
+  assert.ok(ride.arrive > since + 1 + 6 * 3600);
+  const [via] = await q.plan(tiny, m, '1', '4', since + 1);
+  assert.equal(via.change.next.trip, 't3');
+  assert.ok(via.change.next.depart > since + 1 + 6 * 3600);
+});
+test('Merge across modes, keep different departures and sort on all five metrics', async () => {
+  const [a, b] = await q.getStops(tiny, ['1', '3']);
+  const [r1, r2] = await q.plan(tiny, m, a.id, b.id, tue);
+  const bus = q.asItinerary(a, b, r1);
+  const next = q.asItinerary(a, b, r2);
+  const train = q.asItinerary(a, b, {
+    ...r1,
+    mode: 2,
+    trip: 'different',
+    depart: tue + 120,
+    arrive: r1.arrive - 60,
+  });
+  const rows = q.mergeTrips([next, bus], [train, bus], tue);
+  assert.deepEqual(
+    rows.map((t) => t.key),
+    [bus.key, train.key, next.key],
+  );
+  assert.equal(q.sortTrips(rows, 'arrive')[0].key, train.key);
+  const [via] = await q.plan(tiny, m, '1', '4', tue);
+  const [end] = await q.getStops(tiny, ['4']);
+  const change = q.asItinerary(a, end, via);
+  const walk = q.itinerary(a, end, next.legs);
+  assert.equal(change.changes, 1);
+  assert.equal(change.walkCount, 0);
+  assert.ok(walk.walking > 0 && walk.walkCount === 1);
+  const all = [walk, change, ...rows];
+  for (const field of Object.keys(q.orders)) {
+    const sorted = q.sortTrips(all, field);
+    assert.ok(sorted.every((r, i) => !i || sorted[i - 1][field] <= r[field]));
+  }
+  assert.equal(all[0], walk);
+});
 test('Connections under five minutes and request-only stops are excluded', async () => {
   const d = new DatabaseSync(':memory:');
   try {
@@ -101,6 +143,15 @@ if (process.env.CHECK_MOT) {
     // First Sunday in range. Use a local morning independent of machine TZ.
     let t = epoch(meta.firstDay + 'T04:00:00Z');
     while (new Date(t * 1000).getUTCDay() !== 0) t += 86400;
+    const [jerusalem] = await q.findStops(real, '17118');
+    const [telaviv] = await q.findStops(real, '17038');
+    const { rows, warning } = await q.itineraries(real, meta, jerusalem, telaviv, t, true, 'none');
+    assert.equal(warning, '');
+    assert.ok(new Set(rows.filter((v) => v.legs[0].ride.mode === 2).map((v) => v.depart)).size > 6);
+    assert.ok(
+      rows.every((v, i) => v.depart >= t && v.depart < t + 21600 && (!i || v.depart >= rows[i - 1].depart)),
+    );
+    assert.equal(new Set(rows.map((v) => v.key)).size, rows.length);
     const rides = await q.departures(real, meta, a.id, t);
     const direct = await q.plan(real, meta, a.id, b.id, t, false);
     const changes = await q.plan(real, meta, a.id, c.id, t);
@@ -119,7 +170,10 @@ test('Nearby alternatives pair correct directions and permit drop-off-only desti
   const dest = { ...target, id: 'other-exit', lat: target.lat + 0.0006 };
   const choices = await q.nearbyDirect(tiny, m, origin, dest, tue - 300);
   assert.equal((await q.nearbyDirect(tiny, m, origin, dest, tue))[0].ride.depart, tue + 600);
-  assert.equal(choices.length, 1);
+  assert.deepEqual(
+    choices.map((s) => s.ride.trip),
+    ['t1', 't2'],
+  );
   const [choice] = choices;
   assert.equal(choice.start.code, source.code);
   assert.equal(choice.end.code, target.code);
@@ -281,6 +335,11 @@ test('Rail planning includes access and onward buses without requiring rail endp
     const [option] = await find(false, 'national');
     assert.deepEqual(
       option.legs.map((l) => l.ride.trip),
+      ['t2', 'night-train', 't3'],
+    );
+    const [late] = await q.railPlans(db, m, a, b, tue + 600 - 21599, false, 'none', 'national');
+    assert.deepEqual(
+      late.legs.map((l) => l.ride.trip),
       ['t2', 'night-train', 't3'],
     );
     assert.equal(q.clock(option.train.depart, tue), '00:20 · 06/01');

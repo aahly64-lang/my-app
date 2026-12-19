@@ -6,6 +6,7 @@ export interface Schedule {
   firstDay: string;
   lastDay: string;
   maxSeconds: number;
+  maxLeg?: number;
 }
 export interface Stop {
   id: string;
@@ -46,7 +47,7 @@ export interface Ride {
 export interface Journey extends Ride {
   arrive: number;
   endSeq: number;
-  change?: { name: string; code: string; at: number; next: Ride };
+  change?: { name: string; code: string; stop?: Platform; at: number; next: Ride };
 }
 export const now = () => Math.floor(Date.now() / 1000);
 export const normalize = (s: string) =>
@@ -90,7 +91,9 @@ export function inRange(meta: Schedule, t: number) {
   return key >= meta.firstDay && key <= meta.lastDay;
 }
 export async function metadata(db: Reader): Promise<Schedule> {
-  const [row] = await db.getAllAsync<Schedule>('SELECT firstDay,lastDay,maxSeconds FROM meta');
+  const [row] = await db.getAllAsync<Schedule>(
+    'SELECT firstDay,lastDay,maxSeconds,(SELECT max(max(arr,dep)) FROM visits) maxLeg FROM meta',
+  );
   if (
     !row ||
     !Number.isFinite(midnightUTC(row.firstDay)) ||
@@ -108,7 +111,7 @@ function span(meta: Schedule, t: number, hours: number) {
   const values: number[] = [];
   for (
     let date = Math.max(first, today - 86400);
-    date <= Math.min(today + 86400, midnightUTC(meta.lastDay));
+    date <= Math.min(today + Math.ceil(hours / 24) * 86400, midnightUTC(meta.lastDay));
     date += 86400
   ) {
     const start = anchor(date);
@@ -123,6 +126,15 @@ function span(meta: Schedule, t: number, hours: number) {
       ') ',
     values,
   };
+}
+// Bound only the FIRST boarding to [time, time + 6h). Derive enough calendar
+// coverage for subsequent legs from actual pattern offsets and transfer limits.
+export const departureWindow = 6 * 3600;
+function horizon(meta: Schedule, time: number, legs: number) {
+  const lastBoard = time + departureWindow - 1;
+  const leg = meta.maxLeg ?? meta.maxSeconds;
+  const finish = lastBoard + legs * leg + (legs - 1) * 2700;
+  return { lastBoard, finish, dates: span(meta, time, (finish - time) / 3600) };
 }
 function terms(q: string) {
   const word = normalize(q.slice(0, 100));
@@ -337,7 +349,7 @@ export async function departures(db: Reader, meta: Schedule, stop: string, time:
     ...dates.values,
     stop,
     time,
-    time + 21600,
+    time + departureWindow - 1,
     ...(route ? [route] : []),
   );
 }
@@ -353,9 +365,8 @@ export async function plan(
   transfers = true,
 ) {
   if (from === to) throw RangeError('Choose two different stops');
-  const dates = span(meta, time, 6);
+  const { dates, lastBoard, finish } = horizon(meta, time, 2);
   if (!dates.values.length) return [];
-  const latest = time + 21600;
   const direct = await db.getAllAsync<Journey>(
     dates.sql +
       'SELECT ' +
@@ -364,16 +375,18 @@ export async function plan(
       boarding +
       'JOIN visits b ON b.pattern=a.pattern AND b.seq>a.seq WHERE a.stop=? AND b.stop=? ' +
       'AND a.board=0 AND b.alight=0 AND d.base+u.start+a.dep BETWEEN ? AND ? ' +
-      'AND d.base+u.start+b.arr<=? ORDER BY arrive,depart DESC LIMIT 12',
+      'ORDER BY depart,arrive,u.trip',
     ...dates.values,
     from,
     to,
     time,
-    latest,
-    latest,
+    lastBoard,
   );
   if (!transfers) return direct;
   type Change = Journey & {
+    stopId: string;
+    lat: number;
+    lon: number;
     name: string;
     code: string;
     at: number;
@@ -407,7 +420,7 @@ export async function plan(
   FROM ends b JOIN visits y ON b.pattern=y.pattern AND b.seq>y.seq
   WHERE y.board=0 AND y.stop<>?
 )
-SELECT r.line,r.agency,r.mode,p.head,p.id pattern,a.trip,a.seq,a.depart,s.name,s.code,
+SELECT r.line,r.agency,r.mode,p.head,p.id pattern,a.trip,a.seq,a.depart,s.name,s.code,s.id stopId,s.lat,s.lon,
        a.base+x.arr AS at, b.endSeq,b.nextSeq,p2.id nextPattern,p2.head nextHead,
        r2.line nextLine,r2.agency nextAgency,r2.mode nextMode,b.trip nextTrip,b.nextDepart,b.arrive
 FROM starts a JOIN visits x ON x.pattern=a.pattern AND x.seq>a.seq
@@ -416,15 +429,15 @@ JOIN patterns p ON p.id=a.pattern JOIN routes r ON r.id=p.route
 JOIN patterns p2 ON p2.id=b.pattern JOIN routes r2 ON r2.id=p2.route
 JOIN stops s ON s.id=x.stop
 WHERE x.alight=0 AND x.stop<>? AND p.route<>p2.route
-ORDER BY b.arrive,a.depart DESC,b.nextDepart,a.trip,b.trip,x.seq LIMIT 100`,
+ORDER BY a.depart,b.arrive,b.nextDepart,a.trip,b.trip,x.seq LIMIT 1200`,
     ...dates.values,
     from,
     time,
-    latest,
+    lastBoard,
     to,
     to,
     time,
-    latest,
+    finish,
     to,
     from,
   );
@@ -439,6 +452,7 @@ ORDER BY b.arrive,a.depart DESC,b.nextDepart,a.trip,b.trip,x.seq LIMIT 100`,
       change: {
         name: v.name,
         code: v.code,
+        stop: { id: v.stopId, name: v.name, code: v.code, lat: v.lat, lon: v.lon },
         at: v.at,
         next: {
           trip: v.nextTrip,
@@ -453,9 +467,7 @@ ORDER BY b.arrive,a.depart DESC,b.nextDepart,a.trip,b.trip,x.seq LIMIT 100`,
       },
     });
   }
-  return results
-    .sort((a, b) => a.arrive - b.arrive || Number(!!a.change) - Number(!!b.change) || b.depart - a.depart)
-    .slice(0, 12);
+  return results.sort((a, b) => a.depart - b.depart || a.arrive - b.arrive);
 }
 
 export type Pace = 'normal' | 'slow' | 'none';
@@ -556,19 +568,18 @@ export async function nearbyDirect(
       slots(ends) +
       ') ' +
       'AND (a.stop<>? OR b.stop<>?) AND a.board=0 AND b.alight=0 ' +
-      'AND d.base+u.start+a.dep BETWEEN ? AND ? AND d.base+u.start+b.arr<=? ' +
-      'ORDER BY arrive,depart DESC,u.trip LIMIT 200',
+      'AND d.base+u.start+a.dep BETWEEN ? AND ? ' +
+      'ORDER BY depart,arrive,u.trip LIMIT 4000',
     ...dates.values,
     ...starts.map((s) => s.id),
     ...ends.map((s) => s.id),
     from.id,
     to.id,
     time,
-    time + 21600,
-    time + 21600,
+    time + departureWindow - 1,
   );
   const walk = await walkLookup(db, [from.id, to.id], pace);
-  const options: Suggestion[] = [];
+  const options = new Map<string, Suggestion>();
   for (const ride of rows) {
     const start = starts.find((s) => s.id === ride.startId)!;
     const end = ends.find((s) => s.id === ride.endId)!;
@@ -580,19 +591,17 @@ export async function nearbyDirect(
         accessTime(start.meters, approach, pace, from.current) + (ride.mode === 2 ? 600 : 0)
     )
       continue;
-    if (!options.some((v) => v.start.id === start.id && v.end.id === end.id))
-      options.push({ start, end, ride, approach, finish });
+    // Multiple platforms can serve the same trip. Keep its shortest approach,
+    // but never throw away the next service merely because it uses the same stops.
+    const prev = options.get(ride.trip);
+    if (!prev || start.meters + end.meters < prev.start.meters + prev.end.meters)
+      options.set(ride.trip, { start, end, ride, approach, finish });
   }
-  return options
-    .sort(
-      (a, b) =>
-        a.start.meters + a.end.meters - b.start.meters - b.end.meters || a.ride.arrive - b.ride.arrive,
-    )
-    .slice(0, 3);
+  return [...options.values()].sort((a, b) => a.ride.depart - b.ride.depart || a.ride.arrive - b.ride.arrive);
 }
 
 // Both platforms are explicit. A small straight-line gap does not prove a pedestrian connection.
-type Platform = Pick<Stop, 'id' | 'name' | 'code' | 'lat' | 'lon'>;
+export type Platform = Pick<Stop, 'id' | 'name' | 'code' | 'lat' | 'lon'>;
 export type Connection = Suggestion & {
   ride: Journey & { change: NonNullable<Journey['change']> };
   off: Platform;
@@ -613,9 +622,18 @@ export async function nearbyChanges(
   pace: Pace = 'normal',
 ): Promise<Connection[]> {
   if (pace === 'none') return [];
-  const dates = span(meta, time, 6);
+  const { dates, finish } = horizon(meta, time, 2);
   if (!dates.values.length || from.id === to.id) return [];
-  const { starts, ends, exits, entries, accessWalk } = await endpoints(db, dates, from, to, time, pace, true);
+  const { starts, ends, exits, entries, accessWalk } = await endpoints(
+    db,
+    dates,
+    from,
+    to,
+    time,
+    pace,
+    true,
+    finish,
+  );
   if (!exits.size || !entries.size) return [];
   // Cells are wider than 300 m across Israel. Only compare adjacent cells,
   // then test the actual distance and the two clocks at the interchange.
@@ -696,14 +714,9 @@ export async function nearbyChanges(
         }
       }
   }
-  const ranked = [...best.values()]
-    .sort((a, b) => a.option.ride.arrive - b.option.ride.arrive || a.score - b.score)
-    .map((v) => v.option);
-  // Keep an exact destination visible if several earlier trips stop nearby.
-  const exact = ranked.find((v) => v.end.id === to.id);
-  const shown = ranked.slice(0, 4);
-  if (exact && !shown.includes(exact)) shown[shown.length - 1] = exact;
-  return shown;
+  return [...best.values()]
+    .map((x) => x.option)
+    .sort((a, b) => a.ride.depart - b.ride.depart || a.ride.arrive - b.ride.arrive);
 }
 
 async function endpoints(
@@ -714,9 +727,9 @@ async function endpoints(
   time: number,
   pace: Pace,
   expand: boolean,
+  latest: number,
 ) {
   const radius = Math.min(300, Math.floor(metersBetween(from, to) / 3));
-  const latest = time + 21600;
   const accessWalk = await walkLookup(db, [from.id, to.id], pace);
   // Keep the explicitly selected platform even in dense stations. Fetch timings only
   // for trips active on the right service date and inside the six-hour horizon.
@@ -745,7 +758,7 @@ async function endpoints(
       ...dates.values,
       ...ids,
       time,
-      latest,
+      first ? time + departureWindow - 1 : latest,
     );
     const active = new Map<number, Service[]>();
     for (const run of services) {
@@ -837,11 +850,11 @@ export async function railPlans(
   pace: Pace = 'normal',
   kind: RailKind = 'all',
 ): Promise<RailOption[]> {
-  const dates = span(meta, time, 6);
+  const { dates, finish, lastBoard } = horizon(meta, time, direct ? 1 : 3);
   if (!dates.values.length || from.id === to.id) return [];
-  const last = time + 21600;
+  const last = direct ? finish : finish - (meta.maxLeg ?? meta.maxSeconds) - 2700;
   const [sides, stations] = await Promise.all([
-    endpoints(db, dates, from, to, time, pace, !direct),
+    endpoints(db, dates, from, to, time, pace, !direct, finish),
     db.getAllAsync<Platform>(
       "SELECT DISTINCT s.id,s.code,s.name,s.lat,s.lon FROM routes r JOIN patterns p ON p.route=r.id JOIN visits v ON v.pattern=p.id JOIN stops s ON s.id=v.stop WHERE r.mode IN(0,1,2) OR r.agency='כרמלית'",
     ),
@@ -977,6 +990,7 @@ export async function railPlans(
           if (b && (b.board.id === start.id || b.alight.id === start.id)) continue;
           const departure = a?.ride.depart ?? start.depart,
             arrival = b?.arrive ?? call.arrive;
+          if (departure > lastBoard) continue;
           const changes = Number(!!a) + Number(!!b);
           const score = arrival + changes * 240 + 0.25 * (match.cost + end.cost);
           if (best && best.score <= score) continue;
@@ -1003,43 +1017,16 @@ export async function railPlans(
     }
   }
   if (best) candidates.push(best);
-  const shown: RailOption[] = [];
   const seen = new Set<string>();
-  for (const c of candidates.sort(
-    (a, b) => a.arrival - b.arrival || a.score - b.score || b.departure - a.departure,
+  const shown: RailOption[] = [];
+  for (const { option } of candidates.sort(
+    (a, b) => a.departure - b.departure || a.arrival - b.arrival || a.score - b.score,
   )) {
-    const legs = c.option.legs;
-    const key = legs
-      .map((x, i) =>
-        legs.length === 3 && i === 1 ? x.ride.agency + '-' + x.ride.line : x.ride.trip + '@' + x.ride.depart,
-      )
-      .join('|');
-    if (
-      shown.some(
-        (prev) =>
-          prev.legs.length <= legs.length &&
-          prev.legs[0].ride.trip === legs[0].ride.trip &&
-          prev.legs[prev.legs.length - 1].arrive <= c.arrival &&
-          prev.legs[prev.legs.length - 1].alight.id === legs[legs.length - 1].alight.id,
-      )
-    )
-      continue;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    shown.push(c.option);
-    if (shown.length === 6) break;
-  }
-  // Frequent light rail departures should not displace every national option.
-  if (kind === 'all') {
-    for (const national of [true, false]) {
-      if (shown.some((o) => (o.train.mode === 2) === national)) continue;
-      const match = candidates.find((c) => (c.option.train.mode === 2) === national);
-      if (match) {
-        if (shown.length === 6) shown.pop();
-        shown.push(match.option);
-      }
+    const key = option.legs.map((l) => l.ride.trip + '@' + l.ride.depart).join('|');
+    if (!seen.has(key)) {
+      seen.add(key);
+      shown.push(option);
     }
-    shown.sort((a, b) => a.legs[a.legs.length - 1].arrive - b.legs[b.legs.length - 1].arrive);
   }
   return shown;
 }
@@ -1071,7 +1058,7 @@ export function callTimes(calls: Call[], ride: Ride) {
   const start = ride.depart - anchor.dep;
   return calls.map((c) => ({ arrive: start + c.arr, depart: start + c.dep }));
 }
-// Probe overlapping six-hour windows only on user request. Keep the original
+// Probe subsequent six-hour windows only on user request. Keep the original
 // date intact, including when a search crosses midnight or the feed expires.
 export async function laterRail(
   db: Reader,
@@ -1085,14 +1072,167 @@ export async function laterRail(
   active: () => boolean = () => true,
 ) {
   const horizon = time + 36 * 3600;
-  for (let hour = 3; hour <= 33; hour += 3) {
+  for (let hour = 6; hour <= 30; hour += 6) {
     const start = time + hour * 3600;
     if (!active() || !inRange(meta, start)) break;
     const plans = await railPlans(db, meta, from, to, start, direct, pace, kind);
     if (!active()) break;
     const available = plans.filter((p) => p.legs[0].ride.depart <= horizon);
-    const first = available.find((p) => p.train.mode === 2) ?? available[0];
+    const first = available[0];
     if (first) return first;
   }
   return null;
+}
+
+// Normalize every source before deduplication or sorting. A change of vehicle,
+// not a walking segment, increments the change count.
+export type TripOrder = 'depart' | 'arrive' | 'duration' | 'changes' | 'walking';
+export const orders: Record<TripOrder, string> = {
+  depart: 'שעת יציאה',
+  arrive: 'הגעה מוקדמת',
+  duration: 'משך הנסיעה',
+  changes: 'פחות החלפות',
+  walking: 'פחות הליכה',
+};
+export type Itinerary = {
+  key: string;
+  legs: RailLeg[];
+  finish?: Walk;
+  depart: number;
+  arrive: number;
+  duration: number;
+  changes: number;
+  walking: number;
+  walkCount: number;
+  walkMinutes?: number;
+};
+export function itinerary(from: Stop, to: Stop, legs: RailLeg[], finish?: Walk): Itinerary {
+  const first = legs[0],
+    last = legs[legs.length - 1];
+  const depart = first.ride.depart,
+    arrive = last.arrive;
+  let walking = 0,
+    walkCount = 0,
+    minutes = 0,
+    complete = true;
+  function segment(a: Platform, b: Platform, w?: Walk) {
+    if (a.id === b.id) return;
+    walkCount++;
+    walking += w?.meters ?? metersBetween(a, b);
+    if (w) minutes += w.minutes;
+    else complete = false;
+  }
+  legs.forEach((leg, i) => segment(i ? legs[i - 1].alight : from, leg.board, leg.before));
+  segment(last.alight, to, finish);
+  return {
+    key: legs.map((l) => l.ride.trip + '@' + l.ride.depart + ':' + l.board.id + '-' + l.alight.id).join('|'),
+    legs,
+    depart,
+    arrive,
+    finish,
+    duration: arrive - depart,
+    changes: legs.length - 1,
+    walking,
+    walkCount,
+    walkMinutes: complete ? minutes : undefined,
+  };
+}
+export function sortTrips(rows: Itinerary[], order: TripOrder) {
+  return [...rows].sort(
+    (a, b) =>
+      a[order] - b[order] ||
+      a.depart - b.depart ||
+      a.arrive - b.arrive ||
+      a.changes - b.changes ||
+      a.walking - b.walking ||
+      a.legs.reduce((n, l, i) => n || l.ride.depart - b.legs[i].ride.depart, 0) ||
+      a.key.localeCompare(b.key),
+  );
+}
+export function asItinerary(from: Stop, to: Stop, ride: Journey, near?: Suggestion, connection?: Connection) {
+  const board = near?.start ?? from,
+    alight = near?.end ?? to;
+  if (!ride.change)
+    return itinerary(
+      from,
+      to,
+      [{ board, alight, ride, arrive: ride.arrive, before: near?.approach }],
+      near?.finish,
+    );
+  const off = connection?.off ?? ride.change.stop;
+  if (!off) throw Error('Missing transfer platform');
+  return itinerary(
+    from,
+    to,
+    [
+      { ride, board, alight: off, arrive: ride.change.at, before: near?.approach },
+      {
+        ride: ride.change.next,
+        board: connection?.on ?? off,
+        alight,
+        arrive: ride.arrive,
+        before: connection?.transfer,
+      },
+    ],
+    near?.finish,
+  );
+}
+export function mergeTrips(regular: Itinerary[], rail: Itinerary[], time: number) {
+  const unique = new Map<string, Itinerary>();
+  for (const trip of [...regular, ...rail]) {
+    if (trip.depart < time || trip.depart >= time + departureWindow || trip.arrive < trip.depart) continue;
+    const prev = unique.get(trip.key);
+    if (!prev || prev.walking > trip.walking) unique.set(trip.key, trip);
+  }
+  // If the first vehicle itself reaches the same destination sooner, do
+  // not add a detour that gets off it, changes and doubles back.
+  const direct = new Map<string, number>();
+  const sameStart = (v: Itinerary) =>
+    v.legs[0].ride.trip + '@' + v.depart + '/' + v.legs[v.legs.length - 1].alight.id;
+  for (const v of unique.values()) if (!v.changes) direct.set(sameStart(v), v.arrive);
+  return sortTrips(
+    [...unique.values()].filter((v) => !v.changes || (direct.get(sameStart(v)) ?? Infinity) > v.arrive),
+    'depart',
+  );
+}
+export async function itineraries(
+  db: Reader,
+  meta: Schedule,
+  from: Stop,
+  to: Stop,
+  time: number,
+  direct = false,
+  pace: Pace = 'normal',
+  railOnly = false,
+  kind: RailKind = 'all',
+) {
+  const regular = async () => {
+    if (railOnly) return [];
+    const exact = from.current || to.current ? [] : await plan(db, meta, from.id, to.id, time, !direct);
+    if (exact.length) return exact.map((r) => asItinerary(from, to, r));
+    const nearby = await nearbyDirect(db, meta, from, to, time, pace);
+    if (nearby.length || direct) return nearby.map((s) => asItinerary(from, to, s.ride, s));
+    const connections = await nearbyChanges(db, meta, from, to, time, pace);
+    return connections.map((c) => asItinerary(from, to, c.ride, c, c));
+  };
+  const [standard, rail] = await Promise.allSettled([
+    regular(),
+    railPlans(db, meta, from, to, time, direct, pace, railOnly ? kind : 'all'),
+  ]);
+  if (rail.status === 'rejected' && (railOnly || standard.status === 'rejected')) throw rail.reason;
+  const rows = mergeTrips(
+    standard.status === 'fulfilled' ? standard.value : [],
+    rail.status === 'fulfilled' ? rail.value.map((o) => itinerary(from, to, o.legs, o.finish)) : [],
+    time,
+  );
+  return {
+    rows,
+    hasRail: rows.some((row) => row.legs.some((l) => isTrain(l.ride))),
+    warning:
+      rail.status === 'rejected'
+        ? 'חיפוש הרכבות נכשל. אפשר לנסות שוב.'
+        : standard.status === 'rejected'
+          ? 'חלק מהנסיעות לא נטענו. אפשר לנסות שוב.'
+          : '',
+  };
 }

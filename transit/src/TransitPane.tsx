@@ -17,7 +17,8 @@ import { useTheme, useThemedStyles } from '../../src/theme';
 import { styles } from './styles';
 import { DeparturePicker } from './DeparturePicker';
 import * as q from './queries';
-import type { Reader, Schedule, Stop, Route, Ride, Journey } from './queries';
+import type { Reader, Schedule, Stop, Route, Ride } from './queries';
+import { ItineraryCard } from './ItineraryCard';
 
 type Icon = React.ComponentProps<typeof Feather>['name'];
 type Props = { db: Reader; active?: boolean };
@@ -59,7 +60,7 @@ const stopText = (s: Stop) =>
     .join('  ·  ');
 const displayDate = (d: string) => d.split('-').reverse().join('/');
 const routeText = (name: string) => name.replace(/-\d+[^-]*$/, '').replace('<->', '  ←  ');
-function useRead<T>(load: () => Promise<T>, deps: React.DependencyList, delay = 0) {
+function useRead<T>(load: () => Promise<T>, deps: React.DependencyList, delay = 0, keepClock = false) {
   const [result, set] = useState<{ key?: React.DependencyList; value?: T; error?: boolean }>({});
   useEffect(() => {
     let current = true;
@@ -80,7 +81,9 @@ function useRead<T>(load: () => Promise<T>, deps: React.DependencyList, delay = 
     };
   }, deps);
   // Never show a result from a previous station, date, or direction.
-  return deps.every((v, i) => Object.is(v, result.key?.[i])) ? result : {};
+  return deps.every((v, i) => (keepClock && i === deps.length - 1) || Object.is(v, result.key?.[i]))
+    ? result
+    : {};
 }
 
 function Action({
@@ -159,329 +162,6 @@ function Message({ error, busy, empty }: { error?: boolean; busy: boolean; empty
   return empty ? <Text style={s.detail}>{empty}</Text> : null;
 }
 
-function JourneyCard({ item: r, time, open }: { item: Journey; time: number; open: (r: Ride) => void }) {
-  const s = useThemedStyles(styles);
-  const leg = (ride: Ride, end: number) => (
-    <Row
-      badge={serviceName(ride)}
-      title={towards(ride)}
-      sub={q.clock(ride.depart, time) + ' עד ' + q.clock(end, time) + '  ·  ' + agencyName(ride)}
-      onPress={() => open(ride)}
-    />
-  );
-  return (
-    <View style={s.card}>
-      <View style={s.between}>
-        <Text style={s.title}>
-          {r.change ? 'החלפה אחת' : 'נסיעה ישירה'} · {Math.ceil((r.arrive - r.depart) / 60)} דק׳
-        </Text>
-        <Text style={s.highlight}>הגעה {q.clock(r.arrive, time)}</Text>
-      </View>
-      {leg(r, r.change?.at ?? r.arrive)}
-      {r.change && (
-        <>
-          <View style={s.transfer}>
-            <Text style={s.small}>
-              החלפה באותה תחנה · {Math.floor((r.change.next.depart - r.change.at) / 60)} דק׳ המתנה
-            </Text>
-            <Text style={s.title}>
-              {r.change.name} · {r.change.code}
-            </Text>
-          </View>
-          {leg(r.change.next, r.arrive)}
-        </>
-      )}
-    </View>
-  );
-}
-
-type Pin = PickPoint & { name: string; code: string; current?: boolean };
-type PickPoint = { lat: number; lon: number };
-function WalkingStage({
-  a,
-  b,
-  walk,
-  role,
-  between,
-  train = false,
-}: {
-  a: Pin;
-  b: Pin;
-  walk?: q.Walk;
-  role: 'start' | 'change' | 'end';
-  between?: number;
-  train?: boolean;
-}) {
-  const s = useThemedStyles(styles),
-    c = useTheme();
-  const [failed, fail] = useState(false);
-  const air = q.metersBetween(a, b);
-  const usesLocation = a.current || b.current;
-  const waiting = between != null && walk ? Math.max(0, between - walk.minutes) : null;
-  const purpose = role === 'start' ? 'הליכה לתחנת העלייה' : role === 'end' ? 'הליכה עד היעד' : 'הליכה להחלפה';
-  async function show() {
-    fail(false);
-    try {
-      await Linking.openURL(q.walkingUrl(a, b));
-    } catch {
-      fail(true);
-    }
-  }
-  return (
-    <View style={s.walk}>
-      <View style={s.between}>
-        <View style={s.strip}>
-          <Feather name="navigation" size={16} color={c.accentText} />
-          <Text style={s.highlight}>{purpose}</Text>
-        </View>
-        {walk && <Text style={s.time}>כ־{walk.minutes} דק׳</Text>}
-      </View>
-      {role === 'change' && (
-        <Text style={s.title}>
-          אל {b.name} · {b.code}
-        </Text>
-      )}
-      {walk ? (
-        <Text style={s.detail}>
-          כ־{walk.meters} מ׳{' '}
-          {walk.plaza
-            ? b.code === '4170' || b.code === '6109'
-              ? 'עד הרחבה ברחוב יפו'
-              : 'מרחבת התחנה ברחוב יפו'
-            : 'לפי שבילים במפה'}
-          {walk.stairs ? ' · כולל מדרגות' : ''}
-          {walk.offset ? ' · חיבור משוער לשביל' : ''}
-        </Text>
-      ) : (
-        <Text style={s.detail}>
-          {air > 0 ? air + ' מ׳ בקו אווירי · ' : ''}יש לבדוק במפות את דרך ההליכה ואת משכה
-        </Text>
-      )}
-      {between != null && (
-        <Text style={s.detail}>
-          {between} דק׳ בין הנסיעות
-          {waiting != null ? ' · כ־' + waiting + ' דק׳ נותרות להגעה לרציף ולהמתנה' : ''}
-        </Text>
-      )}
-      {walk && <Text style={s.small}>© OpenStreetMap contributors · ODbL</Text>}
-      {walk?.plaza && (
-        <Text style={s.small}>
-          זמן ההליכה כולל את הקטע החיצוני בלבד. בתוך התחנה יש להמשיך לפי השילוט ולבדוק את הרציף.
-        </Text>
-      )}
-      {train && <Text style={s.small}>יש להוסיף זמן למעבר בתוך תחנת הרכבת ולבדיקת הרציף.</Text>}
-      <Pressable
-        accessibilityRole="link"
-        accessibilityLabel={
-          usesLocation
-            ? 'פתיחת Google Maps עם המיקום שלי'
-            : 'מסלול הליכה ב־Google Maps מתחנה ' + a.code + ' לתחנה ' + b.code
-        }
-        onPress={show}
-        style={({ pressed }) => [s.walkButton, pressed && s.pressed]}
-      >
-        <Feather name="map" size={17} color={c.onAccentSoft} />
-        <Text style={s.walkLabel}>
-          {usesLocation ? 'פתיחת Google Maps עם המיקום שלי' : 'מסלול הליכה ב־Google Maps'}
-        </Text>
-        <Feather name="external-link" size={14} color={c.onAccentSoft} />
-      </Pressable>
-      {failed && (
-        <Text accessibilityRole="alert" style={s.warning}>
-          לא ניתן לפתוח מפות. אפשר לחפש ידנית את {b.name} ({b.code}).
-        </Text>
-      )}
-    </View>
-  );
-}
-
-function ConnectionCard({
-  option,
-  from,
-  to,
-  time,
-  open,
-}: {
-  option: q.Connection;
-  from: Stop;
-  to: Stop;
-  time: number;
-  open: (ride: Ride) => void;
-}) {
-  const s = useThemedStyles(styles);
-  const { start, end, off, on, ride } = option;
-  const { at, next } = ride.change;
-  const minutes = Math.floor((next.depart - at) / 60);
-  const place = (v: { name: string; code: string }) => v.name + (v.code ? ' · ' + v.code : '');
-  return (
-    <View style={s.card}>
-      <View style={s.between}>
-        <Text style={s.title}>יציאה {q.clock(ride.depart, time)}</Text>
-        <Text style={s.highlight}>הגעה {q.clock(ride.arrive, time)}</Text>
-      </View>
-      {start.id !== from.id && <WalkingStage a={from} b={start} walk={option.approach} role="start" />}
-      <Text style={s.small}>
-        {start.id === from.id ? 'עלייה במוצא שבחרת' : 'עלייה בתחנה סמוכה'} · {agencyName(ride)}
-      </Text>
-      <Row
-        badge={serviceName(ride)}
-        title={place(start)}
-        sub={q.clock(ride.depart, time) + ' · ' + towards(ride)}
-        onPress={() => open(ride)}
-      />
-      <View style={s.transfer}>
-        <Text style={s.small}>ירידה ב־{q.clock(at, time)}</Text>
-        <Text style={s.title}>{place(off)}</Text>
-        {on.id === off.id && <Text style={s.detail}>החלפה באותה תחנה · {minutes} דק׳ המתנה</Text>}
-      </View>
-      {on.id !== off.id && (
-        <WalkingStage
-          a={off}
-          b={on}
-          walk={option.transfer}
-          role="change"
-          between={minutes}
-          train={ride.mode === 2 || next.mode === 2}
-        />
-      )}
-      <Text style={s.small}>עלייה לקו ההמשך · {agencyName(next)}</Text>
-      <Row
-        badge={serviceName(next)}
-        title={place(on)}
-        sub={q.clock(next.depart, time) + ' · ' + towards(next)}
-        onPress={() => open(next)}
-      />
-      <Text style={s.small}>{end.id === to.id ? 'ירידה ביעד שבחרת' : 'ירידה בתחנה סמוכה'}</Text>
-      <Text style={s.title}>{place(end)}</Text>
-      {end.id !== to.id && <WalkingStage a={end} b={to} walk={option.finish} role="end" />}
-    </View>
-  );
-}
-
-const railLabel = (r: Ride) =>
-  r.mode === 2 ? 'רכבת ' + r.line : r.agency === 'כרמלית' ? 'כרמלית' : 'רכבת קלה ' + r.line;
-function RailCard({
-  option,
-  from,
-  to,
-  time,
-  open,
-}: {
-  option: q.RailOption;
-  from: Stop;
-  to: Stop;
-  time: number;
-  open: (ride: Ride) => void;
-}) {
-  const s = useThemedStyles(styles);
-  const [show, expand] = useState(false);
-  const { legs, train, trainArrival } = option;
-  const first = legs[0],
-    last = legs[legs.length - 1],
-    trainLeg = legs.find((l) => l.ride === train)!;
-  const place = (p: Pin) => p.name + (p.code ? ' · ' + p.code : '');
-  const title = (r: Ride) => (q.isTrain(r) ? railLabel(r) : 'קו ' + r.line);
-  const startElsewhere = first.board.id !== from.id;
-  const endElsewhere = last.alight.id !== to.id;
-  return (
-    <View style={s.card}>
-      <View style={s.between}>
-        <Text style={s.time}>יציאה {q.clock(first.ride.depart, time)}</Text>
-        <Text style={s.highlight}>הגעה {q.clock(last.arrive, time)}</Text>
-      </View>
-      <Text style={s.detail}>
-        {Math.ceil((last.arrive - first.ride.depart) / 60)} דק׳ ·{' '}
-        {['נסיעה ישירה', 'החלפה אחת', 'שתי החלפות'][legs.length - 1]}
-      </Text>
-      <Text style={s.title}>{legs.map((l) => title(l.ride)).join('  ←  ')}</Text>
-      <View style={s.transfer}>
-        <Text style={s.highlight}>
-          {railLabel(train)} · {towards(train)}
-        </Text>
-        <Text style={s.title}>
-          {q.clock(train.depart, time)} · {trainLeg.board.name}
-        </Text>
-        <Text style={s.title}>
-          {q.clock(trainArrival, time)} · {trainLeg.alight.name}
-        </Text>
-      </View>
-      {startElsewhere && (
-        <Text style={s.detail}>
-          עלייה בתחנה סמוכה · {place(first.board)}
-          {from.current ? ' · ' + q.metersBetween(from, first.board) + ' מ׳ בקו אווירי' : ''}
-        </Text>
-      )}
-      {endElsewhere && <Text style={s.detail}>ירידה בתחנה סמוכה · {place(last.alight)}</Text>}
-      <View style={s.wrap}>
-        <Action
-          label={show ? 'סגירת פרטים' : 'פירוט המסלול'}
-          icon={show ? 'chevron-up' : 'chevron-down'}
-          onPress={() => expand(!show)}
-          on={show}
-        />
-        <Action label="זמני הרכבת" icon="clock" onPress={() => open(train)} />
-      </View>
-      {show && (
-        <>
-          {startElsewhere && (
-            <WalkingStage
-              a={from}
-              b={first.board}
-              role="start"
-              walk={first.before}
-              train={first.ride.mode === 2}
-            />
-          )}
-          {legs.map((leg, i) => {
-            const prev = legs[i - 1];
-            const wait = prev ? Math.floor((leg.ride.depart - prev.arrive) / 60) : 0;
-            return (
-              <View key={leg.ride.trip + '-' + i} style={s.section}>
-                {prev &&
-                  (prev.alight.id === leg.board.id ? (
-                    <Text style={s.highlight}>החלפה באותה תחנה · {wait} דק׳</Text>
-                  ) : (
-                    <WalkingStage
-                      a={prev.alight}
-                      b={leg.board}
-                      walk={leg.before}
-                      between={wait}
-                      role="change"
-                      train={prev.ride.mode === 2 || leg.ride.mode === 2}
-                    />
-                  ))}
-                <Row
-                  badge={serviceName(leg.ride)}
-                  title={agencyName(leg.ride) + ' · ' + towards(leg.ride)}
-                  sub={
-                    q.clock(leg.ride.depart, time) +
-                    ' · עלייה · ' +
-                    place(leg.board) +
-                    '\n' +
-                    q.clock(leg.arrive, time) +
-                    ' · ירידה · ' +
-                    place(leg.alight)
-                  }
-                  onPress={() => open(leg.ride)}
-                />
-              </View>
-            );
-          })}
-          {endElsewhere && (
-            <WalkingStage
-              a={last.alight}
-              b={to}
-              role="end"
-              walk={option.finish}
-              train={last.ride.mode === 2}
-            />
-          )}
-        </>
-      )}
-    </View>
-  );
-}
-
 function LaterRail({
   db,
   meta,
@@ -530,14 +210,20 @@ function LaterRail({
       active = false;
     };
   }, [busy, db, meta, from, to, time, pace, direct, kind]);
-  if (!q.inRange(meta, time + 3 * 3600) || (!visible && !option && !busy)) return null;
+  if (!q.inRange(meta, time + q.departureWindow) || (!visible && !option && !busy)) return null;
   if (option) {
     const tripStart = option.legs[0].ride.depart;
     if (tripStart <= time) return null;
     return (
       <View style={s.section}>
         <Text style={s.highlight}>מועד מאוחר יותר · {displayDate(q.localDay(tripStart))}</Text>
-        <RailCard option={option} from={from} to={to} time={tripStart} open={open} />
+        <ItineraryCard
+          trip={q.itinerary(from, to, option.legs, option.finish)}
+          from={from}
+          to={to}
+          time={tripStart}
+          open={open}
+        />
       </View>
     );
   }
@@ -558,97 +244,6 @@ function LaterRail({
           }}
         />
       )}
-    </View>
-  );
-}
-
-function RailResults({
-  db,
-  meta,
-  time,
-  from,
-  to,
-  open,
-  direct,
-  pace,
-  kind,
-  chooseKind,
-  chosen,
-}: {
-  db: Reader;
-  meta: Schedule;
-  time: number;
-  from: Stop;
-  to: Stop;
-  open: (ride: Ride) => void;
-  direct: boolean;
-  pace: q.Pace;
-  kind: q.RailKind;
-  chooseKind: (kind: q.RailKind) => void;
-  chosen?: number;
-}) {
-  const s = useThemedStyles(styles);
-  const result = useRead(
-    () => q.railPlans(db, meta, from, to, time, direct, pace, kind),
-    [db, meta, from, to, time, direct, pace, kind],
-  );
-  return (
-    <View style={s.section}>
-      <Text style={s.heading}>מסלולים עם רכבת</Text>
-      <View style={s.wrap}>
-        {(
-          [
-            ['all', 'הכול'],
-            ['national', 'רכבת ישראל'],
-            ['urban', 'רכבת עירונית'],
-          ] as const
-        ).map(([key, label]) => (
-          <Action key={key} label={label} on={kind === key} onPress={() => chooseKind(key)} />
-        ))}
-      </View>
-      <Text style={s.detail}>
-        {direct ? 'נסיעות ישירות בלבד.' : 'עד שתי החלפות, עד 45 דק׳ לכל החלפה.'} הגעה לתחנת הירידה בתוך שש
-        שעות. הזמנים לפי הלוח המתוכנן.
-      </Text>
-      <Message
-        error={result.error}
-        busy={!result.value}
-        empty={result.value?.length === 0 ? 'לא נמצא מסלול עם רכבת בתנאים שנבחרו.' : ''}
-      />
-      {result.value?.length === 0 && (
-        <Text style={s.detail}>
-          {direct
-            ? 'כדי לשלב אוטובוסים, בטלו את ״ישיר בלבד״.'
-            : pace === 'none'
-              ? 'כדי לעבור בין תחנות, אפשרו הליכה.'
-              : 'אפשר לבחור שעה אחרת או לחזור לכל המסלולים.'}
-        </Text>
-      )}
-      {
-        <LaterRail
-          visible={result.value?.length === 0}
-          key={[chosen, kind, pace, direct, from.id, to.id].join('/')}
-          db={db}
-          meta={meta}
-          from={from}
-          to={to}
-          time={time}
-          pace={pace}
-          direct={direct}
-          kind={kind}
-          open={open}
-        />
-      }
-      {result.value?.map((option) => (
-        <RailCard
-          key={option.legs.map((l) => l.ride.trip + '@' + l.ride.depart).join('/')}
-          option={option}
-          from={from}
-          to={to}
-          time={time}
-          open={open}
-        />
-      ))}
     </View>
   );
 }
@@ -788,191 +383,33 @@ function RouteStops({
   );
 }
 
-function ScheduleResults({
+function Departures({
   db,
   meta,
-  time,
   from,
-  to,
+  time,
   open,
-  direct,
-  pace,
-  useStops,
-  railList,
-  chosen,
 }: {
   db: Reader;
   meta: Schedule;
-  time: number;
   from: Stop;
-  to?: Stop;
-  open: (ride: Ride) => void;
-  direct: boolean;
-  pace: q.Pace;
-  useStops: (start: Stop, end: Stop) => void;
-  railList: () => void;
-  chosen?: number;
+  time: number;
+  open: (r: Ride) => void;
 }) {
   const s = useThemedStyles(styles);
-  const list = useRead(async () => {
-    if (!to) return { departures: await q.departures(db, meta, from.id, time) };
-    const trips = from.current || to.current ? [] : await q.plan(db, meta, from.id, to.id, time, !direct);
-    const alternatives = trips.length ? [] : await q.nearbyDirect(db, meta, from, to, time, pace);
-    const connections =
-      direct || trips.length || alternatives.length
-        ? []
-        : await q.nearbyChanges(db, meta, from, to, time, pace);
-    return { trips, alternatives, connections };
-  }, [db, meta, time, from, to, direct, pace]);
-  // A fast bus itinerary must never suppress a rail search in the default view.
-  const rail = useRead(
-    () => (to ? q.railPlans(db, meta, from, to, time, direct, pace, 'all') : Promise.resolve([])),
-    [db, meta, time, from, to, direct, pace],
-  );
-  const preview = rail.value?.find((o) => o.train.mode === 2) ?? rail.value?.[0];
-  const { departures } = list.value ?? {};
-  const sameTrip = (r: Journey) =>
-    !!preview &&
-    preview.legs.length === (r.change ? 2 : 1) &&
-    preview.legs[0].ride.trip === r.trip &&
-    preview.legs[0].ride.depart === r.depart &&
-    (!r.change || preview.legs[1].ride.trip === r.change.next.trip);
-  const trips = list.value?.trips?.filter((r) => !sameTrip(r));
-  const alternatives = list.value?.alternatives?.filter((o) => !sameTrip(o.ride));
-  const connections = list.value?.connections?.filter((o) => !sameTrip(o.ride));
-  const showEmpty =
-    !!to && !preview && !!rail.value && trips?.length === 0 && !alternatives?.length && !connections?.length;
+  const result = useRead(() => q.departures(db, meta, from.id, time), [db, meta, from.id, time]);
   return (
     <View style={s.section}>
-      {to && (
-        <>
-          {preview ? (
-            <View style={s.section}>
-              <View style={s.between}>
-                <Text style={s.heading}>אפשרות עם רכבת</Text>
-                <Action label="כל הרכבות" icon="chevron-left" onPress={railList} />
-              </View>
-              <RailCard
-                key={preview.legs.map((l) => l.ride.trip + '@' + l.ride.depart).join('/')}
-                option={preview}
-                from={from}
-                to={to}
-                time={time}
-                open={open}
-              />
-            </View>
-          ) : rail.error ? (
-            <Text style={s.warning}>חיפוש הרכבות נכשל. אפשר לנסות שוב ב״עם רכבת״.</Text>
-          ) : !rail.value ? (
-            <Text style={s.detail}>מחפש גם מסלולים עם רכבת…</Text>
-          ) : (
-            <Text style={s.detail}>
-              {direct
-                ? 'לא נמצאה רכבת ישירה. כדי לשלב אוטובוסים, בטלו את ״ישיר בלבד״.'
-                : pace === 'none'
-                  ? 'לא נמצאה רכבת ללא מעבר רגלי. אפשר לשנות את הגדרות ההליכה.'
-                  : 'לא נמצא מסלול עם רכבת שמסתיים בתוך שש שעות. אפשר לשנות את שעת היציאה או את היום.'}
-            </Text>
-          )}
-          {
-            <LaterRail
-              visible={rail.value?.length === 0}
-              key={[chosen, pace, direct, from.id, to.id].join('/')}
-              db={db}
-              meta={meta}
-              from={from}
-              to={to}
-              time={time}
-              pace={pace}
-              direct={direct}
-              open={open}
-            />
-          }
-        </>
-      )}
-      {(!preview || !!trips?.length || !!alternatives?.length || !!connections?.length) && (
-        <>
-          <Text style={s.heading}>
-            {to ? (preview ? 'אפשרויות נוספות' : 'אפשרויות לפי שעת הגעה') : 'יציאות מתוכננות'}
-          </Text>
-          <Text style={s.detail}>
-            {to ? 'שעת ההגעה היא לתחנת הירידה. מוצגות נסיעות שמסתיימות בתוך שש שעות.' : 'בשש השעות הקרובות.'}
-          </Text>
-        </>
-      )}
+      <Text style={s.heading}>יציאות מתוכננות</Text>
+      <Text style={s.detail}>בשש השעות הקרובות</Text>
       <Message
-        error={list.error}
-        busy={!list.value}
-        empty={
-          showEmpty
-            ? direct
-              ? 'אין נסיעה ישירה בין התחנות שבחרת בטווח הזה.'
-              : 'אין מסלול מתאים בין התחנות שבחרת בטווח הזה.'
-            : departures?.length === 0
-              ? 'אין יציאות מהתחנה בשש השעות הקרובות. אפשר לבחור שעה אחרת.'
-              : ''
-        }
+        error={result.error}
+        busy={!result.value}
+        empty={result.value?.length === 0 ? 'אין יציאות מהתחנה בשש השעות הקרובות. אפשר לבחור שעה אחרת.' : ''}
       />
-      {!!alternatives?.length && (
-        <>
-          <Text style={s.heading}>נסיעות ישירות מתחנות סמוכות</Text>
-          <Text style={s.detail}>שעת ההגעה היא לתחנת הירידה. בדקו את דרך ההליכה במפות.</Text>
-          {alternatives.map(({ start, end, ride, approach, finish }) => (
-            <View key={start.id + '-' + end.id} style={s.card}>
-              <View style={s.between}>
-                <View style={s.badge}>
-                  <Text style={s.badgeText}>{serviceName(ride)}</Text>
-                </View>
-                <Text style={s.title}>יציאה {q.clock(ride.depart, time)}</Text>
-                <Text style={s.highlight}>הגעה {q.clock(ride.arrive, time)}</Text>
-              </View>
-              <Text style={s.detail}>
-                {agencyName(ride)} · {towards(ride)}
-              </Text>
-              {start.id !== from.id && <WalkingStage a={from} b={start} walk={approach} role="start" />}
-              <Text style={s.title}>
-                עלייה · {start.name} · {start.code}
-              </Text>
-              <Text style={s.title}>
-                ירידה · {end.name} · {end.code}
-              </Text>
-              {to && end.id !== to.id && <WalkingStage a={end} b={to} walk={finish} role="end" />}
-              <Action label="בחירת התחנות האלה" icon="check" on onPress={() => useStops(start, end)} />
-            </View>
-          ))}
-        </>
-      )}
-      {!!connections?.length && to && (
-        <>
-          <Text style={s.heading}>החלפה אחת · תחנות סמוכות</Text>
-          <Text style={s.detail}>
-            זמן ההליכה משוער. יש לוודא שהמעבר אפשרי ושנשאר זמן להגיע לרציף. שעת ההגעה היא לתחנת הירידה.
-          </Text>
-          {connections.map((option) => (
-            <ConnectionCard
-              key={option.ride.change.next.trip + '-' + option.ride.arrive}
-              option={option}
-              from={from}
-              to={to}
-              time={time}
-              open={open}
-            />
-          ))}
-        </>
-      )}
-      {showEmpty && (
-        <Text style={s.detail}>
-          {pace === 'none'
-            ? 'אפשר לאפשר הליכה בין תחנות או לשנות את השעה.'
-            : direct
-              ? 'אפשר לבטל את הסינון ״ישיר בלבד״ או לשנות את שעת היציאה.'
-              : 'אפשר לנסות שעת יציאה אחרת או תחנה בכיוון ההפוך.'}
-        </Text>
-      )}
-      {trips?.map((r, i) => <JourneyCard key={i} item={r} time={time} open={open} />)}
-      {!!departures?.length && (
+      {!!result.value?.length && (
         <View style={s.card}>
-          {departures.map((r, i) => (
+          {result.value.map((r, i) => (
             <Row
               key={i}
               title={towards(r)}
@@ -983,6 +420,211 @@ function ScheduleResults({
             />
           ))}
         </View>
+      )}
+    </View>
+  );
+}
+
+function TripResults({
+  db,
+  meta,
+  from,
+  to,
+  time,
+  chosen,
+  open,
+  direct,
+  pace,
+  kind,
+  railOnly,
+  useStops,
+  order,
+  changeOrder,
+  filter,
+  changeDirect,
+}: {
+  db: Reader;
+  meta: Schedule;
+  from: Stop;
+  to: Stop;
+  time: number;
+  chosen?: number;
+  open: (r: Ride) => void;
+  direct: boolean;
+  pace: q.Pace;
+  kind: q.RailKind;
+  railOnly: boolean;
+  useStops: (a: Stop, b: Stop) => void;
+  order: q.TripOrder;
+  changeOrder: (v: q.TripOrder) => void;
+  filter: (v: q.RailKind | null) => void;
+  changeDirect: () => void;
+}) {
+  const s = useThemedStyles(styles),
+    c = useTheme();
+  const [menu, setMenu] = useState<'order' | 'filter' | null>(null);
+  const [limit, setLimit] = useState(12);
+  useEffect(() => {
+    setLimit(12);
+    setMenu(null);
+  }, [order, chosen, from, to, direct, pace, kind, railOnly]);
+  const result = useRead(
+    () => q.itineraries(db, meta, from, to, time, direct, pace, railOnly, kind),
+    [db, meta, from, to, direct, pace, railOnly, kind, chosen, time],
+    0,
+    chosen === undefined,
+  );
+  const rows = React.useMemo(
+    () =>
+      q.sortTrips(
+        (result.value?.rows ?? []).filter((t) => t.depart >= time),
+        order,
+      ),
+    [result.value, time, order],
+  );
+  const filters: [q.RailKind | null, string][] = [
+    [null, 'כל המסלולים'],
+    ['all', 'עם רכבת'],
+    ['national', 'רכבת ישראל'],
+    ['urban', 'רכבת עירונית'],
+  ];
+  const currentFilter = filters.find(([key]) => key === (railOnly ? kind : null))![1];
+  const hasRail = rows.some((t) => t.legs.some((l) => q.isTrain(l.ride)));
+  const end = q.clock(time + q.departureWindow, time);
+  return (
+    <View style={s.section}>
+      <View style={s.toolbar}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="סינון מסלולים"
+          accessibilityState={{ expanded: menu === 'filter' }}
+          onPress={() => setMenu(menu === 'filter' ? null : 'filter')}
+          style={[s.tool, (railOnly || direct || menu === 'filter') && s.selected]}
+        >
+          <Feather name="sliders" size={15} color={c.text} />
+          <Text style={s.toolText}>
+            {currentFilter}
+            {direct ? ' · ישיר' : ''}
+          </Text>
+          <Feather name="chevron-down" size={14} color={c.muted} />
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="מיון מסלולים"
+          accessibilityState={{ expanded: menu === 'order' }}
+          onPress={() => setMenu(menu === 'order' ? null : 'order')}
+          style={[s.tool, menu === 'order' && s.selected]}
+        >
+          <Feather name="bar-chart-2" size={15} color={c.text} />
+          <Text style={s.toolText}>{q.orders[order]}</Text>
+          <Feather name="chevron-down" size={14} color={c.muted} />
+        </Pressable>
+      </View>
+      {menu === 'order' && (
+        <View style={s.card}>
+          <Text style={s.title}>מיון מסלולים</Text>
+          <View style={s.wrap}>
+            {(Object.keys(q.orders) as q.TripOrder[]).map((k) => (
+              <Action
+                key={k}
+                on={order === k}
+                label={q.orders[k]}
+                onPress={() => {
+                  changeOrder(k);
+                  setMenu(null);
+                }}
+              />
+            ))}
+          </View>
+          <Text style={s.small}>
+            משך הנסיעה נמדד מהעלייה הראשונה עד הירידה האחרונה. מיון לפי הליכה משתמש במרחק בקו אווירי כשאין
+            נתוני שביל.
+          </Text>
+        </View>
+      )}
+      {menu === 'filter' && (
+        <View style={s.card}>
+          <Text style={s.title}>סינון מסלולים</Text>
+          <View style={s.wrap}>
+            {filters.map(([k, label]) => (
+              <Action
+                key={label}
+                label={label}
+                on={currentFilter === label}
+                onPress={() => {
+                  filter(k);
+                  setMenu(null);
+                }}
+              />
+            ))}
+            <Action
+              label="ישיר בלבד"
+              icon={direct ? 'check-square' : 'square'}
+              on={direct}
+              onPress={changeDirect}
+            />
+          </View>
+        </View>
+      )}
+      {result.value && (
+        <Text style={s.subhead}>
+          {rows.length ? rows.length + ' מסלולים · ' : ''}יציאות מ־{q.clock(time)} עד {end}
+        </Text>
+      )}
+      <Message error={result.error} busy={!result.value} />
+      {!!result.value?.warning && <Text style={s.warning}>{result.value.warning}</Text>}
+      {result.value && !rows.length && (
+        <Text style={s.detail}>
+          {direct
+            ? 'אין נסיעה ישירה. אפשר לבטל את ״ישיר בלבד״.'
+            : pace === 'none'
+              ? 'אפשר לאפשר הליכה בין תחנות או לשנות את השעה.'
+              : railOnly
+                ? 'לא נמצא מסלול עם רכבת בתנאים שנבחרו.'
+                : 'לא נמצאה נסיעה שיוצאת בשש השעות שבחרת. נסו מועד אחר.'}
+        </Text>
+      )}
+      {rows.slice(0, limit).map((trip) => (
+        <ItineraryCard
+          key={trip.key}
+          trip={trip}
+          from={from}
+          to={to}
+          time={time}
+          open={open}
+          useStops={useStops}
+        />
+      ))}
+      {rows.length > limit && (
+        <Action
+          label={'עוד מסלולים · ' + (rows.length - limit)}
+          icon="chevron-down"
+          onPress={() => setLimit((v) => v + 12)}
+        />
+      )}
+      {!!result.value && !hasRail && !result.value.warning && (
+        <>
+          {!!rows.length && (
+            <Text style={s.small}>
+              {direct
+                ? 'לא נמצאה רכבת ישירה. אפשר לבטל את ״ישיר בלבד״.'
+                : 'לא נמצאה חלופה עם רכבת בטווח היציאות שבחרת.'}
+            </Text>
+          )}
+          <LaterRail
+            key={[chosen, kind, railOnly, pace, direct, from.id, to.id].join('/')}
+            visible
+            db={db}
+            meta={meta}
+            from={from}
+            to={to}
+            time={time}
+            pace={pace}
+            direct={direct}
+            kind={railOnly ? kind : 'all'}
+            open={open}
+          />
+        </>
       )}
     </View>
   );
@@ -999,6 +641,8 @@ export default function TransitPane({ db, active = true }: Props) {
   const [to, setTo] = useState<Stop>();
   const [line, setLine] = useState<{ route?: Route; ride?: Ride }>();
   const [direct, setDirect] = useState(false);
+  const [form, setForm] = useState(false);
+  const [order, setOrder] = useState<q.TripOrder>('depart');
   const [withRail, setWithRail] = useState(false);
   const [positionVersion, changePosition] = useState(0);
   const [railKind, setRailKind] = useState<q.RailKind>('all');
@@ -1034,6 +678,7 @@ export default function TransitPane({ db, active = true }: Props) {
     />
   ) : null;
   const editing = plan && target !== 'station';
+  const compact = !!(plan && from && to && !editing && !form && !line);
   const pick = editing || (view === 'station' && !station);
   const search = useRead(
     async () => {
@@ -1102,6 +747,11 @@ export default function TransitPane({ db, active = true }: Props) {
       cancelEdit();
       return true;
     }
+    if (plan && form && from && to) {
+      setForm(false);
+      clear();
+      return true;
+    }
     if (input || local || locating || mode !== 'any') {
       clear();
       return true;
@@ -1118,7 +768,7 @@ export default function TransitPane({ db, active = true }: Props) {
       return true;
     }
     return false;
-  }, [line, editing, cancelEdit, input, local, locating, mode, view, station, clear]);
+  }, [line, editing, cancelEdit, input, local, locating, mode, view, station, clear, plan, form, from, to]);
   useEffect(() => {
     if (!active) return;
     const h = BackHandler.addEventListener('hardwareBackPress', goBack);
@@ -1126,6 +776,7 @@ export default function TransitPane({ db, active = true }: Props) {
   }, [active, goBack]);
 
   function change(next: typeof view) {
+    setForm(false);
     clear();
     setLine(undefined);
     setView(next);
@@ -1145,8 +796,11 @@ export default function TransitPane({ db, active = true }: Props) {
     if (key === 'station') {
       setView('station');
       setStation(stop);
-    } else if (key === 'from') setFrom(stop);
-    else setTo(stop);
+    } else {
+      if (key === 'from') setFrom(stop);
+      else setTo(stop);
+      setForm(false);
+    }
   }
   async function favorite(stop: Stop) {
     if (!ready || busy) return;
@@ -1218,6 +872,7 @@ export default function TransitPane({ db, active = true }: Props) {
         }
         setTime(q.now());
         setFrom(point);
+        setForm(false);
         changePosition((v) => v + 1);
         if (target !== 'to') {
           clear(!to);
@@ -1470,11 +1125,71 @@ export default function TransitPane({ db, active = true }: Props) {
     );
   }
 
+  function compactField(key: 'from' | 'to', stop: Stop) {
+    const label = key === 'from' ? 'מוצא' : 'יעד';
+    return (
+      <Pressable
+        style={s.compactField}
+        accessibilityRole="button"
+        accessibilityLabel={'עריכת ' + label + ' · ' + stop.name + ' ' + stop.code}
+        onPress={() => {
+          clear(true);
+          setTarget(key);
+        }}
+      >
+        <Feather name={key === 'from' ? 'circle' : 'map-pin'} size={14} color={c.accentText} />
+        <Text style={s.compactText} numberOfLines={1}>
+          {stop.name}
+        </Text>
+      </Pressable>
+    );
+  }
+  function summary(a: Stop, b: Stop) {
+    return (
+      <View style={s.compactPanel}>
+        <View style={s.grow}>
+          {compactField('from', a)}
+          {compactField('to', b)}
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="היפוך כיוון"
+          hitSlop={5}
+          onPress={() => {
+            clear();
+            setFrom(b);
+            setTo(a);
+          }}
+          style={{ minHeight: 44, minWidth: 32, alignItems: 'center', justifyContent: 'center' }}
+        >
+          <Feather name="repeat" size={18} color={c.text2} />
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="עריכת חיפוש"
+          style={s.editButton}
+          onPress={() => {
+            setForm(true);
+            scroll.current?.scrollTo({ y: 0, animated: false });
+          }}
+        >
+          <Text style={s.walkLabel}>
+            {q.localDay(at) === q.localDay(q.now()) ? 'היום' : displayDate(q.localDay(at)).slice(0, 5)} ·{' '}
+            {q.clock(at)}
+          </Text>
+          <View style={s.strip}>
+            <Feather name="edit-2" color={c.onAccentSoft} size={13} />
+            <Text style={s.walkLabel}>עריכה</Text>
+          </View>
+        </Pressable>
+      </View>
+    );
+  }
   return (
     <ScrollView
       ref={scroll}
       style={s.page}
-      contentContainerStyle={s.content}
+      contentContainerStyle={[s.content, compact && s.compactContent]}
       keyboardShouldPersistTaps="handled"
     >
       <View style={s.between}>
@@ -1517,7 +1232,13 @@ export default function TransitPane({ db, active = true }: Props) {
               </Pressable>
             ))}
           </View>
-          {plan && (
+          {compact && from && to && (
+            <>
+              {summary(from, to)}
+              {notice}
+            </>
+          )}
+          {plan && !compact && (
             <View style={s.card}>
               {endpoint('from', from)}
               {!editing && notice}
@@ -1530,7 +1251,10 @@ export default function TransitPane({ db, active = true }: Props) {
                         key={label}
                         accessibilityRole="tab"
                         accessibilityState={{ selected: withRail === (i === 1) }}
-                        onPress={() => setWithRail(i === 1)}
+                        onPress={() => {
+                          setWithRail(i === 1);
+                          setRailKind('all');
+                        }}
                         style={[s.tab, withRail === (i === 1) && s.active]}
                       >
                         <Text style={[s.tabLabel, withRail === (i === 1) && s.activeLabel]}>{label}</Text>
@@ -1591,6 +1315,18 @@ export default function TransitPane({ db, active = true }: Props) {
                       </Text>
                     </View>
                   )}
+                  {from && to && (
+                    <Action
+                      icon="check"
+                      label="הצגת מסלולים"
+                      on
+                      onPress={() => {
+                        setForm(false);
+                        setOptionsOpen(false);
+                        clear();
+                      }}
+                    />
+                  )}
                 </>
               )}
             </View>
@@ -1629,47 +1365,47 @@ export default function TransitPane({ db, active = true }: Props) {
                 </View>
               )}
               {!plan && departure}
+              {valid && meta && !plan && station && (
+                <Departures
+                  db={db}
+                  meta={meta}
+                  from={station}
+                  time={at}
+                  open={(ride) => showLine({ ride })}
+                />
+              )}
               {valid &&
                 meta &&
-                (plan ? !editing && from && to : station) &&
-                (plan && (from?.current || to?.current) && pace === 'none' ? (
+                compact &&
+                from &&
+                to &&
+                ((from.current || to.current) && pace === 'none' ? (
                   <View style={s.section}>
                     <Text style={s.detail}>
                       כדי להשתמש במיקום שלי יש לאפשר הליכה בין המיקום לתחנה, או לבחור תחנה ידנית.
                     </Text>
                     <Action label="אפשר הליכה" icon="navigation" onPress={() => setPace('normal')} />
                   </View>
-                ) : plan && withRail && from && to ? (
-                  <RailResults
+                ) : (
+                  <TripResults
                     key={positionVersion}
                     chosen={fixed}
                     db={db}
                     meta={meta}
-                    time={at}
                     from={from}
                     to={to}
-                    open={(ride) => showLine({ ride })}
-                    direct={direct}
-                    pace={pace}
-                    kind={railKind}
-                    chooseKind={setRailKind}
-                  />
-                ) : (
-                  <ScheduleResults
-                    key={positionVersion}
-                    chosen={fixed}
-                    railList={() => {
-                      setRailKind('all');
-                      setWithRail(true);
-                      scroll.current?.scrollTo({ y: 0, animated: false });
-                    }}
-                    db={db}
-                    meta={meta}
                     time={at}
-                    from={(plan ? from : station)!}
-                    to={plan ? to : undefined}
                     direct={direct}
                     pace={pace}
+                    railOnly={withRail}
+                    kind={railKind}
+                    filter={(kind) => {
+                      setWithRail(kind !== null);
+                      setRailKind(kind ?? 'all');
+                    }}
+                    changeDirect={() => setDirect(!direct)}
+                    order={order}
+                    changeOrder={setOrder}
                     useStops={(a, b) => {
                       clear();
                       setFrom(a);
@@ -1690,7 +1426,7 @@ export default function TransitPane({ db, active = true }: Props) {
       {meta && (
         <Text style={s.footer}>
           משרד התחבורה · שעון ישראל · עד {displayDate(meta.lastDay)}
-          {'\n'}הלוח אינו כולל עיכובים או ביטולים בזמן אמת.{'\n'}גרסת בדיקה 0.6.0
+          {'\n'}הלוח אינו כולל עיכובים או ביטולים בזמן אמת.{'\n'}גרסת בדיקה 0.7.0
         </Text>
       )}
     </ScrollView>

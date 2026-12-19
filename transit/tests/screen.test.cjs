@@ -38,6 +38,7 @@ const stubs = {
     Keyboard: { dismiss() {} },
   },
   '@expo/vector-icons/Feather': 'Feather',
+  '@expo/vector-icons/MaterialCommunityIcons': 'MaterialIcon',
   '@react-native-community/datetimepicker': {
     DateTimePickerAndroid: {
       open(args) {
@@ -126,6 +127,39 @@ test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
       await el.props.onPress();
     });
   }
+  const buttons = () => tree.root.findAllByType('Pressable');
+  const labels = () => buttons().map((e) => e.props.accessibilityLabel ?? '');
+  const cards = () => labels().filter((s) => s.startsWith('יציאה '));
+  const tapLabel = async (prefix, part = '') => {
+    for (let i = 0; i < 60; i++) {
+      const el = buttons().find(
+        (e) => e.props.accessibilityLabel?.startsWith(prefix) && e.props.accessibilityLabel.includes(part),
+      );
+      if (el) {
+        await act(async () => {
+          await el.props.onPress();
+        });
+        return;
+      }
+      await act(async () => delay(25));
+    }
+    assert.fail(
+      'Missing button ' +
+        prefix +
+        ' ' +
+        part +
+        ' in ' +
+        labels().join('/').slice(0, 750) +
+        ' ' +
+        content(tree.root).slice(0, 300),
+    );
+  };
+  const edit = () => tapLabel('עריכת חיפוש');
+  const filter = async (label) => {
+    await tapLabel('סינון מסלולים');
+    await press(label);
+  };
+  const submit = () => press('הצגת מסלולים');
   async function type(value) {
     await act(async () => tree.root.findByType('TextInput').props.onChangeText(value));
   }
@@ -176,32 +210,40 @@ test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
   await type('4218');
   await press('בנייני האומה');
   await waitFor('נסיעה ישירה');
-  assert.ok(contains(chosen));
+  assert.ok(contains(chosen) && !contains('מתי יוצאים?'));
   closed();
-  await press('מסוף בית אל');
+  await tapLabel('עריכת מוצא');
   editor('מוצא');
   await type('4218');
   await press('תחנה 4218');
   await waitFor('יש לבחור שתי תחנות שונות');
   await press('ביטול');
   closed();
-  assert.ok(contains(chosen) && contains('63566') && contains('4218'));
-  await press('בנייני האומה');
+  const intact = () =>
+    assert.ok(
+      contains(chosen) &&
+        labels().some((l) => l.endsWith('63566')) &&
+        labels().some((l) => l.endsWith('4218')),
+    );
+  intact();
+  await tapLabel('עריכת יעד');
   editor('יעד');
   await type('123');
   await press('ביטול');
-  assert.ok(contains(chosen) && contains('63566') && contains('4218'));
-  await press('היפוך כיוון');
-  await press('בנייני האומה');
+  intact();
+  await tapLabel('היפוך כיוון');
+  await tapLabel('עריכת מוצא', '4218');
   editor('מוצא');
   await press('ביטול');
-  await press('היפוך כיוון');
+  await tapLabel('היפוך כיוון');
+  await edit();
   await press('עכשיו');
   await waitFor(local.clock(start / 1000));
-  await waitFor('נסיעה ישירה');
   await press('ישיר בלבד');
+  await submit();
   await waitFor('נסיעה ישירה');
-  await press('140');
+  await tapLabel('יציאה ', 'קו 140');
+  await tapLabel('זמני נסיעה · קו 140');
   await waitFor('אין עלייה רגילה');
   await press('חזרה');
   await press('קווים');
@@ -258,11 +300,24 @@ test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
   await press('רכבת ישראל');
   await type('סבידור');
   await press('תחנה 17038');
-  await waitFor('אפשרות עם רכבת');
-  await press('פירוט המסלול');
-  await waitFor('הליכה להחלפה');
+  await waitFor('יציאות מ־');
+  assert.equal(cards().length, 12);
+  assert.ok(!contains('זמני הרכבת'));
+  await press('עוד מסלולים');
+  assert.ok(cards().length > 12);
+  assert.ok(cards().every((v, i) => !i || v.slice(6, 11) >= cards()[i - 1].slice(6, 11)));
+  for (const order of ['הגעה מוקדמת', 'פחות הליכה', 'משך הנסיעה', 'פחות החלפות', 'שעת יציאה']) {
+    await tapLabel('מיון מסלולים');
+    await press(order);
+    assert.ok(contains(order));
+  }
+  await tapLabel('יציאה ', 'רכבת ');
   await waitFor('יצחק נבון');
+  assert.ok(!contains('Google Maps') && !contains('הליכה להחלפה'));
+  await tapLabel('הליכה להחלפה');
+  await waitFor('הליכה להחלפה');
   assert.ok(contains('רכבת ישראל') && contains('לרציף'));
+  assert.equal(labels().filter((l) => l.includes('Google Maps')).length, 1);
   assert.equal(opened.length, 0);
   const link = tree.root
     .findAllByType('Pressable')
@@ -276,44 +331,48 @@ test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
   await act(async () => link.props.onPress());
   await waitFor('לא ניתן לפתוח מפות');
   mapFailure = false;
+  await tapLabel('הליכה להחלפה');
+  assert.ok(!contains('Google Maps'));
+  await tapLabel('יציאה ', 'רכבת ');
+  assert.ok(!contains('זמני הרכבת'));
+  await edit();
   await press('הליכה');
   await press('ללא הליכה');
+  await submit();
   await waitFor('אפשר לאפשר הליכה');
   assert.ok(!contains('הליכה להחלפה'));
+  await edit();
   await press('ללא הליכה');
   await press('נינוחה');
-  await waitFor('אפשרות עם רכבת');
-  await press('פירוט המסלול');
-  await waitFor('הליכה להחלפה');
   await pickDateTime('time', new Date(start + 7200000));
-  await press('עם רכבת');
-  await waitFor('מסלולים עם רכבת');
-  await press('רכבת ישראל');
+  await submit();
+  await filter('עם רכבת');
+  await waitFor('יציאות מ־');
+  await filter('רכבת ישראל');
+  await tapLabel('יציאה ', 'רכבת 726');
+  assert.ok(cards().every((l) => l.includes('רכבת ')));
   await waitFor('רכבת 726');
   await waitFor('09:26');
   await waitFor('10:07');
-  await press('פירוט המסלול');
+  await tapLabel('הליכה להחלפה');
   await waitFor('הליכה להחלפה');
   await press('זמני הרכבת');
   await waitFor('תחנות לפי סדר הנסיעה');
   await waitFor('09:46');
   await waitFor('10:02');
   await press('חזרה');
-  await waitFor('מסלולים עם רכבת');
-  await waitFor('רכבת 726');
-  await press('ישיר בלבד');
-  await waitFor('לא נמצא מסלול עם רכבת');
-  assert.ok(!contains('פירוט המסלול'));
-  await press('ישיר בלבד');
-  await waitFor('רכבת 726');
-  await press('כל המסלולים');
-  await waitFor('אפשרות עם רכבת');
-  await waitFor('רכבת 726');
-  assert.ok(!contains('מסלולים עם רכבת'));
-  await press('כל הרכבות');
-  await waitFor('מסלולים עם רכבת');
-  await press('כל המסלולים');
+  await waitFor('יציאות מ־');
+  assert.ok(cards().some((l) => l.includes('רכבת 726')));
+  await filter('ישיר בלבד');
+  await waitFor('אין נסיעה ישירה');
+  assert.equal(cards().length, 0);
+  await filter('ישיר בלבד');
+  await waitFor('יציאות מ־');
+  await filter('כל המסלולים');
+  await waitFor('יציאות מ־');
+  assert.ok(cards().some((l) => l.includes('רכבת 726')));
   const before = JSON.stringify([...storage]);
+  await edit();
   await press('המיקום שלי');
   await waitFor('אין הרשאת מיקום');
   assert.ok(contains('63566') && contains('17038') && contains('הרשאות האפליקציה'));
@@ -325,19 +384,23 @@ test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
   assert.equal(gpsQueries, 0);
   gpsEnabled = true;
   await press('המיקום שלי');
-  await waitFor('מיקום חד־פעמי');
-  await waitFor('אפשרות עם רכבת');
+  await waitFor('יציאות מ־');
+  await tapLabel('יציאה ', 'רכבת ');
   await waitFor('יצחק נבון');
   assert.equal(gpsQueries, 1);
+  await edit();
+  await waitFor('מיקום חד־פעמי');
   assert.ok(contains('17038') && !contains('מסוף בית אל · 63566'));
   await press('הליכה נינוחה');
   await press('ללא הליכה');
+  await submit();
   await waitFor('אפשר הליכה');
   await press('אפשר הליכה');
-  await waitFor('אפשרות עם רכבת');
-  await press('היפוך כיוון');
-  await waitFor('מיקום חד־פעמי');
-  await press('היפוך כיוון');
+  await waitFor('יציאות מ־');
+  await tapLabel('היפוך כיוון');
+  assert.ok(labels().some((l) => l.startsWith('עריכת יעד') && l.includes('המיקום שלי')));
+  await tapLabel('היפוך כיוון');
+  await edit();
   const oldFix = fix;
   fix = { latitude: 0, longitude: 0, accuracy: 20 };
   await press('עדכון מיקום');
@@ -345,8 +408,10 @@ test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
   assert.ok(contains('דיוק כ־9 מ׳'));
   fix = { latitude: 32.073346, longitude: 34.793256, accuracy: 5 };
   await press('עדכון מיקום');
+  await waitFor('יציאות מ־');
+  assert.ok(cards().some((l) => l.includes('רכבת ')));
+  await edit();
   await waitFor('דיוק כ־5 מ׳');
-  await waitFor('אפשרות עם רכבת');
   assert.ok(!contains('יצחק נבון · 17118'));
   assert.equal(JSON.stringify([...storage]), before);
   assert.equal(opened.length, 1);
@@ -363,8 +428,8 @@ test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
   editor('יעד');
   await type('17038');
   await press('תחנה 17038');
-  await waitFor('אפשרות עם רכבת');
-  await press('דיוק כ־9 מ׳');
+  await waitFor('יציאות מ־');
+  await tapLabel('עריכת מוצא');
   editor('מוצא');
   let release;
   pendingFix = new Promise((resolve) => {
@@ -383,6 +448,7 @@ test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
     release({ coords: { ...oldFix, accuracy: 77 } });
     await stale;
   });
+  await edit();
   assert.ok(contains('דיוק כ־9 מ׳') && !contains('דיוק כ־77 מ׳'));
   assert.equal(JSON.stringify([...storage]), before);
 });
