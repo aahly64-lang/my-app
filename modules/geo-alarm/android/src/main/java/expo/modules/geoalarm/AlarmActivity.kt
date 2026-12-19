@@ -66,7 +66,7 @@ class AlarmActivity : Activity() {
   }
 
   private fun refresh() {
-    if (finishing || speaking || isFinishing) return
+    if (finishing || speaking || cancellingBackup || isFinishing) return
     if (ring.optString("kind") == "timer") return
     if (AlarmRingService.isActive(AlarmRing.key(ring))) return
     val next = AlarmRingService.newest()
@@ -529,15 +529,84 @@ class AlarmActivity : Activity() {
       finish()
       return
     }
-    if (!snoozing) dismissBackup()
+    val wasSnooze = snoozing
     snoozing = false
     AlarmNotifier.stopOne(this, ring)
     // another ring still sounding: show it rather than close
     val next = AlarmRingService.newest()
     if (next != null && next.optString("kind") != "timer" && AlarmRing.key(next) != AlarmRing.key(ring)) {
+      if (!wasSnooze) dismissBackup()
       showRing(next)
       return
     }
+    // 1.63.2: cancel the backup from THIS screen while it is still in front (from the small helper screen the
+    // requests went out "in the background" and may have been blocked by Android)
+    if (!wasSnooze && ring.optString("kind") == "alarm" && cancelBackupHere()) return
+    finishing = true
+    finish()
+  }
+
+  // ---------- 🛡️ 1.63.2: cancel the phone-clock backup from the alarm screen itself ----------
+
+  private var cancellingBackup = false
+  private var resumedNow = false
+  override fun onResume() { super.onResume(); resumedNow = true }
+  override fun onPause() { resumedNow = false; super.onPause() }
+
+  /** true = the screen stays a few seconds and closes by itself afterwards. */
+  private fun cancelBackupHere(): Boolean {
+    val now = System.currentTimeMillis()
+    val at = PhoneClock.backupAtForStop(ring, now)
+    if (at == 0L) return false
+    if (at <= now + 5_000L || PhoneClock.backupWaiting(this, at) != true) {
+      // already ringing / can't check from here – the helper screen does it (as in 1.63.1)
+      dismissBackup()
+      return false
+    }
+    val bLabel = ring.optString("backupLabel", "")
+    val time = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).format(java.util.Date(at))
+    cancellingBackup = true
+    handler.removeCallbacksAndMessages(null)
+    RingScheduler.log(this, "🛡️ מנסה לבטל את הגיבוי של $time (מהמסך הגדול)")
+    val status = label("🛡️ מבטל את הגיבוי בשעון של הטלפון…", 22f, "#FFFFFF")
+    setActions(listOf(status, bigButton("סגור", "#334155") { endCancel() }), false)
+    val modes = listOf("label", "plain", "time")
+    fun step(i: Int) {
+      if (!cancellingBackup) return
+      if (i >= modes.size) {
+        RingScheduler.log(this, "❌ השעון של הטלפון לא ביטל את הגיבוי של $time (3 דרכים, מהמסך הגדול)")
+        status.text = "השעון של הטלפון לא הסכים לבטל.\nהגיבוי יצלצל ב-$time – עצור אותו בלחיצה."
+        PhoneClock.scheduleHelper(this, at + 15_000L, bLabel, at, BackupDismissActivity.WHY_RINGING)
+        handler.postDelayed({ endCancel() }, 4_000L)
+        return
+      }
+      val m = modes[i]
+      val front = resumedNow
+      if (PhoneClock.sendDismiss(this, this, m, bLabel, at)) {
+        RingScheduler.log(this, "🛡️ נשלח ביטול " + PhoneClock.modeText(m) + (if (front) " (המסך בחזית)" else " (ברקע)"))
+      }
+      handler.postDelayed({
+        if (!cancellingBackup) return@postDelayed
+        if (PhoneClock.backupGone(this, at)) {
+          RingScheduler.log(this, "✅ הגיבוי של $time בוטל בשעון של הטלפון (" + PhoneClock.modeText(m) + ", מהמסך הגדול)")
+          status.text = "✅ הגיבוי של $time בוטל"
+          handler.postDelayed({ endCancel() }, 1_500L)
+        } else {
+          RingScheduler.log(this, "🛡️ ביטול " + PhoneClock.modeText(m) + " – הגיבוי עדיין קבוע")
+          step(i + 1)
+        }
+      }, 2_500L)
+    }
+    step(0)
+    return true
+  }
+
+  private fun endCancel() {
+    if (!cancellingBackup) return
+    cancellingBackup = false
+    handler.removeCallbacksAndMessages(null)
+    val next = AlarmRingService.newest()
+    if (next != null && next.optString("kind") != "timer") { showRing(next); return }
     finishing = true
     finish()
   }
