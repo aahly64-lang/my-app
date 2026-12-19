@@ -133,9 +133,19 @@ export interface CleanFile {
   s: number;
   m: number;
   k: 'apk' | 'doc' | 'voice' | 'video' | 'image' | 'audio' | 'other';
-  a: 'downloads' | 'whatsapp' | 'telegram';
+  a: 'downloads' | 'whatsapp' | 'telegram' | 'recordings' | 'junk';
   /** 1.58.0: an installer (APK) of an app that is already installed */
   i?: number;
+}
+
+/** 1.60.0: an installed app (s = bytes, u = last used ms; 0 = unknown without "usage access") */
+export interface CleanApp {
+  p: string;
+  n: string;
+  s: number;
+  u: number;
+  t: number;
+  ic: string;
 }
 
 export interface DocEntry {
@@ -381,6 +391,19 @@ type GeoAlarmNative = {
   cleanFiles(): Promise<string>;
   cleanDeleteFiles(paths: string[]): Promise<number>;
   cleanFileThumb(path: string, px: number): Promise<string | null>;
+  hasUsageAccess(): boolean;
+  openUsageAccess(): void;
+  cleanApps(): Promise<string>;
+  uninstallApp(pkg: string): boolean;
+  cleanJunk(): Promise<string>;
+  cleanCompressPhotos(uris: string[]): Promise<number>;
+  cleanMotionScan(uris: string[]): Promise<string>;
+  cleanMotionStrip(uris: string[]): Promise<number>;
+  cleanFaceScores(uris: string[]): Promise<Record<string, number>>;
+  cleanTextLines(uris: string[]): Promise<Record<string, number>>;
+  cleanWidgetUpdate(): void;
+  cleanVideo(uri: string, startMs: number, endMs: number, shrink: boolean): Promise<number>;
+  cleanRequestWrite(uris: string[]): Promise<boolean>;
   cleanOpenFile(path: string): Promise<boolean>;
   cleanTrashMedia(uris: string[]): Promise<boolean>;
   watermarkDoc(src: string, mime: string, text: string, name: string): Promise<{ uri: string; mime: string } | null>;
@@ -698,6 +721,75 @@ export const GeoAlarm = {
       return native ? JSON.parse(await native.cleanFiles()) : [];
     } catch {
       return [];
+    }
+  },
+  // ---------- 1.60.0 ----------
+  hasUsageAccess: () => safe(() => native!.hasUsageAccess(), false),
+  openUsageAccess: () => safe(() => native!.openUsageAccess(), undefined),
+  cleanApps: async (): Promise<CleanApp[]> => {
+    try {
+      return native ? JSON.parse(await native.cleanApps()) : [];
+    } catch {
+      return [];
+    }
+  },
+  uninstallApp: (pkg: string) => safe(() => native!.uninstallApp(pkg), false),
+  cleanJunk: async (): Promise<CleanFile[]> => {
+    try {
+      return native ? JSON.parse(await native.cleanJunk()) : [];
+    } catch {
+      return [];
+    }
+  },
+  cleanCompressPhotos: async (uris: string[]): Promise<number> => {
+    try {
+      return native ? await native.cleanCompressPhotos(uris) : 0;
+    } catch {
+      return 0;
+    }
+  },
+  cleanMotionScan: async (uris: string[]): Promise<{ u: string; v: number }[]> => {
+    try {
+      return native ? JSON.parse(await native.cleanMotionScan(uris)) : [];
+    } catch {
+      return [];
+    }
+  },
+  cleanMotionStrip: async (uris: string[]): Promise<number> => {
+    try {
+      return native ? await native.cleanMotionStrip(uris) : 0;
+    } catch {
+      return 0;
+    }
+  },
+  cleanFaceScores: async (uris: string[]): Promise<Record<string, number>> => {
+    try {
+      return native ? await native.cleanFaceScores(uris) : {};
+    } catch {
+      return {};
+    }
+  },
+  cleanTextLines: async (uris: string[]): Promise<Record<string, number>> => {
+    try {
+      return native ? await native.cleanTextLines(uris) : {};
+    } catch {
+      return {};
+    }
+  },
+  cleanWidgetUpdate: () => safe(() => native!.cleanWidgetUpdate(), undefined),
+  /** saved bytes (0 = not smaller), -1 = failed */
+  cleanVideo: async (uri: string, startMs: number, endMs: number, shrink: boolean): Promise<number> => {
+    try {
+      return native ? await native.cleanVideo(uri, startMs, endMs, shrink) : -1;
+    } catch {
+      return -1;
+    }
+  },
+  cleanRequestWrite: async (uris: string[]): Promise<boolean> => {
+    try {
+      return native ? await native.cleanRequestWrite(uris) : false;
+    } catch {
+      return false;
     }
   },
   cleanFileThumb: async (path: string, px: number): Promise<string | null> => {

@@ -28,6 +28,8 @@ import * as D from './drive';
 import * as S from './stats';
 import { aiCleanAdvice } from '../aiTools';
 import { PopupShell } from '../ui';
+import { AppsScreen, TrimScreen } from './More';
+import { readJson, writeJson } from '../storage';
 
 type Styles = ReturnType<typeof useCleanStyles>;
 const useCleanStyles = () => useThemedStyles(makeStyles);
@@ -161,6 +163,8 @@ interface Cat {
   best?: (g: CleanMedia[]) => string;
   bestLabel?: string;
   groupLabel?: (g: CleanMedia[]) => string;
+  /** an extra button besides delete (1.60.0): e.g. compress the chosen videos, move receipts to documents */
+  action?: { label: string; run: (chosen: CleanMedia[]) => Promise<string[] | void> };
 }
 
 function MediaScreen({
@@ -184,6 +188,8 @@ function MediaScreen({
   const [shown, setShown] = useState(25);
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<CleanMedia | null>(null);
+  const [trim, setTrim] = useState<CleanMedia | null>(null);
+  const [gone, setGone] = useState<Set<string>>(new Set());
 
   const toggle = (u: string) =>
     setSel((s) => {
@@ -192,8 +198,25 @@ function MediaScreen({
       else n.add(u);
       return n;
     });
-  const chosen = flat.filter((x) => sel.has(x.u));
+  const chosen = flat.filter((x) => sel.has(x.u) && !gone.has(x.u));
   const size = P.sumSize(chosen);
+
+  const runAction = async () => {
+    if (!cat.action || !chosen.length || busy) return;
+    setBusy(true);
+    try {
+      const removed = await cat.action.run(chosen);
+      setSel(new Set());
+      if (removed?.length) {
+        setGone((g) => new Set([...g, ...removed]));
+        onDeleted(removed);
+      }
+    } catch (e) {
+      Alert.alert('לא הצליח', errText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const del = async () => {
     if (!chosen.length || busy) return;
@@ -221,7 +244,7 @@ function MediaScreen({
         key={x.u}
         style={[styles.cell, { width: cell }, on && styles.cellOn]}
         onPress={() => toggle(x.u)}
-        onLongPress={() => (x.d ? GeoAlarm.openDocument(x.u, 'video/*') : setPreview(x))}
+        onLongPress={() => (x.d ? setTrim(x) : setPreview(x))}
         activeOpacity={0.8}
       >
         <Thumb uri={x.u} size={cell - 6} styles={styles} />
@@ -261,6 +284,11 @@ function MediaScreen({
           <Text style={styles.btnText}>✓ השאר הכול</Text>
         </TouchableOpacity>
       </View>
+      {cat.action ? (
+        <TouchableOpacity style={[styles.btn, (!chosen.length || busy) && styles.off]} disabled={!chosen.length || busy} onPress={runAction}>
+          <Text style={styles.btnText}>{cat.action.label} ({chosen.length})</Text>
+        </TouchableOpacity>
+      ) : null}
       <TouchableOpacity style={[styles.dangerBtn, (!chosen.length || busy) && styles.off]} disabled={!chosen.length || busy} onPress={del}>
         {busy ? (
           <ActivityIndicator color={styles.dangerBtnText.color} />
@@ -310,6 +338,16 @@ function MediaScreen({
         />
       )}
       {preview ? <Preview item={preview} onClose={() => setPreview(null)} styles={styles} /> : null}
+      {trim ? (
+        <TrimScreen
+          video={trim}
+          onClose={() => setTrim(null)}
+          onDone={(saved) => {
+            setTrim(null);
+            if (saved > 0) S.addSaved(saved);
+          }}
+        />
+      ) : null}
     </Screen>
   );
 }
@@ -512,7 +550,7 @@ const KIND: Record<CleanFile['k'], string> = {
   audio: '🎵 שמע',
   other: '🗂️ אחר',
 };
-const AREA: Record<CleanFile['a'], string> = { downloads: '📥 הורדות', whatsapp: '💬 וואטסאפ', telegram: '✈️ טלגרם' };
+const AREA: Record<CleanFile['a'], string> = { downloads: '📥 הורדות', whatsapp: '💬 וואטסאפ', telegram: '✈️ טלגרם', recordings: '📞 הקלטות', junk: '🗑️ זמני' };
 
 function FilesScreen({
   files,
@@ -1043,10 +1081,24 @@ function DriveFilesScreen({
 
 // ---------------------------------------------------------------- the pane
 
-export default function CleanPane() {
+const FACES_KEY = '@avi_clean_faces_v1';
+const TEXT_KEY = '@avi_clean_text_v1';
+const SHRUNK_KEY = '@avi_clean_shrunk_v1';
+const YEAR = 365 * 24 * 3600_000;
+const imgMime = (n: string) => (/\.png$/i.test(n) ? 'image/png' : /\.webp$/i.test(n) ? 'image/webp' : 'image/jpeg');
+
+export default function CleanPane({
+  onToDocs,
+}: {
+  /** 🧾 1.60.0: photos of receipts / pages → the documents tab's save window. true = saved. */
+  onToDocs?: (files: { src: string; name: string; mime: string }[]) => Promise<boolean>;
+} = {}) {
   const styles = useCleanStyles();
   const [storage, setStorage] = useState(() => GeoAlarm.phoneStorage());
-  const refreshStorage = () => setStorage(GeoAlarm.phoneStorage());
+  const refreshStorage = () => {
+    setStorage(GeoAlarm.phoneStorage());
+    GeoAlarm.cleanWidgetUpdate(); // 41: the home-screen widget
+  };
 
   // phone
   const [perm, setPerm] = useState<'all' | 'partial' | 'denied' | null>(null);
@@ -1069,6 +1121,13 @@ export default function CleanPane() {
   const [prot, setProt] = useState<string[]>([]);
   const [protOpen, setProtOpen] = useState(false);
   const reloadStats = () => S.loadStats().then(setStats);
+  // 1.60.0
+  const [faces, setFaces] = useState<Record<string, number>>({});
+  const [texts, setTexts] = useState<Record<string, number>>({});
+  const [shrunk, setShrunk] = useState<Set<string>>(new Set());
+  const [motion, setMotion] = useState<{ u: string; v: number }[] | null>(null);
+  const [appsOpen, setAppsOpen] = useState(false);
+  const [junk, setJunk] = useState<CleanFile[] | null>(null);
 
   // gmail
   const [gOn, setGOn] = useState(() => G.gmailConnected());
@@ -1089,6 +1148,10 @@ export default function CleanPane() {
 
   useEffect(() => {
     P.loadKept().then(setKept);
+    readJson<Record<string, number>>(FACES_KEY).then((x) => x && setFaces(x));
+    readJson<Record<string, number>>(TEXT_KEY).then((x) => x && setTexts(x));
+    readJson<string[]>(SHRUNK_KEY).then((x) => x && setShrunk(new Set(x)));
+    GeoAlarm.cleanWidgetUpdate();
     S.loadProtected().then(setProt);
     reloadStats();
     const sub = AppState.addEventListener('change', (s) => {
@@ -1190,7 +1253,19 @@ export default function CleanPane() {
     const shots = ph.filter((x) => P.isScreenshot(x) && !kept.has(x.u)).sort((a, b) => a.t - b.t);
     const vids = vd.filter((x) => x.s >= BIG_VIDEO && !kept.has(x.u)).sort((a, b) => b.s - a.s);
     const shortV = vd.filter((x) => !!x.d && x.d < 2500 && !kept.has(x.u)).sort((a, b) => b.t - a.t);
-    const bestU = (g: CleanMedia[]) => P.bestOf(g as P.Photo[])?.u;
+    // 1: when faces were checked – the one with open eyes and a smile, then the sharpest
+    const bestU = (g: CleanMedia[]) => {
+      const withFace = g.filter((x) => (faces[x.u] ?? -1) >= 0);
+      if (!withFace.length) return P.bestOf(g as P.Photo[])?.u;
+      const top = Math.max(...withFace.map((x) => faces[x.u]));
+      return P.bestOf(withFace.filter((x) => faces[x.u] >= top - 0.15) as P.Photo[])?.u;
+    };
+    // 2 + 5: text in photos (after "🔍 חפש")
+    const receipts = ph.filter((x) => (texts[x.u] ?? 0) >= 8 && !P.isScreenshot(x) && !kept.has(x.u)).sort((a, b) => b.t - a.t);
+    const recSet = new Set(receipts.map((x) => x.u));
+    const memes = ph
+      .filter((x) => /whatsapp/i.test(x.p) && !/sent/i.test(x.p) && (texts[x.u] ?? 0) >= 1 && !recSet.has(x.u) && !kept.has(x.u))
+      .sort((a, b) => a.t - b.t);
     // 7: of exact copies keep the camera's one (then the oldest)
     const keepCopy = (g: CleanMedia[]) => (g.find((x) => /dcim/i.test(x.p)) ?? g[0]).u;
     const monthAgo = Date.now() - S.MONTH;
@@ -1234,7 +1309,14 @@ export default function CleanPane() {
         items: shots,
         pre: (all) => all.flat().filter((x) => x.t < monthAgo).map((x) => x.u),
       },
-      { key: 'videos', title: '🎬 סרטונים כבדים', hint: 'סרטונים מעל 30 MB, הכבדים למעלה. לחיצה ארוכה מפעילה את הסרטון.', items: vids, pre: () => [] },
+      {
+        key: 'videos',
+        title: '🎬 סרטונים כבדים',
+        hint: 'סרטונים מעל 30 MB, הכבדים למעלה. לחיצה ארוכה פותחת: צפייה, ✂️ חיתוך או 🗜️ כיווץ. אפשר גם לסמן כמה ולכווץ ביחד ל-720p.',
+        items: vids,
+        pre: () => [],
+        action: { label: '🗜️ כווץ ל-720p', run: (l) => shrinkVideos(l) },
+      },
       {
         key: 'short',
         title: '⏱️ סרטונים קצרים מדי',
@@ -1242,8 +1324,40 @@ export default function CleanPane() {
         items: shortV,
         pre: () => [],
       },
+      ...(receipts.length
+        ? [
+            {
+              key: 'receipts',
+              title: '🧾 צילומי קבלות ומסמכים',
+              hint: 'תמונות עם הרבה טקסט – קבלות, דפים, לוחות מודעות. "📁 העבר למסמכים" שומר אותן בלשונית המסמכים ומוחק מהגלריה.',
+              items: receipts,
+              pre: () => [],
+              action: onToDocs
+                ? {
+                    label: '📁 העבר למסמכים',
+                    run: async (l: CleanMedia[]) => {
+                      if (!(await onToDocs(l.map((x) => ({ src: x.u, name: x.n, mime: imgMime(x.n) }))))) return;
+                      const u = l.map((x) => x.u);
+                      return (await GeoAlarm.cleanTrashMedia(u)) ? u : [];
+                    },
+                  }
+                : undefined,
+            } as Cat,
+          ]
+        : []),
+      ...(memes.length
+        ? [
+            {
+              key: 'memes',
+              title: '💌 ברכות ותמונות עם כיתוב',
+              hint: 'תמונות עם טקסט שקיבלת בוואטסאפ – "בוקר טוב", "שבת שלום", בדיחות. הישנות למעלה. כדאי להציץ (לחיצה ארוכה).',
+              items: memes,
+              pre: () => [],
+            } as Cat,
+          ]
+        : []),
     ];
-  }, [photos, videos, dupes, kept, prot]);
+  }, [photos, videos, dupes, kept, prot, faces, texts]);
 
   const freeable = (c: Cat) =>
     c.key === 'similar'
@@ -1347,6 +1461,180 @@ export default function CleanPane() {
         },
       ]
     );
+  };
+
+  // ---------------------------------------------------------------- 1.60.0 actions
+
+  /** runs fn on the list in parts, with progress and ⏹ */
+  const inParts = async <T,>(list: T[], size: number, label: string, fn: (part: T[]) => Promise<void>) => {
+    stopRef.current = false;
+    for (let k = 0; k < list.length && !stopRef.current; k += size) {
+      setProg(`${label} ${Math.min(k + size, list.length)} / ${list.length}`);
+      await fn(list.slice(k, k + size));
+    }
+  };
+
+  // 9: videos → 720p, written over the original (Android asks once)
+  const shrinkVideos = async (list: CleanMedia[]) => {
+    if (!(await GeoAlarm.cleanRequestWrite(list.map((x) => x.u)))) return;
+    let saved = 0;
+    let fail = 0;
+    for (const x of list) {
+      const r = await GeoAlarm.cleanVideo(x.u, 0, 0, true);
+      if (r < 0) fail++;
+      else saved += r;
+    }
+    S.addSaved(saved).then(setStats);
+    setVideos(await GeoAlarm.cleanMedia('video'));
+    refreshStorage();
+    Alert.alert(
+      '🗜️ כווץ',
+      `${list.length - fail} סרטונים, נחסכו ${P.sizeText(saved)}. הם באותו מקום, באיכות 720p.${fail ? `\n${fail} לא הצליחו.` : ''}`
+    );
+  };
+
+  // 3: old big photos → JPEG 82%, same place, EXIF kept
+  const oldBig = useMemo(
+    () =>
+      (photos ?? []).filter(
+        (x) => /\.jpe?g$/i.test(x.n) && x.s > 1.5 * 1024 * 1024 && x.t < Date.now() - YEAR && !shrunk.has(x.u) && !S.isProtected(x, prot)
+      ),
+    [photos, shrunk, prot]
+  );
+  const compressPhotos = () =>
+    Alert.alert(
+      '🗜️ כיווץ תמונות ישנות',
+      `${oldBig.length} תמונות מעל שנה (${P.sizeText(P.sumSize(oldBig))}) יישמרו באותו מקום באיכות קצת נמוכה – בעין כמעט אין הבדל, וחוסכים בערך שליש.\n\n⚠️ אי אפשר להחזיר את המקור (אם יש גיבוי בגוגל תמונות – שם הוא נשאר). אנדרואיד ישאל פעם אחת אם לאפשר שינוי.`,
+      [
+        { text: 'ביטול', style: 'cancel' },
+        {
+          text: 'כווץ',
+          onPress: async () => {
+            let saved = 0;
+            const done = new Set(shrunk);
+            try {
+              for (let k = 0; k < oldBig.length; k += 500) {
+                const part = oldBig.slice(k, k + 500);
+                if (!(await GeoAlarm.cleanRequestWrite(part.map((x) => x.u)))) break;
+                await inParts(part, 6, `מכווץ… (${k + 1}+)`, async (p) => {
+                  saved += await GeoAlarm.cleanCompressPhotos(p.map((x) => x.u));
+                  p.forEach((x) => done.add(x.u));
+                });
+                if (stopRef.current) break;
+              }
+            } catch (e) {
+              Alert.alert('🗜️', errText(e));
+            } finally {
+              setProg(null);
+              setShrunk(done);
+              writeJson(SHRUNK_KEY, [...done].slice(-30000));
+              S.addSaved(saved).then(setStats);
+              refreshStorage();
+            }
+            Alert.alert('🗜️ כווץ', `נחסכו ${P.sizeText(saved)}.`);
+          },
+        },
+      ]
+    );
+
+  // 12: motion photos – the short video inside the photo
+  const motionPhotos = async () => {
+    if (!motion) {
+      const cand = (photos ?? []).filter((x) => /\.jpe?g$/i.test(x.n) && /dcim/i.test(x.p) && !S.isProtected(x, prot));
+      const found: { u: string; v: number }[] = [];
+      try {
+        await inParts(cand, 60, 'מחפש תמונות חיות…', async (p) => {
+          found.push(...(await GeoAlarm.cleanMotionScan(p.map((x) => x.u))));
+        });
+      } finally {
+        setProg(null);
+      }
+      setMotion(found);
+      if (!found.length) Alert.alert('🎞️ תמונות חיות', '✨ אין תמונות חיות בטלפון.');
+      return;
+    }
+    if (!motion.length) return;
+    const bytes = motion.reduce((n, x) => n + x.v, 0);
+    Alert.alert(
+      '🎞️ להשאיר רק את התמונה?',
+      `ב-${motion.length} תמונות יש סרטון קטן של 1–3 שניות (${P.sizeText(bytes)} ביחד). הסרטונים יימחקו – התמונה עצמה לא משתנה. אנדרואיד ישאל פעם אחת.`,
+      [
+        { text: 'ביטול', style: 'cancel' },
+        {
+          text: `פנה ${P.sizeText(bytes)}`,
+          onPress: async () => {
+            let saved = 0;
+            try {
+              for (let k = 0; k < motion.length; k += 500) {
+                const part = motion.slice(k, k + 500);
+                if (!(await GeoAlarm.cleanRequestWrite(part.map((x) => x.u)))) break;
+                await inParts(part, 20, 'מנקה…', async (p) => {
+                  saved += await GeoAlarm.cleanMotionStrip(p.map((x) => x.u));
+                });
+              }
+            } finally {
+              setProg(null);
+              setMotion(null);
+              S.addSaved(saved).then(setStats);
+              refreshStorage();
+            }
+            Alert.alert('🎞️ נוקה', `נחסכו ${P.sizeText(saved)}.`);
+          },
+        },
+      ]
+    );
+  };
+
+  // 1: eyes open + smile in the similar groups
+  const simGroups = cats.find((c) => c.key === 'similar')?.groups ?? [];
+  const facesTodo = simGroups.flat().filter((x) => faces[x.u] === undefined);
+  const checkFaces = async () => {
+    const out = { ...faces };
+    try {
+      await inParts(facesTodo, 12, 'מחפש עיניים פתוחות וחיוכים…', async (p) => {
+        const r = await GeoAlarm.cleanFaceScores(p.map((x) => x.u));
+        p.forEach((x) => (out[x.u] = r[x.u] ?? -1));
+      });
+    } finally {
+      setProg(null);
+      setFaces(out);
+      writeJson(FACES_KEY, out);
+    }
+  };
+
+  // 2 + 5: text in photos
+  const textTodo = useMemo(() => (photos ?? []).filter((x) => texts[x.u] === undefined && !P.isScreenshot(x)), [photos, texts]);
+  const checkTexts = async () => {
+    const out = { ...texts };
+    try {
+      await inParts(textTodo, 20, 'מחפש טקסט בתמונות…', async (p) => {
+        const r = await GeoAlarm.cleanTextLines(p.map((x) => x.u));
+        p.forEach((x) => (out[x.u] = r[x.u] ?? 0));
+      });
+    } finally {
+      setProg(null);
+      setTexts(out);
+      writeJson(TEXT_KEY, out);
+    }
+  };
+
+  // 22: temporary files and leftovers
+  const openJunk = async () => {
+    setProg('מחפש קבצים זמניים ושאריות…');
+    try {
+      const j = await GeoAlarm.cleanJunk();
+      setJunk(j);
+      if (!j.length) Alert.alert('🗑️ קבצים זמניים', '✨ אין כלום למחוק.');
+      else
+        setFileView({
+          title: '🗑️ קבצים זמניים ושאריות',
+          hint: 'תמונות ממוזערות ישנות, שאריות של אפליקציות שכבר הוסרו, קבצים זמניים ותיקיות ריקות. בטוח למחוק – מה שצריך נוצר מחדש לבד.',
+          list: j,
+          pre: j.filter((f) => f.s > 0).map((f) => f.f),
+        });
+    } finally {
+      setProg(null);
+    }
   };
 
   const folders = useMemo(() => {
@@ -1635,6 +1923,28 @@ export default function CleanPane() {
               <Text style={styles.btnText}>📅 היום בשנים קודמות ({onThisDay.length}) – לשמור או למחוק?</Text>
             </TouchableOpacity>
           ) : null}
+          {facesTodo.length ? (
+            <TouchableOpacity style={styles.btn} onPress={checkFaces}>
+              <Text style={styles.btnText}>😊 בדומות: בחר את הטובה לפי עיניים פתוחות וחיוך</Text>
+            </TouchableOpacity>
+          ) : null}
+          {textTodo.length
+            ? row('🔍', 'קבלות, מסמכים וברכות', `לחץ לחיפוש טקסט ב-${textTodo.length} תמונות (בטלפון עצמו, אפשר לעצור)`, checkTexts)
+            : null}
+          {oldBig.length
+            ? row('🗜️', 'כיווץ תמונות ישנות', `${oldBig.length} תמונות מעל שנה · חוסך בערך ${P.sizeText(P.sumSize(oldBig) * 0.35)}`, compressPhotos)
+            : null}
+          {row(
+            '🎞️',
+            'תמונות חיות',
+            motion
+              ? motion.length
+                ? `${motion.length} · סרטון קטן בתוך התמונה · ${P.sizeText(motion.reduce((n, x) => n + x.v, 0))}`
+                : '✨ אין'
+              : 'תמונות עם סרטון קצר בפנים – לחץ לבדיקה',
+            motionPhotos,
+            !!motion && !motion.length
+          )}
           <TouchableOpacity style={styles.linkBtn} onPress={scan}>
             <Text style={styles.linkText}>🔄 סרוק שוב</Text>
           </TouchableOpacity>
@@ -1651,6 +1961,10 @@ export default function CleanPane() {
         openFiles,
         !!prog
       )}
+      {allFiles
+        ? row('🗑️', 'קבצים זמניים ושאריות', junk ? `${junk.length} · ${P.sizeText(P.sumSize(junk))}` : 'שאריות של אפליקציות שהוסרו, קבצים זמניים, תיקיות ריקות', openJunk, !!prog)
+        : null}
+      {row('📲', 'אפליקציות', 'הכי כבדות, ואלה שלא פתחת חודשיים – הסרה בלחיצה', () => setAppsOpen(true))}
       {filesV ? (
         <>
           {installedApks.length
@@ -1668,6 +1982,14 @@ export default function CleanPane() {
                 })
               )
             : null}
+          {(() => {
+            const rec = filesV.filter((f) => f.a === 'recordings');
+            return rec.length
+              ? row('📞', 'הקלטות שיחה', `${rec.length} · ${P.sizeText(P.sumSize(rec))}`, () =>
+                  setFileView({ title: '📞 הקלטות שיחה', hint: 'הישנות למטה. לחיצה על ▶ משמיעה.', list: rec })
+                )
+              : null;
+          })()}
           {(() => {
             const wa = filesV.filter((f) => f.a === 'whatsapp');
             if (!wa.length) return null;
@@ -1887,10 +2209,13 @@ export default function CleanPane() {
           onDeleted={(b) => {
             S.addSaved(b).then(setStats);
             setFileView(null);
+            setJunk(null);
+            refreshStorage();
             loadFiles();
           }}
         />
       ) : null}
+      {appsOpen ? <AppsScreen onClose={() => setAppsOpen(false)} /> : null}
       <PopupShell visible={protOpen} title="🛡️ תיקיות מוגנות" onClose={() => setProtOpen(false)}>
         <Text style={styles.catSub}>מה שמסומן לא יוצע אף פעם למחיקה – לא בקטגוריות, לא באחת-אחת ולא בניקוי בלחיצה.</Text>
         {folders.map(([f, n]) => (

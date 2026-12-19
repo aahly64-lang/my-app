@@ -800,7 +800,11 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
     if (!shortcut) return;
     const t = setTimeout(async () => {
       if (shortcut.id === 'scan') scan();
-      else if (shortcut.id === 'personal') {
+      else if (shortcut.id === 'clean') {
+        // 🧹 1.60.0: the cleaning widget on the home screen
+        setCleanMode(true);
+        setCleanSeen(true);
+      } else if (shortcut.id === 'personal') {
         setWho(ME);
         setPersonalOpen(true);
       } else if (shortcut.id === 'show-id') {
@@ -3481,7 +3485,19 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
         </View>
         {cleanSeen ? (
           <View style={cleanMode ? styles.flex1 : styles.hidden}>
-            <CleanPane />
+            <CleanPane
+              onToDocs={async (files) => {
+                const saved = await saver.ask({
+                  title: `🧾 ${files.length === 1 ? 'תמונה' : `${files.length} תמונות`} מהגלריה למסמכים`,
+                  files,
+                  folder: current,
+                  mergeable: true,
+                  receipt: true,
+                });
+                afterSaved(saved, 'הקובץ');
+                return !!saved?.length;
+              }}
+            />
           </View>
         ) : null}
         <ScrollView

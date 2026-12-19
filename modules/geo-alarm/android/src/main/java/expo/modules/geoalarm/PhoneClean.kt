@@ -76,6 +76,8 @@ object PhoneClean {
     return out.toString()
   }
 
+  fun thumbFor(ctx: Context, uri: Uri, px: Int): Bitmap? = thumb(ctx, uri, px)
+
   private fun thumb(ctx: Context, uri: Uri, px: Int): Bitmap? {
     return try {
       if (Build.VERSION.SDK_INT >= 29) ctx.contentResolver.loadThumbnail(uri, Size(px, px), null)
@@ -221,6 +223,12 @@ object PhoneClean {
       "whatsapp" to File(root, "WhatsApp/Media"),
       "telegram" to File(root, "Telegram"),
       "telegram" to File(root, "Android/media/org.telegram.messenger"),
+      // 22 (1.60.0): call recordings that phones save as files
+      "recordings" to File(root, "Recordings/Call"),
+      "recordings" to File(root, "Call"),
+      "recordings" to File(root, "Sounds/CallRecord"),
+      "recordings" to File(root, "Music/Recordings/Call Recordings"),
+      "recordings" to File(root, "MIUI/sound_recorder/call_rec"),
     )
     val out = JSONArray()
     var count = 0
@@ -268,7 +276,10 @@ object PhoneClean {
     for (p in paths) {
       try {
         val f = File(p)
-        if (f.isFile && f.delete()) {
+        if (f.isDirectory && f.path.count { it == '/' } > 4 && f.deleteRecursively()) {
+          // 1.60.0: leftovers / thumbnail caches / empty folders
+          n++
+        } else if (f.isFile && f.delete()) {
           n++
           gone.add(p)
         }

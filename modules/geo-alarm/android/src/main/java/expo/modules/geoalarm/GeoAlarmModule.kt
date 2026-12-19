@@ -474,6 +474,43 @@ class GeoAlarmModule : Module() {
     AsyncFunction("cleanFiles") { PhoneClean.files(context) }
     AsyncFunction("cleanFileThumb") { path: String, px: Int -> PhoneClean.fileThumb(context, path, px) }
     AsyncFunction("cleanOpenFile") { path: String, promise: Promise -> PhoneClean.openFile(context, path) { promise.resolve(it) } }
+    // ---------- 1.60.0: 🧹 cleaner part 3 ----------
+    Function("hasUsageAccess") { CleanMore.hasUsageAccess(context) }
+    Function("openUsageAccess") { CleanMore.openUsageAccess(context) }
+    AsyncFunction("cleanApps") { CleanMore.apps(context) }
+    Function("uninstallApp") { pkg: String -> CleanMore.uninstall(context, pkg) }
+    AsyncFunction("cleanJunk") { CleanMore.junk(context) }
+    AsyncFunction("cleanCompressPhotos") { uris: List<String> -> CleanMore.compressPhotos(context, uris) }
+    AsyncFunction("cleanMotionScan") { uris: List<String> -> CleanMore.motionScan(context, uris) }
+    AsyncFunction("cleanMotionStrip") { uris: List<String> -> CleanMore.motionStrip(context, uris) }
+    AsyncFunction("cleanFaceScores") { uris: List<String> -> CleanMore.faceScores(context, uris) }
+    AsyncFunction("cleanTextLines") { uris: List<String> -> CleanMore.textLines(context, uris) }
+    Function("cleanWidgetUpdate") { CleanMore.updateWidget(context) }
+    AsyncFunction("cleanVideo") { uri: String, startMs: Double, endMs: Double, shrink: Boolean, promise: Promise ->
+      CleanVideo.run(context, uri, startMs.toLong(), endMs.toLong(), shrink) { promise.resolve(it) }
+    }
+    /** Android's "allow the app to modify these photos/videos" window (needed to compress / trim in place). */
+    AsyncFunction("cleanRequestWrite") { uris: List<String>, promise: Promise ->
+      val activity = appContext.currentActivity
+      val list = uris.map { Uri.parse(it) }
+      if (activity == null || list.isEmpty()) {
+        promise.resolve(false)
+        return@AsyncFunction
+      }
+      if (Build.VERSION.SDK_INT < 30) {
+        promise.resolve(true)
+        return@AsyncFunction
+      }
+      try {
+        val pi = android.provider.MediaStore.createWriteRequest(context.contentResolver, list)
+        pendingTrashPromise?.resolve(false)
+        pendingTrashPromise = promise
+        activity.startIntentSenderForResult(pi.intentSender, trashRequestCode, null, 0, 0, 0)
+      } catch (e: Exception) {
+        pendingTrashPromise = null
+        promise.resolve(false)
+      }
+    }
     AsyncFunction("cleanDeleteFiles") { paths: List<String> -> PhoneClean.deleteFiles(context, paths) }
 
     /** Photos / videos → the phone's trash (Android asks once for the whole group). Resolves true when done. */

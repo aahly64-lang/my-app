@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+  android:id="@+id/clean_widget_root"
+  android:layout_width="match_parent"
+  android:layout_height="match_parent"
+  android:background="@drawable/steps_widget_bg"
+  android:gravity="center"
+  android:orientation="vertical"
+  android:padding="10dp">
+
+  <TextView
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:text="🧹 מקום פנוי"
+    android:textColor="#555555"
+    android:textSize="12sp" />
+
+  <TextView
+    android:id="@+id/clean_widget_free"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:text="…"
+    android:textColor="#222222"
+    android:textSize="22sp"
+    android:textStyle="bold" />
+
+  <ProgressBar
+    android:id="@+id/clean_widget_bar"
+    style="?android:attr/progressBarStyleHorizontal"
+    android:layout_width="match_parent"
+    android:layout_height="8dp"
+    android:layout_marginTop="4dp"
+    android:max="100"
+    android:progress="0" />
+
+  <TextView
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:layout_marginTop="6dp"
+    android:text="נקה עכשיו ←"
+    android:textColor="#1A73E8"
+    android:textSize="13sp"
+    android:textStyle="bold" />
+</LinearLayout>

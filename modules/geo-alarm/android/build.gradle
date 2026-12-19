@@ -39,6 +39,12 @@ dependencies {
   implementation "androidx.camera:camera-view:1.4.0"
   implementation "androidx.camera:camera-video:1.4.0" // 1.48.0: save the set as a video
   implementation "com.google.mediapipe:tasks-vision:0.10.26"
+  // 🧹 cleaner (1.60.0): faces in bursts (eyes open + smile), text in photos (receipts / greetings), video compress + trim
+  implementation "com.google.mlkit:face-detection:16.1.7"
+  implementation "com.google.mlkit:text-recognition:16.0.1"
+  implementation "androidx.media3:media3-transformer:1.4.0"
+  implementation "androidx.media3:media3-effect:1.4.0"
+  implementation "androidx.media3:media3-common:1.4.0"
   // password-protected PDF when sharing
   // (only password encryption is used: the certificate / signing parts of BouncyCastle are left out)
   implementation("com.tom-roush:pdfbox-android:2.0.27.0") {
