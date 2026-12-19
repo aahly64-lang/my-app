@@ -211,3 +211,40 @@ Verified code 6, version 0.6.0, package name, both ARM architectures, expected
 interface strings, v2 signer matching 0.5.0, unchanged permission set, no background
 location permission, digest checks, SQLite integrity and table contents.
 Repeated the 120 searches and the mounted screen replay on the extracted asset.
+
+## 0.7.0 unified itineraries
+
+Commit 7062a15d passed three importer tests, 17 query tests on fixture and national
+data, parent and standalone type checks, a mounted screen test and Expo Android export.
+Boundary tests exercise a departure one second before the cutoff, exclusion at the
+cutoff and later transfers across midnight. Distinct services using the same
+platforms remain available. Five sort orders and duplicate removal are covered.
+
+The mounted screen test checks compact endpoint edits, cancellation, reversing a
+trip, date and time retention, GPS permission states, loading additional results,
+all five sorts, rail filters, timetables and independent walking details. The
+external map link requires user action. Location, the picker and platform APIs
+are stubbed for this test.
+
+The web rendering of the React Native components used the real schedule and
+local fonts. Four full compact cards fit at 320, 360 and 420 by 800 CSS pixels
+for the test case. Reviewed the light and dark themes, dropdowns, transfer details
+and walking controls. At 320 px a long stop name is ellipsized in the compact
+header. The full name is available in the editor and accessibility label.
+Physical Android rendering, GPS and installation remain unverified.
+
+[Preview build 50447490511](https://github.com/aahly64-lang/my-app/actions/runs/50447490511) passed.
+APK SHA-256 d365b6e183186234c5e39044b9ff4a7704e09f0124ad200f762aa7ea7a811c77.
+Bundled database SHA-256 fb06956cac7544670a419a3705980fa66f9307ffc19e78a070cc15cf7900cb5d.
+Verified code 7, version 0.7.0, both ARM architectures, Android package name,
+v2 signer matching 0.6.0, unchanged permission set, expected UI strings, archive
+and APK digests, SQLite quick check and contents of all seven database tables.
+
+Repeated 240 scheduled searches on the extracted asset, half from simulated GPS
+origins. 194 found results. Checked 23,540 returned itineraries and 54,155 legs
+for ordering, service dates, valid boardings and alightings, time windows, walking
+radii and transfer constraints. All 55 captured SQL results matched Expo SQLite
+3.45.3. For a Sunday morning case, the screen replay showed 55 distinct cards,
+including 13 different national trains. The 158 legs matched the source GTFS
+calendar, pickup and drop-off rules, stop order and times. These checks do not
+measure coverage, walkability or real-time vehicle operation.

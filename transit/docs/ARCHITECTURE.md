@@ -103,3 +103,33 @@ unknown paths. A reversal can put the virtual endpoint at the destination.
 No precise location is written to favorites, analytics or persistent storage.
 Opening external walking directions for a segment using this point sends its
 coordinates to Google Maps only when the user taps that explicitly labelled link.
+
+## Unified departure list in 0.7.0
+
+This supersedes the arrival window, separate featured rail result and display caps
+described above. All planning paths limit the first boarding to the half-open
+interval starting at the selected instant and ending six hours later. Calendar
+queries extend through the maximum visit offset per leg and up to 45 minutes per
+transfer. Later rail search advances in six-hour increments up to 36 hours.
+
+The conventional search tries exact platforms, then nearby direct journeys,
+then nearby transfers. Rail search runs alongside it and retains the best
+connection per train run. The UI normalizes both sources into itineraries with
+explicit boarding and alighting points. The key includes each service, boarding
+time and platform pair. Separate trains sharing feeders remain distinct.
+A through service arriving at the same platform earlier can suppress a detour
+from that same first vehicle. Query limits still apply in dense areas, including
+1,200 transfer candidates, 4,000 nearby direct candidates and 1,800 endpoint
+events per side. The planner can miss alternatives.
+
+A single list sorts by first boarding, arrival, elapsed time, change count or
+walking distance. Ties prefer earlier departures then earlier arrivals, fewer
+changes, less walking and earlier connections. There is no preference by mode.
+Elapsed time includes waits between services and excludes access and egress.
+Unknown walking paths contribute straight-line distance for ordering. A total
+walk time appears only when every walking segment has an estimate.
+
+The list adds twelve items per tap. An individual card expands into a timeline
+and each walking section can be opened independently. Sorting uses existing rows.
+A change of origin, destination, time or filters requests a fresh result. A new
+clock tick retains visible results during refresh and hides past departures.
