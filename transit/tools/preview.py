@@ -1,6 +1,7 @@
 """Create a standalone, disposable Expo project without modifying the parent app."""
 import hashlib
 from enrich import enrich
+from mobile_schema import write_java
 import shutil
 from pathlib import Path
 from tempfile import mkdtemp
@@ -10,8 +11,10 @@ db = root/'.cache/israel.db'
 if not db.is_file():
     raise SystemExit('Run python3 transit/tools/build.py first')
 dest = Path(mkdtemp(prefix='board-transit-'))
-for name in ['app.json','index.js','metro.config.js','package.json']:
+for name in ['app.json','index.js','metro.config.js','package.json','withUpdates.js']:
     shutil.copyfile(root/'preview'/name, dest/name)
+shutil.copytree(root/'preview/native',dest/'native')
+write_java(dest/'native/Schema.java')
 shutil.copyfile(root.parent/'tsconfig.json',dest/'tsconfig.json')
 shutil.copyfile(root/'tests/screen.test.cjs',dest/'screen.test.cjs')
 (dest/'src').mkdir()

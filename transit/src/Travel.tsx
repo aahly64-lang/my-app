@@ -4,6 +4,7 @@ import * as Location from 'expo-location';
 import * as FileSystem from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import * as Notifications from 'expo-notifications';
+import Feather from '@expo/vector-icons/Feather';
 import { WebView } from 'react-native-webview';
 import { LEAFLET_CSS, LEAFLET_JS } from '../../src/leafletAssets';
 import { useTheme, useThemedStyles } from '../../src/theme';
@@ -115,7 +116,17 @@ export function Alerts({ trip }: { trip?: Trip }) {
     </View>
   );
 }
-export function TripTools({ trip, start, back }: { trip: Trip; start: () => void; back: () => void }) {
+export function TripTools({
+  trip,
+  start,
+  back,
+  children,
+}: {
+  children?: React.ReactNode;
+  trip: Trip;
+  start: () => void;
+  back: () => void;
+}) {
   const s = useThemedStyles(styles);
   const [problem, fail] = useState(false),
     [sending, wait] = useState(false);
@@ -142,6 +153,7 @@ export function TripTools({ trip, start, back }: { trip: Trip; start: () => void
         <Button icon="calendar" disabled={sending} label="ייצוא ליומן" action={calendar} />
       </View>
       {problem && <Text style={s.warning}>לא ניתן לשתף את קובץ היומן.</Text>}
+      {children}
       <Alerts trip={trip} />
     </View>
   );
@@ -443,5 +455,99 @@ export function Companion({
         ))}
       </View>
     </ScrollView>
+  );
+}
+
+export function ReturnCheck({
+  db,
+  meta,
+  from,
+  to,
+  after,
+  prefs,
+  pick,
+}: {
+  db: q.Reader;
+  meta: q.Schedule;
+  from: q.Stop;
+  to: q.Stop;
+  after: number;
+  prefs: q.Choices;
+  pick: (p: Trip) => void;
+}) {
+  const s = useThemedStyles(styles);
+  const [busy, wait] = useState(false),
+    [issue, fail] = useState(false);
+  const [res, set] = useState<Awaited<ReturnType<typeof q.eveningReturns>>>();
+  const serial = useRef(0);
+  useEffect(() => {
+    wait(false);
+    set(undefined);
+    fail(false);
+    return () => {
+      serial.current++;
+    };
+  }, [
+    from,
+    to,
+    after,
+    prefs.direct,
+    prefs.railOnly,
+    prefs.kind,
+    prefs.pace,
+    prefs.minBuffer,
+    prefs.maxWalk,
+    prefs.avoidStairs,
+  ]);
+  async function check() {
+    const token = ++serial.current;
+    wait(true);
+    fail(false);
+    try {
+      const list = await q.eveningReturns(db, meta, from, to, after, prefs, () => token === serial.current);
+      if (token === serial.current) set(list);
+    } catch {
+      if (token === serial.current) fail(true);
+    } finally {
+      if (token === serial.current) wait(false);
+    }
+  }
+  if (!q.inRange(meta, after)) return <Text style={s.small}>אין לוח זמין לתאריך החזרה.</Text>;
+  if (!res)
+    return (
+      <View style={s.section}>
+        <Button
+          label={busy ? 'בודק נסיעות חזרה…' : 'בדיקת חזרה עד חצות'}
+          disabled={busy}
+          icon="moon"
+          action={check}
+        />
+        {issue && <Text style={s.warning}>לא ניתן לבדוק נסיעות חזרה.</Text>}
+      </View>
+    );
+  return (
+    <View style={s.transfer}>
+      <Text style={s.title}>חזרה · {q.localDay(after).split('-').reverse().join('/')}</Text>
+      <Text style={s.small}>לפי המסננים שנבחרו והלוח המתוכנן, לפני חצות. ייתכנו חלופות נוספות.</Text>
+      {res.incomplete && <Text style={s.warning}>חלק מהחיפוש נכשל. התוצאות חלקיות.</Text>}
+      {!res.latest && <Text style={s.warning}>לא נמצאה נסיעה חזרה אחרי ההגעה ועד חצות בתנאים שבחרת.</Text>}
+      {[res.latest, res.backup].map(
+        (p, i) =>
+          p && (
+            <Pressable key={p.key} accessibilityRole="button" style={s.result} onPress={() => pick(p)}>
+              <View style={s.grow}>
+                <Text style={s.highlight}>
+                  {i ? 'יציאה מוקדמת יותר' : 'היציאה המאוחרת שנמצאה'} · {q.clock(p.leave)}
+                </Text>
+                <Text style={s.detail}>
+                  {p.legs.map((l) => l.ride.line).join(' ← ')} · הגעה {q.clock(p.reach, after)}
+                </Text>
+              </View>
+              <Feather name="chevron-left" size={16} color={s.detail.color} />
+            </Pressable>
+          ),
+      )}
+      <Button label="סגירה" action={() => set(undefined)} />
+    </View>
   );
 }

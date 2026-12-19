@@ -13,6 +13,7 @@ import {
 } from '@expo-google-fonts/heebo';
 import { DARK, LIGHT, ThemeContext } from './src/theme';
 import TransitPane from './transit/src/TransitPane';
+import { updater } from './transit/src/ScheduleControl';
 import databaseName from './db-name';
 
 Notifications.setNotificationHandler({
@@ -27,18 +28,35 @@ I18nManager.forceRTL(true);
 const source = { assetId: require('./israel.db') };
 const init = async (db) => {
   await db.execAsync('PRAGMA query_only=ON');
+  if (!(await db.getFirstAsync('SELECT firstDay,lastDay FROM meta'))) throw Error('Missing schedule');
 };
-function Screen() {
-  return <TransitPane db={useSQLiteContext()} />;
+function Screen({ settings }) {
+  return <TransitPane db={useSQLiteContext()} source={settings} />;
 }
-function Loaded({ ready }) {
+function Loaded({ ready, settings }) {
   useEffect(() => {
     ready(true);
   }, [ready]);
-  return <Screen />;
+  return <Screen settings={settings} />;
 }
 function Preview() {
   const c = useColorScheme() === 'dark' ? DARK : LIGHT;
+  const [selected, select] = useState();
+  useEffect(() => {
+    if (!updater) {
+      select(databaseName);
+      return;
+    }
+    updater.selected(databaseName).then(
+      (name) => select(name || databaseName),
+      () => select(databaseName),
+    );
+  }, []);
+  function activate(name) {
+    setReady(false);
+    setError(false);
+    select(name);
+  }
   const [ready, setReady] = useState(false);
   const [error, setError] = useState(false);
   const [fonts, fontError] = useFonts({
@@ -59,14 +77,17 @@ function Preview() {
           <Text style={{ color: c.text, padding: 24 }}>
             טעינת גרסת הבדיקה נכשלה. יש לבדוק את חבילת הנתונים.
           </Text>
-        ) : fonts ? (
+        ) : fonts && selected ? (
           <SQLiteProvider
-            databaseName={databaseName}
-            assetSource={source}
+            key={selected}
+            databaseName={selected}
+            assetSource={selected === databaseName ? source : undefined}
             onInit={init}
-            onError={() => setTimeout(() => setError(true), 0)}
+            onError={() =>
+              setTimeout(() => (selected === databaseName ? setError(true) : activate(databaseName)), 0)
+            }
           >
-            <Loaded ready={setReady} />
+            <Loaded ready={setReady} settings={{ name: selected, base: databaseName, activate }} />
           </SQLiteProvider>
         ) : null}
       </ThemeContext.Provider>

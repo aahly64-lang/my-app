@@ -2,8 +2,9 @@
   "expo": {
     "name": "תחבורה · בדיקה",
     "slug": "personal-board-transit-preview",
-    "version": "0.8.0",
+    "version": "0.9.0",
     "orientation": "portrait",
+    "plugins": ["./withUpdates.js"],
     "extra": {
       "supportsRTL": true,
       "forcesRTL": true
@@ -18,7 +19,7 @@
         "android.permission.VIBRATE"
       ],
       "allowBackup": false,
-      "versionCode": 8
+      "versionCode": 9
     }
   }
 }

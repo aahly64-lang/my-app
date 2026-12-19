@@ -482,3 +482,22 @@ if (process.env.CHECK_MOT) {
     }
   });
 }
+if (process.env.CHECK_MOT) {
+  const national = connect('israel.db');
+  test('Late return reverses the trip, respects calendar boundaries and offers a different backup', async () => {
+    const meta = await q.metadata(national);
+    const [a] = await q.findStops(national, '63542'),
+      [b] = await q.findStops(national, '57919');
+    let after = epoch(meta.firstDay + 'T09:00:00Z');
+    while (new Date(after * 1000).getUTCDay() !== 0) after += 86400;
+    const { latest, backup, incomplete } = await q.eveningReturns(national, meta, a, b, after, {});
+    assert.ok(!incomplete && latest && backup);
+    assert.equal(q.localDay(latest.depart), q.localDay(after));
+    assert.ok(latest.leave > backup.leave && backup.leave >= after);
+    assert.notEqual(latest.legs[0].ride.trip, backup.legs[0].ride.trip);
+    assert.ok(q.metersBetween(latest.legs[0].board, b) <= 300);
+    assert.ok(q.metersBetween(latest.legs.at(-1).alight, a) <= 300);
+    const cancel = await q.eveningReturns(national, meta, a, b, after, {}, () => false);
+    assert.equal(cancel.latest, undefined);
+  });
+}

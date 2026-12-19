@@ -15,16 +15,17 @@ import Feather from '@expo/vector-icons/Feather';
 import * as Location from 'expo-location';
 import { useTheme, useThemedStyles } from '../../src/theme';
 import { styles } from './styles';
+import { ScheduleControl, type ScheduleSource } from './ScheduleControl';
 import { Notices } from './Notices';
 import { DeparturePicker } from './DeparturePicker';
 import * as q from './queries';
 import type { Reader, Schedule, Stop, Route, Ride } from './queries';
 import { AddressSearch, RequestBox, SavedPairs } from './Places';
-import { Companion, TripTools, Alerts } from './Travel';
+import { Companion, TripTools, Alerts, ReturnCheck } from './Travel';
 import { ItineraryCard } from './ItineraryCard';
 
 type Icon = React.ComponentProps<typeof Feather>['name'];
-type Props = { db: Reader; active?: boolean };
+type Props = { db: Reader; active?: boolean; source?: ScheduleSource };
 type Pick = 'station' | 'from' | 'to';
 type Station = Stop & { meters?: number };
 const savedKey = 'transit.favoriteStops.v1';
@@ -453,7 +454,7 @@ function TripResults({
   prefs: q.Choices;
   update: (p: q.Choices) => void;
   startTrip: (p: q.PlannedTrip) => void;
-  returnTrip: (p: q.PlannedTrip) => void;
+  returnTrip: (p: q.PlannedTrip, chosen?: q.PlannedTrip) => void;
   db: Reader;
   meta: Schedule;
   from: Stop;
@@ -666,7 +667,19 @@ function TripResults({
           open={open}
           useStops={useStops}
           planned={trip}
-          tools={<TripTools trip={trip} start={() => startTrip(trip)} back={() => returnTrip(trip)} />}
+          tools={
+            <TripTools trip={trip} start={() => startTrip(trip)} back={() => returnTrip(trip)}>
+              <ReturnCheck
+                db={db}
+                meta={meta}
+                from={from}
+                to={to}
+                after={trip.reach + 300}
+                prefs={{ ...prefs, direct, pace, railOnly, kind }}
+                pick={(p) => returnTrip(trip, p)}
+              />
+            </TripTools>
+          }
         />
       ))}
       {rows.length > limit && (
@@ -710,7 +723,7 @@ function TripResults({
   );
 }
 
-export default function TransitPane({ db, active = true }: Props) {
+export default function TransitPane({ db, active = true, source }: Props) {
   const s = useThemedStyles(styles),
     c = useTheme();
   const [prefs, update] = useState<q.Choices>({});
@@ -1341,13 +1354,7 @@ export default function TransitPane({ db, active = true }: Props) {
       contentContainerStyle={[s.content, compact && s.compactContent]}
       keyboardShouldPersistTaps="handled"
     >
-      <View style={s.between}>
-        <Text style={s.hero}>תחבורה</Text>
-        <View style={s.status}>
-          <Feather name="clock" color={c.onAccentSoft} size={15} />
-          <Text style={s.statusLabel}>לוח מתוכנן בלבד</Text>
-        </View>
-      </View>
+      <ScheduleControl source={source} lastDay={meta?.lastDay} />
       <Message busy={!meta} error={bad} />
       {meta && !valid && (
         <Text style={s.warning}>
@@ -1574,13 +1581,13 @@ export default function TransitPane({ db, active = true }: Props) {
                     prefs={prefs}
                     update={update}
                     startTrip={(trip) => guide({ trip, from, to })}
-                    returnTrip={(trip) => {
+                    returnTrip={(trip, selectedReturn) => {
                       clear();
                       setFrom(to);
                       setTo(from);
-                      setForm(true);
-                      fix(Math.ceil(trip.reach / 60) * 60 + 3600);
-                      update({ ...prefs, arriveBy: false });
+                      setForm(!selectedReturn);
+                      fix(selectedReturn?.leave ?? Math.ceil(trip.reach / 60) * 60 + 3600);
+                      update({ ...prefs, arriveBy: false, extended: selectedReturn ? true : prefs.extended });
                       setOrder('depart');
                       scroll.current?.scrollTo({ y: 0, animated: false });
                     }}
@@ -1620,7 +1627,7 @@ export default function TransitPane({ db, active = true }: Props) {
       {meta && (
         <Text style={s.footer}>
           משרד התחבורה · שעון ישראל · עד {displayDate(meta.lastDay)}
-          {'\n'}הלוח אינו כולל עיכובים או ביטולים בזמן אמת.{'\n'}גרסת בדיקה 0.8.0
+          {'\n'}הלוח אינו כולל עיכובים או ביטולים בזמן אמת.{'\n'}גרסת בדיקה 0.9.0
         </Text>
       )}
       <Notices />

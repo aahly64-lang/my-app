@@ -1587,3 +1587,48 @@ export function calendarEntry(p: PlannedTrip, created: number) {
   ];
   return lines.map(fold).join('\r\n') + '\r\n';
 }
+
+// Search backwards through local calendar-day windows. A return may arrive after
+// midnight. Only the first vehicle is constrained to the selected evening.
+export async function eveningReturns(
+  db: Reader,
+  meta: Schedule,
+  origin: Stop,
+  destination: Stop,
+  after: number,
+  prefs: Choices,
+  active = () => true,
+) {
+  if (!inRange(meta, after)) throw RangeError('Date outside schedule');
+  const day = localDay(after);
+  let left = after,
+    right = after + 27 * 3600;
+  while (left + 1 < right) {
+    const mid = Math.floor((left + right) / 2);
+    if (localDay(mid) === day) left = mid;
+    else right = mid;
+  }
+  const end = right;
+  const found: PlannedTrip[] = [];
+  let incomplete = false;
+  for (let until = end; until > after && active(); until -= departureWindow) {
+    // Overlap one hour for approaches at window boundaries.
+    const start = Math.max(after, until - departureWindow);
+    const { rows, warning } = await searchTrips(db, meta, destination, origin, start, {
+      ...prefs,
+      arriveBy: false,
+      extended: true,
+    });
+    incomplete = incomplete || !!warning;
+    for (const row of rows) {
+      if (row.leave >= after && row.depart < end && !found.some((p) => p.key === row.key)) found.push(row);
+    }
+    if (new Set(found.map((r) => r.legs[0].ride.trip)).size >= 2 || start === after) break;
+    until += 3600;
+  }
+  const sorted = rankPlans(found, 'latest');
+  const latest = sorted[0];
+  const backup =
+    latest && sorted.find((p) => p.leave < latest.leave && p.legs[0].ride.trip !== latest.legs[0].ride.trip);
+  return { latest, backup, incomplete };
+}

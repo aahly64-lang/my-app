@@ -20,6 +20,8 @@ let picker;
 const opened = [];
 let mapFailure = false;
 const reminders = new Map();
+let updateResult = 'same';
+const refreshLog = [];
 const stubs = {
   'expo-file-system': {},
   'expo-sharing': {},
@@ -37,6 +39,18 @@ const stubs = {
     cancelScheduledNotificationAsync: async (id) => reminders.delete(id),
   },
   'react-native': {
+    NativeModules: {
+      ScheduleUpdates: {
+        refresh: async (name, automatic) => {
+          refreshLog.push([name, automatic]);
+          if (updateResult === 'invalid') throw { code: 'invalid' };
+          return updateResult;
+        },
+        progress: async () => '',
+        stop: () => {},
+        rollback: async (base) => base,
+      },
+    },
     Linking: {
       openURL: async (url) => {
         if (mapFailure) throw Error('No maps');
@@ -518,4 +532,39 @@ test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
   await edit();
   await waitFor('כתובת משוערת');
   assert.ok(!JSON.stringify([...storage]).includes('יפו 1'));
+
+  act(() => tree.unmount());
+  const testName = 'schedule-' + '0'.repeat(16) + '.db';
+  const switched = [];
+  await act(async () => {
+    tree = create(
+      React.createElement(Pane, {
+        db,
+        source: { name: testName, base: testName, activate: (n) => switched.push(n) },
+      }),
+    );
+    await delay(20);
+  });
+  await tapLabel('לוח מתוכנן ועדכונים');
+  assert.equal(refreshLog.length, 0);
+  await press('עדכון כעת');
+  assert.equal(refreshLog.length, 0);
+  await press('אישור הורדה');
+  await waitFor('הלוח במכשיר זהה');
+  updateResult = 'invalid';
+  await press('עדכון כעת');
+  await press('אישור הורדה');
+  await waitFor('הלוח הנוכחי נשמר');
+  assert.equal(switched.length, 0);
+  updateResult = 'feed-' + '1'.repeat(64) + '.db';
+  await press('עדכון אוטומטי ברשת לא מוגבלת');
+  await waitFor('הפעלת הלוח החדש');
+  assert.equal(switched.length, 0);
+  assert.deepEqual(refreshLog, [
+    [testName, false],
+    [testName, false],
+    [testName, true],
+  ]);
+  await press('הפעלת הלוח החדש');
+  assert.deepEqual(switched, [updateResult]);
 });
