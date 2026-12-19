@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Text, TextInput, Pressable, View, Keyboard } from 'react-native';
-import { bounded } from './Position';
+import { bounded, ensurePermission, PositionError, positionMessage } from './Position';
+import { begin } from './PositionLog';
+import { LocationDiagnostics } from './LocationDiagnostics';
 import { suggestAddresses, Suggestion } from './Addresses';
 import { NearbySummary } from './EndpointPicker';
 import * as Location from 'expo-location';
@@ -90,17 +92,16 @@ export function AddressSearch({
     wait(true);
     show('');
     set([]);
+    const note = begin('address');
     try {
-      const access = await bounded(Location.requestForegroundPermissionsAsync(), 12000);
-      if (!access.granted) {
-        show('לחיפוש בשירות של הטלפון נדרשת הרשאת מיקום. החיפוש המקומי והמפה זמינים גם בלעדיה.');
-        return;
-      }
+      await ensurePermission(undefined, undefined, note);
+      note('geocoding');
       const raw = await bounded(Location.geocodeAsync(query), 9000);
       const results = raw
         .filter((p) => p.latitude > 29 && p.latitude < 34 && p.longitude > 34 && p.longitude < 36.2)
         .slice(0, 3);
       if (!results.length) {
+        note('addressEmpty');
         show('לא התקבלה כתובת מהטלפון. הוסיפו יישוב או סמנו נקודה במפה.');
         return;
       }
@@ -115,9 +116,16 @@ export function AddressSearch({
           return q.addressPoint(title, p.latitude, p.longitude);
         }),
       );
+      note('addressFound');
       set(points);
-    } catch {
-      show('שירות הכתובות לא השיב. אפשר לבחור תוצאה מקומית או לסמן נקודה במפה.');
+    } catch (e) {
+      if (e instanceof PositionError && e.kind !== 'timeout') {
+        note(e.kind);
+        show(positionMessage(e));
+      } else {
+        note('addressError');
+        show('שירות הכתובות לא השיב. אפשר לבחור תוצאה מקומית או לסמן נקודה במפה.');
+      }
     } finally {
       wait(false);
     }
@@ -156,7 +164,14 @@ export function AddressSearch({
         />
       </View>
       <Text style={s.small}>לחיצה תעביר את החיפוש לשירות הכתובות של המכשיר.</Text>
-      {!!msg && <Text style={s.warning}>{msg}</Text>}
+      {!!msg && (
+        <>
+          <Text style={s.warning}>{msg}</Text>
+          <View style={s.wrap}>
+            <LocationDiagnostics />
+          </View>
+        </>
+      )}
       {found.map((p, i) => (
         <View style={s.transfer} key={i}>
           <Text style={s.title}>{p.name}</Text>

@@ -306,3 +306,8 @@ relative to firstDay, so this is a different mix of weekdays from the newer down
 ### 0.11.0
 - TypeScript, importer (3), national + fixture queries (22), staged tests (5) pass. The staged tests cover offline lookup, street-only and numbered suggestions, selecting and moving a map pin without GPS, feeder trips and final walking time in both directions, mock permission/provider stalls, timeout, native fallback, cancellation and stale/coarse location handling.
 - The 120 arrive-by scenarios on the bundled schedule checked 4,017 itineraries and 8,585 vehicle legs. The Android provider and map are stubbed in tests. Verify real permission and fix behavior on physical devices before merging.
+
+### 0.12.0
+
+- Local importer tests (3), routing tests (22), staged tests (6), TypeScript, Android prebuild and Metro export passed. Android permission mocks cover pre-granted fine and coarse location, a lost dialog callback after a grant, a stalled dialog, rejection and the read-only diagnostic view. Diagnostic events contain step labels and relative times only.
+- Checked opening, refreshing and closing the diagnostic view in a simulated layout at widths 320, 360 and 420. Real Android permission state, signal availability, installation and GPS reception still need device verification.

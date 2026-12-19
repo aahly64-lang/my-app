@@ -139,6 +139,30 @@ function load(file) {
   return exports;
 }
 test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
+  const rn = stubs['react-native'];
+  rn.Platform = { OS: 'android' };
+  let prompts = 0;
+  rn.PermissionsAndroid = {
+    check: async () => gpsAllowed,
+    requestMultiple: async (permissions) => {
+      prompts++;
+      return Object.fromEntries(permissions.map((p) => [p, gpsAllowed ? 'granted' : 'never_ask_again']));
+    },
+  };
+  rn.NativeModules.TransitPosition = {
+    permissionLevel: async () => {
+      permissionChecks++;
+      return gpsAllowed ? 'fine' : 'none';
+    },
+    servicesEnabled: async () => gpsEnabled,
+    locate: async () => null,
+    cancel: () => {},
+  };
+  t.after(() => {
+    delete rn.Platform;
+    delete rn.PermissionsAndroid;
+    delete rn.NativeModules.TransitPosition;
+  });
   const d = new DatabaseSync('israel.db', { readOnly: true });
   const db = { getAllAsync: async (sql, ...values) => d.prepare(sql).all(...values) };
   const { firstDay } = d.prepare('SELECT firstDay FROM meta').get();
@@ -425,6 +449,12 @@ test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
   await waitFor('אין הרשאת מיקום');
   assert.ok(contains('63566') && contains('17038') && contains('הרשאות האפליקציה'));
   assert.equal(gpsQueries, 0);
+  const deniedPrompts = prompts;
+  await press('אבחון מיקום');
+  await waitFor('יש לאשר גישה בהגדרות האפליקציה');
+  await waitFor('אין הרשאה');
+  assert.equal(prompts, deniedPrompts);
+  await press('סגירה');
   gpsAllowed = true;
   gpsEnabled = false;
   await press('המיקום שלי');
@@ -436,6 +466,7 @@ test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
   await tapLabel('יציאה ', 'רכבת ');
   await waitFor('יצחק נבון');
   assert.equal(gpsQueries, 1);
+  assert.equal(prompts, deniedPrompts);
   await edit();
   await waitFor('מיקום חד־פעמי');
   assert.ok(contains('17038') && !contains('מסוף בית אל · 63566'));
@@ -545,6 +576,7 @@ test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
   await press('בחירת כתובת');
   await edit();
   await waitFor('כתובת משוערת');
+  assert.equal(prompts, deniedPrompts);
   assert.ok(!JSON.stringify([...storage]).includes('יפו 1'));
 
   act(() => tree.unmount());
@@ -773,9 +805,9 @@ test('Bounded fixes, stuck permission/cache/providers, cancellation, imprecise a
   });
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   async function advance(n) {
-    for (let i = 0; i < 20; i++) await Promise.resolve();
+    await new Promise(setImmediate);
     t.mock.timers.tick(n);
-    for (let i = 0; i < 20; i++) await Promise.resolve();
+    await new Promise(setImmediate);
   }
   geo.requestForegroundPermissionsAsync = pending;
   const noPermission = assert.rejects(pos.acquirePosition(), (e) => e.kind === 'permissionsTimeout');
@@ -873,4 +905,118 @@ test('Type a street, refine on the map, inspect drop-off stops, confirm a door w
   await wait('ברגל ליעד');
   assert.equal(permissionChecks, before);
   assert.ok(!JSON.stringify([...storage]).includes(example.street));
+});
+
+test('Android skips the hanging Expo permission dialog, recovers from missing OS callback and records no coordinates', async (t) => {
+  const rn = stubs['react-native'],
+    geo = stubs['expo-location'];
+  const saved = { ...geo };
+  const file = path.resolve('transit/src/Position.ts');
+  const log = load(path.resolve('transit/src/PositionLog.ts'));
+  const pending = () => new Promise(() => {});
+  let permission = 'fine',
+    requests = 0,
+    expoPrompts = 0,
+    fixes = 0,
+    granted = false;
+  const native = {
+    permissionLevel: async () => permission,
+    servicesEnabled: async () => true,
+    locate: async () => null,
+    cancel: () => {},
+  };
+  rn.NativeModules.TransitPosition = native;
+  rn.Platform = { OS: 'android' };
+  rn.PermissionsAndroid = {
+    check: async () => granted,
+    requestMultiple: async (permissions) => {
+      requests++;
+      assert.deepEqual(permissions, [
+        'android.permission.ACCESS_COARSE_LOCATION',
+        'android.permission.ACCESS_FINE_LOCATION',
+      ]);
+      return pending();
+    },
+  };
+  geo.requestForegroundPermissionsAsync = () => {
+    expoPrompts++;
+    return pending();
+  };
+  geo.getForegroundPermissionsAsync = pending;
+  geo.hasServicesEnabledAsync = pending;
+  geo.getLastKnownPositionAsync = pending;
+  geo.getCurrentPositionAsync = async (opts) => {
+    fixes++;
+    assert.equal(opts.accuracy, geo.Accuracy.Balanced);
+    return { coords: { latitude: 31.887654, longitude: 34.56789, accuracy: 13 }, timestamp: Date.now() };
+  };
+  cache.delete(file);
+  const pos = load(file);
+  t.after(() => {
+    cache.delete(file);
+    delete rn.NativeModules.TransitPosition;
+    delete rn.PermissionsAndroid;
+    delete rn.Platform;
+    Object.assign(geo, saved);
+  });
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const tick = async (ms) => {
+    await new Promise(setImmediate);
+    t.mock.timers.tick(ms);
+    await new Promise(setImmediate);
+  };
+  for (const level of ['fine', 'coarse']) {
+    permission = level;
+    const p = await pos.acquirePosition();
+    assert.ok(p.coords.accuracy === 13);
+    assert.equal(requests, 0);
+    assert.deepEqual(
+      log.snapshot().rows.map((r) => r.step),
+      ['checking', level, 'provider', 'current', 'fresh'],
+    );
+  }
+  assert.equal(expoPrompts, 0);
+  assert.equal(fixes, 2);
+  assert.doesNotMatch(
+    JSON.stringify(log.snapshot()),
+    /31\.887654|34\.56789|coords|accuracy|latitude|longitude|timestamp/,
+  );
+  permission = 'none';
+  const missing = pos.acquirePosition();
+  await tick(0);
+  assert.equal(requests, 1);
+  permission = 'fine';
+  await tick(501);
+  await missing;
+  assert.equal(fixes, 3);
+  assert.ok(log.snapshot().rows.some((r) => r.step === 'recovered'));
+  await tick(12000);
+  native.permissionLevel = pending;
+  granted = true;
+  const fallback = pos.acquirePosition();
+  await tick(901);
+  await fallback;
+  assert.equal(fixes, 4);
+  assert.equal(requests, 1);
+  native.permissionLevel = async () => 'none';
+  granted = false;
+  const refused = assert.rejects(pos.acquirePosition(), (e) => e.kind === 'permissionsTimeout');
+  await tick(12001);
+  await refused;
+  assert.equal(fixes, 4);
+  assert.equal(requests, 2);
+  assert.equal(log.snapshot().rows.at(-1).step, 'permissionsTimeout');
+  rn.PermissionsAndroid.requestMultiple = async () => ({
+    'android.permission.ACCESS_COARSE_LOCATION': 'denied',
+    'android.permission.ACCESS_FINE_LOCATION': 'denied',
+  });
+  await assert.rejects(pos.acquirePosition(), (e) => e.kind === 'permission');
+  assert.equal(fixes, 4);
+  native.permissionLevel = async () => 'unknown';
+  rn.PermissionsAndroid.check = pending;
+  const failed = assert.rejects(pos.acquirePosition(), (e) => e.kind === 'checkFailed');
+  await tick(1001);
+  await failed;
+  assert.equal(expoPrompts, 0);
+  assert.equal(fixes, 4);
 });

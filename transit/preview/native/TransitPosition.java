@@ -1,6 +1,9 @@
 package il.board.transit;
 
 import android.content.Context;
+import android.Manifest;
+import android.content.pm.PackageManager;
+import android.os.Build;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
@@ -22,10 +25,30 @@ public final class TransitPosition extends ReactContextBaseJavaModule implements
     context.addLifecycleEventListener(this);
   }
   @Override public String getName(){return "TransitPosition";}
+  // checkSelfPermission is a read-only check for the preview's own UID and package.
+  private String level(){
+    Context ctx=getReactApplicationContext();
+    if(ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED)return "fine";
+    if(ctx.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)==PackageManager.PERMISSION_GRANTED)return "coarse";
+    return "none";
+  }
+  @ReactMethod public void permissionLevel(Promise result){
+    try{result.resolve(level());}catch(RuntimeException e){result.resolve("unknown");}
+  }
+  @ReactMethod public void servicesEnabled(Promise result){
+    try{
+      if(manager==null){result.resolve(null);return;}
+      if(Build.VERSION.SDK_INT>=28)result.resolve(manager.isLocationEnabled());
+      else result.resolve(manager.isProviderEnabled(LocationManager.GPS_PROVIDER)||
+                          manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER));
+    }catch(RuntimeException e){result.resolve(null);}
+  }
   @ReactMethod public void locate(String token, Promise result) {
     main.post(() -> {
       if (current != null) current.finish(null);
       if (paused || manager == null) { result.resolve(null); return; }
+      try{if("none".equals(level())){result.resolve(null);return;}}
+      catch(RuntimeException e){result.resolve(null);return;}
       current = new Request(token, result);
       current.start();
     });

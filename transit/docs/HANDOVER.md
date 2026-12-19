@@ -137,3 +137,9 @@
 - Address directory ships separately from timetable updates. Hebrew indexed search is local, both orders, and works without GPS permission. The phone geocoder is optional and sends the query to the device service only after the search button. Some areas inferred from nearest stop. Street anchors never masquerade as house numbers. Manual pin selection with a preview of three direction-appropriate nearby stops. No saved addresses or device locations in favorites.
 - Door endpoints consider boarding vs alighting platforms up to 1 km, extending to 2 km in sparse areas. The existing router considers direct, transfer and rail service; additional three-bus search for missing options or long walk alternatives, with an opt-in expanded filter. Preserve alternatives with smaller endpoint walks and default to early arrival at the door for a new address or GPS origin. Where no path exists, show estimated minutes from air distance times 1.35 at the selected walking pace. Street and GPS links are estimates, never turn-by-turn directions. No new paid Maps API.
 - Physical GPS and phone geocoder behavior still require an Android test. A cached pin, simulated fixes, a timetable and a routing fixture are not proof of device behavior. Maps configuration is unchanged from 0.10.
+
+## גרסת ניסוי 0.12.0
+
+- לפני בקשת הרשאה בודקים ישירות באנדרואיד אם כבר ניתנה גישה למיקום מדויק או משוער. בשני המצבים ממשיכים לאיתור. כשממתינים לאישור חדש, בדיקה חוזרת מזהה אישור גם אם התשובה מחלון ההרשאות אבדה.
+- ״אבחון מיקום״ מופיע לצד שגיאת איתור ובתחתית המסך. הוא בודק את ההרשאה ואת מצב שירותי המיקום ומציג את שלבי הניסיון האחרון בזיכרון בלבד, ללא כתובת או קואורדינטות. פתיחת האבחון אינה מפעילה איתור.
+- נדרשת בדיקת התקנה מעל 0.11.0 במכשיר אנדרואיד עם הרשאה קיימת, הפעלת ״המיקום שלי״ ואימות שנבחר מוצא נכון. אם האיתור נכשל, לבדוק את השלב האחרון באבחון לפני שינוי הגדרות. גרסת הניסוי נפרדת מהיישום הראשי.

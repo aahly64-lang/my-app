@@ -7,6 +7,8 @@ import * as Notifications from 'expo-notifications';
 import Feather from '@expo/vector-icons/Feather';
 import { TransitMap } from './TransitMap';
 import { routeSegment, walkSegments, Segment } from './Geometry';
+import { LocationDiagnostics } from './LocationDiagnostics';
+import { begin } from './PositionLog';
 import { acquirePosition, usableFix, positionMessage } from './Position';
 import { useTheme, useThemedStyles } from '../../src/theme';
 import { styles } from './styles';
@@ -244,7 +246,7 @@ export function Companion({
       if (fetching || !active) return;
       fetching = true;
       try {
-        const p = await acquirePosition(() => active);
+        const p = await acquirePosition(() => active, undefined, begin('trip'));
         if (!active) return;
         record(p);
         if (!sub) {
@@ -397,7 +399,14 @@ export function Companion({
             {point?.accuracy ? ' · דיוק כ־' + point.accuracy + ' מ׳' : ''}
           </Text>
         )}
-        {!!warning && <Text style={s.warning}>{warning}</Text>}
+        {!!warning && (
+          <>
+            <Text style={s.warning}>{warning}</Text>
+            <View style={s.wrap}>
+              <LocationDiagnostics />
+            </View>
+          </>
+        )}
       </View>
       <View style={s.card}>
         <Text style={s.title}>תחנות בדרך · {leg.ride.line}</Text>

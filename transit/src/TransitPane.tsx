@@ -12,6 +12,8 @@ import {
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Feather from '@expo/vector-icons/Feather';
+import { LocationDiagnostics } from './LocationDiagnostics';
+import { begin } from './PositionLog';
 import { EndpointPicker, NearbySummary } from './EndpointPicker';
 import { bounded, acquirePosition, phaseText, PositionError, positionMessage } from './Position';
 import { useTheme, useThemedStyles } from '../../src/theme';
@@ -1010,14 +1012,20 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
     retry(false);
     locate(true);
     progress('permission');
+    const note = begin(asOrigin ? 'origin' : 'nearby');
     try {
-      const position = await acquirePosition(live, (step) => {
-        if (live()) progress(step);
-      });
+      const position = await acquirePosition(
+        live,
+        (step) => {
+          if (live()) progress(step);
+        },
+        note,
+      );
       if (!live()) return;
       const { latitude, longitude, accuracy } = position.coords;
       const point = q.locationPoint(latitude, longitude, accuracy);
       progress('stops');
+      note('stops');
       const rows = await bounded(
         asOrigin ? q.endpointStops(db, point, 'board') : q.nearby(db, latitude, longitude),
         5000,
@@ -1026,6 +1034,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
         throw new PositionError('database');
       });
       if (!live()) return;
+      note(rows.length ? 'complete' : 'noStops');
       if (!asOrigin) {
         setLocal(rows);
         return;
@@ -1052,7 +1061,8 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
     } catch (e) {
       if (!live()) return;
       if (e instanceof PositionError) {
-        setSettings(['settings', 'accuracy', 'permissionsTimeout'].includes(e.kind));
+        note(e.kind);
+        setSettings(['settings', 'accuracy', 'permissionsTimeout', 'checkFailed'].includes(e.kind));
         const raw = e.candidate;
         if (raw)
           suggest({
@@ -1103,6 +1113,11 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
             icon="map-pin"
             onPress={() => manualPoint('from', fallback ?? from)}
           />
+        </View>
+      )}
+      {(retryOrigin || settings || !plan) && (
+        <View style={s.wrap}>
+          <LocationDiagnostics />
         </View>
       )}
       {settings && (
@@ -1731,9 +1746,10 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
       {meta && (
         <Text style={s.footer}>
           משרד התחבורה · שעון ישראל · עד {displayDate(meta.lastDay)}
-          {'\n'}הלוח אינו כולל עיכובים או ביטולים בזמן אמת.{'\n'}גרסת בדיקה 0.11.0
+          {'\n'}הלוח אינו כולל עיכובים או ביטולים בזמן אמת.{'\n'}גרסת בדיקה 0.12.0
         </Text>
       )}
+      <LocationDiagnostics link />
       <Notices />
     </ScrollView>
   );
