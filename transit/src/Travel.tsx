@@ -7,7 +7,7 @@ import * as Notifications from 'expo-notifications';
 import Feather from '@expo/vector-icons/Feather';
 import { TransitMap } from './TransitMap';
 import { routeSegment, walkSegments, Segment } from './Geometry';
-import { locationAccess, usableFix, positionMessage } from './Position';
+import { acquirePosition, usableFix, positionMessage } from './Position';
 import { useTheme, useThemedStyles } from '../../src/theme';
 import { styles } from './styles';
 import { Button } from './Places';
@@ -189,67 +189,99 @@ export function Companion({
   const [err, fail] = useState(false);
   useEffect(() => {
     let active = true;
-    set(undefined); draw(undefined); setWalking(undefined); fail(false);
-    const edges = trip.legs.map((l,i)=>[trip.legs[i-1]?.alight ?? from,l.board] as const);
-    edges.push([trip.legs[trip.legs.length-1].alight,to]);
-    Promise.all(edges.map(([a,b])=>walkSegments(db,a,b))).then(rows=>{if(active)setWalking(rows);});
-    Promise.all(trip.legs.map(async (leg) => {
-      const calls = await q.calls(db, leg.ride.pattern);
-      const points = q.mappedLeg(calls, leg);
-      return { points, segment: await routeSegment(db,leg,points,calls) };
-    })).then(rows => {
-      if (active) {
-        set(rows.map(r=>r.points)); draw(rows.map(r=>r.segment));
-        fail(rows.some(r=>r.points.length<2));
-      }
-    },()=>{if(active)fail(true);});
+    set(undefined);
+    draw(undefined);
+    setWalking(undefined);
+    fail(false);
+    const edges = trip.legs.map((l, i) => [trip.legs[i - 1]?.alight ?? from, l.board] as const);
+    edges.push([trip.legs[trip.legs.length - 1].alight, to]);
+    Promise.all(edges.map(([a, b]) => walkSegments(db, a, b))).then((rows) => {
+      if (active) setWalking(rows);
+    });
+    Promise.all(
+      trip.legs.map(async (leg) => {
+        const calls = await q.calls(db, leg.ride.pattern);
+        const points = q.mappedLeg(calls, leg);
+        return { points, segment: await routeSegment(db, leg, points, calls) };
+      }),
+    ).then(
+      (rows) => {
+        if (active) {
+          set(rows.map((r) => r.points));
+          draw(rows.map((r) => r.segment));
+          fail(rows.some((r) => r.points.length < 2));
+        }
+      },
+      () => {
+        if (active) fail(true);
+      },
+    );
     const id = setInterval(() => tick(q.now()), 10000);
     return () => {
       active = false;
       clearInterval(id);
     };
-  }, [db, trip]);
+  }, [db, trip, from, to]);
   useEffect(() => {
     if (!gps) {
       mark(undefined);
       return;
     }
     let active = true,
-      gotFix = false,
       sub: Location.LocationSubscription | undefined;
-    const timer = setTimeout(()=>{if(active&&!gotFix)show("עדיין אין מיקום מדויק. בדקו את הרשאת המיקום ונסו במקום פתוח.");},35000);
-    const stop = (txt: string) => {
-      if (active) {
-        show(txt);
-        track(false);
+    let lastUpdate = 0;
+    let fetching = false;
+    function record(p: Location.LocationObject) {
+      if (!active || !usableFix(p, 90000, 200) || p.timestamp < lastUpdate) return;
+      lastUpdate = p.timestamp;
+      mark({
+        point: q.locationPoint(p.coords.latitude, p.coords.longitude, p.coords.accuracy),
+        timestamp: p.timestamp,
+      });
+      tick(q.now());
+    }
+    async function refresh() {
+      if (fetching || !active) return;
+      fetching = true;
+      try {
+        const p = await acquirePosition(() => active);
+        if (!active) return;
+        record(p);
+        if (!sub) {
+          // Keep the first one-shot fix available even if Play Services never starts a watch.
+          Location.watchPositionAsync(
+            {
+              accuracy: Location.Accuracy.Balanced,
+              timeInterval: 4000,
+              distanceInterval: 5,
+              mayShowUserSettingsDialog: false,
+            },
+            record,
+            () => {},
+          ).then(
+            (w) => {
+              if (!active || sub) w.remove();
+              else sub = w;
+            },
+            () => {},
+          );
+        }
+      } catch (e) {
+        if (active && (!lastUpdate || Date.now() - lastUpdate > 60000)) {
+          show(positionMessage(e));
+          track(false);
+        }
+      } finally {
+        fetching = false;
       }
-    };
-    (async () => {
-      await locationAccess();
-      if (!active) return;
-      const last = await Location.getLastKnownPositionAsync({maxAge:30000,requiredAccuracy:100}).catch(()=>null);
-      if (!active) return;
-      if (usableFix(last,30000,100)) { gotFix=true; mark({point:q.locationPoint(last!.coords.latitude,last!.coords.longitude,last!.coords.accuracy),timestamp:last!.timestamp}); }
-      const watch = await Location.watchPositionAsync(
-        { accuracy: Location.Accuracy.Balanced, timeInterval: 3000, distanceInterval: 5, mayShowUserSettingsDialog: true },
-        (p) => {
-          if (active && usableFix(p)) {
-            if(!gotFix)show("");
-            gotFix=true;
-            mark({
-              point: q.locationPoint(p.coords.latitude, p.coords.longitude, p.coords.accuracy),
-              timestamp: p.timestamp,
-            });
-          }
-        },
-        () => stop('עדכון המיקום הופסק.'),
-      );
-      if (!active) watch.remove();
-      else sub = watch;
-    })().catch(e => stop(positionMessage(e)));
+    }
+    refresh();
+    const timer = setInterval(() => {
+      if (lastUpdate && Date.now() - lastUpdate > 40000) refresh();
+    }, 10000);
     return () => {
       active = false;
-      clearTimeout(timer);
+      clearInterval(timer);
       sub?.remove();
     };
   }, [gps]);
@@ -260,17 +292,17 @@ export function Companion({
     if (!geometry || !walking) return [];
     if (!all) return [geometry[step]];
     const route: Segment[] = [];
-    trip.legs.forEach((leg,i)=>route.push(...walking[i],geometry[i]));
+    trip.legs.forEach((leg, i) => route.push(...walking[i], geometry[i]));
     route.push(...walking[trip.legs.length]);
     return route;
   }, [all, trip, geometry, walking, step]);
-  const pins = useMemo(()=> {
+  const pins = useMemo(() => {
     const selected = all ? trip.legs : [trip.legs[step]];
-    const result = selected.flatMap(l=>[l.board,l.alight]);
-    if(all&&from.id!==result[0].id)result.unshift(from);
-    if(all&&to.id!==result[result.length-1].id)result.push(to);
+    const result = selected.flatMap((l) => [l.board, l.alight]);
+    if (all && from.id !== result[0].id) result.unshift(from);
+    if (all && to.id !== result[result.length - 1].id) result.push(to);
     return result;
-  },[all,trip,step,from,to]);
+  }, [all, trip, step, from, to]);
   const prev = trip.legs[step - 1]?.alight ?? from;
   const final = step === trip.legs.length - 1;
   const distance = point ? q.metersBetween(point, leg.alight) : undefined;

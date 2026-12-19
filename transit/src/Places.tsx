@@ -1,5 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Text, TextInput, Pressable, View, Keyboard, Linking } from 'react-native';
+import { Text, TextInput, Pressable, View, Keyboard } from 'react-native';
+import { bounded } from './Position';
+import { suggestAddresses, Suggestion } from './Addresses';
+import { NearbySummary } from './EndpointPicker';
 import * as Location from 'expo-location';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Feather from '@expo/vector-icons/Feather';
@@ -39,79 +42,129 @@ export function Button({
     </Pressable>
   );
 }
-export function AddressSearch({ query, choose }: { query: string; choose: (s: q.Stop) => void }) {
+export function AddressSearch({
+  db,
+  addresses,
+  query,
+  choose,
+  role,
+  pace,
+  map,
+}: {
+  db: q.Reader;
+  addresses?: q.Reader;
+  query: string;
+  choose: (s: q.Stop) => void;
+  role: 'board' | 'alight';
+  pace: q.Pace;
+  map: (s?: q.Stop) => void;
+}) {
   const s = useThemedStyles(styles);
   const [found, set] = useState<q.Stop[]>([]),
-    [msg, show] = useState(''),
+    [local, offer] = useState<Suggestion[]>([]);
+  const [msg, show] = useState(''),
     [busy, wait] = useState(false);
+  useEffect(() => {
+    if (!addresses) return;
+    let active = true;
+    const id = setTimeout(
+      () =>
+        bounded(suggestAddresses(addresses, query), 4000).then(
+          (rows) => {
+            if (active) offer(rows);
+          },
+          () => {
+            if (active) show('החיפוש המקומי לא זמין. אפשר לנסות את שירות הכתובות של הטלפון.');
+          },
+        ),
+      240,
+    );
+    return () => {
+      active = false;
+      clearTimeout(id);
+    };
+  }, [addresses, query]);
   async function lookup() {
+    if (busy) return;
     Keyboard.dismiss();
     wait(true);
     show('');
     set([]);
     try {
-      const access = await Location.requestForegroundPermissionsAsync();
+      const access = await bounded(Location.requestForegroundPermissionsAsync(), 12000);
       if (!access.granted) {
-        show('חיפוש כתובת באנדרואיד דורש הרשאת מיקום. אפשר להמשיך לחפש תחנה.');
+        show('לחיפוש בשירות של הטלפון נדרשת הרשאת מיקום. החיפוש המקומי והמפה זמינים גם בלעדיה.');
         return;
       }
-      const raw = await Location.geocodeAsync(query);
+      const raw = await bounded(Location.geocodeAsync(query), 9000);
       const results = raw
         .filter((p) => p.latitude > 29 && p.latitude < 34 && p.longitude > 34 && p.longitude < 36.2)
         .slice(0, 3);
       if (!results.length) {
-        show('לא אותרה כתובת באזור השירות. נסו להוסיף מספר בית ויישוב.');
+        show('לא התקבלה כתובת מהטלפון. הוסיפו יישוב או סמנו נקודה במפה.');
         return;
       }
       const points = await Promise.all(
         results.map(async (p) => {
-          let name = query;
-          try {
-            const [address] = await Location.reverseGeocodeAsync(p);
-            if (address)
-              name =
-                [address.street, address.streetNumber, address.city ?? address.subregion]
-                  .filter(Boolean)
-                  .join(' ') || name;
-          } catch {}
-          return q.addressPoint(name, p.latitude, p.longitude);
+          let title = 'מיקום משוער לפי הטלפון';
+          const [addr] = await bounded(Location.reverseGeocodeAsync(p), 3000).catch(() => []);
+          if (addr)
+            title =
+              [addr.street, addr.streetNumber, addr.city ?? addr.subregion].filter(Boolean).join(' ') ||
+              title;
+          return q.addressPoint(title, p.latitude, p.longitude);
         }),
       );
       set(points);
     } catch {
-      show('שירות הכתובות אינו זמין. בדקו את החיבור או בחרו תחנה מהרשימה.');
+      show('שירות הכתובות לא השיב. אפשר לבחור תוצאה מקומית או לסמן נקודה במפה.');
     } finally {
       wait(false);
     }
   }
   return (
     <View style={s.section}>
+      {local.length > 1 && <Text style={s.small}>יש כמה התאמות. הוסיפו שם יישוב כדי לצמצם את החיפוש.</Text>}
+      {local.map(({ point, missingHouse, streetOnly }, i) => (
+        <View key={point.id} style={s.transfer}>
+          <Text style={s.title}>{point.name}</Text>
+          {streetOnly && (
+            <Text style={s.small}>
+              {missingHouse
+                ? 'מספר הבית לא נמצא במאגר המקומי. אפשר לסמן את הכניסה במפה.'
+                : 'נקודה משוערת ברחוב'}
+            </Text>
+          )}
+          {(i === 0 || local.length <= 2) && <NearbySummary db={db} point={point} role={role} pace={pace} />}
+          <View style={s.wrap}>
+            <Button icon="map-pin" label="דיוק במפה" action={() => map(point)} on={streetOnly} />
+            <Button
+              label={streetOnly ? 'בחירת הרחוב בקירוב' : 'בחירת כתובת'}
+              on={!streetOnly}
+              action={() => choose(point)}
+            />
+          </View>
+        </View>
+      ))}
+      {!!local.length && <Text style={s.small}>© OpenStreetMap · שם היישוב עשוי להיות משוער</Text>}
       <View style={s.wrap}>
         <Button
-          icon="map-pin"
+          icon="search"
           disabled={busy}
           label={busy ? 'מאתר כתובת…' : 'איתור ככתובת או מקום'}
           action={lookup}
         />
       </View>
-      <Text style={s.small}>לחיצה תעביר את החיפוש לשירות המיקום של המכשיר. יש לוודא שהמיקום נכון.</Text>
+      <Text style={s.small}>לחיצה תעביר את החיפוש לשירות הכתובות של המכשיר.</Text>
       {!!msg && <Text style={s.warning}>{msg}</Text>}
       {found.map((p, i) => (
         <View style={s.transfer} key={i}>
           <Text style={s.title}>{p.name}</Text>
-          <Text style={s.small}>
-            {p.lat.toFixed(5)}, {p.lon.toFixed(5)}
-          </Text>
+          <Text style={s.small}>תוצאת המכשיר · יש לוודא את היישוב ומספר הבית</Text>
+          <NearbySummary db={db} point={p} role={role} pace={pace} />
           <View style={s.wrap}>
             <Button label="בחירת כתובת" action={() => choose(p)} on />
-            <Button
-              label="בדיקה במפה"
-              action={() =>
-                Linking.openURL('geo:' + p.lat + ',' + p.lon + '?q=' + p.lat + ',' + p.lon).catch(() =>
-                  show('לא ניתן לפתוח מפה'),
-                )
-              }
-            />
+            <Button label="בדיקה במפה" action={() => map(p)} />
           </View>
         </View>
       ))}

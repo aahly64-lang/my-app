@@ -302,3 +302,7 @@ relative to firstDay, so this is a different mix of weekdays from the newer down
 ### 0.10.0
 - Native preview screen mock regression covers foreground permission denied, disabled location, valid accurate fix, stale/cancelled requests, native Google provider with mapType=standard and polyline children. Route geometry test validates encoded polyline, partial/invalid clipping, 277 sampled patterns (235 published geometry, 40 inferred rail, 2 schematic), one actual Jerusalem to Tel Aviv rail search and reversed validated pedestrian paths. No live device claims.
 - 22 query tests, importer and fixture, native Java compiler replay of 289,484 trips, 288,126 shape mappings, 6,787 geometries and matching core timetable snapshot. Native update bridge still requires device testing.
+
+### 0.11.0
+- TypeScript, importer (3), national + fixture queries (22), staged tests (5) pass. The staged tests cover offline lookup, street-only and numbered suggestions, selecting and moving a map pin without GPS, feeder trips and final walking time in both directions, mock permission/provider stalls, timeout, native fallback, cancellation and stale/coarse location handling.
+- The 120 arrive-by scenarios on the bundled schedule checked 4,017 itineraries and 8,585 vehicle legs. The Android provider and map are stubbed in tests. Verify real permission and fix behavior on physical devices before merging.

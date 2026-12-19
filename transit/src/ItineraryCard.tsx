@@ -60,6 +60,7 @@ function WalkRow({
   b,
   walk,
   between,
+  minutes,
   role,
   rail,
 }: {
@@ -67,6 +68,7 @@ function WalkRow({
   b: Point;
   walk?: q.Walk;
   between?: number;
+  minutes?: number;
   role: 'start' | 'change' | 'end';
   rail: boolean;
 }) {
@@ -78,10 +80,12 @@ function WalkRow({
   const label = role === 'start' ? 'הליכה לתחנת העלייה' : role === 'end' ? 'הליכה עד היעד' : 'הליכה להחלפה';
   const info = walk
     ? 'כ־' + walk.meters + ' מ׳ · כ־' + walk.minutes + ' דק׳'
-    : air
-      ? air + ' מ׳ בקו אווירי'
-      : 'מעבר בין רציפים';
-  const usesLocation = a.current || b.current;
+    : minutes
+      ? 'כ־' + minutes + ' דק׳ · ' + air + ' מ׳ בקו אווירי'
+      : air
+        ? air + ' מ׳ בקו אווירי'
+        : 'מעבר בין רציפים';
+  const usesLocation = a.id === '@device' || b.id === '@device';
   async function show() {
     fail(false);
     try {
@@ -106,7 +110,9 @@ function WalkRow({
           onPress={() => set(!expanded)}
           style={({ pressed }) => [s.walkToggle, pressed && s.pressed]}
         >
-          <Text style={[s.detail, { flex: 1 }]}>הליכה · {info}</Text>
+          <Text style={[s.detail, { flex: 1 }]}>
+            {a.current || b.current ? label : 'הליכה'} · {info}
+          </Text>
           <Feather name={expanded ? 'chevron-up' : 'chevron-down'} size={17} color={c.text2} />
         </Pressable>
         {expanded && (
@@ -139,7 +145,9 @@ function WalkRow({
               accessibilityLabel={
                 usesLocation
                   ? 'פתיחת Google Maps עם המיקום שלי'
-                  : 'מסלול הליכה ב־Google Maps מתחנה ' + a.code + ' לתחנה ' + b.code
+                  : a.code && b.code
+                    ? 'מסלול הליכה ב־Google Maps מתחנה ' + a.code + ' לתחנה ' + b.code
+                    : 'מסלול הליכה ב־Google Maps מ־' + a.name + ' אל ' + b.name
               }
               onPress={show}
               style={({ pressed }) => [s.walkButton, pressed && s.pressed]}
@@ -210,7 +218,13 @@ export function ItineraryCard({ trip, from, to, time, open, useStops, planned, t
   const startWalk = first.board.id !== from.id,
     endWalk = last.alight.id !== to.id;
   const canAdopt =
-    useStops && !trip.changes && (startWalk || endWalk) && 'city' in first.board && 'city' in last.alight;
+    !from.current &&
+    !to.current &&
+    useStops &&
+    !trip.changes &&
+    (startWalk || endWalk) &&
+    'city' in first.board &&
+    'city' in last.alight;
   const depart = q.clock(trip.depart, time),
     arrival = q.clock(trip.arrive, time);
   const leave = q.clock(planned?.leave ?? trip.depart, time),
@@ -218,8 +232,8 @@ export function ItineraryCard({ trip, from, to, time, open, useStops, planned, t
   const names = trip.legs.map((l) => mode(l.ride, c.dark).name + ' ' + l.ride.line);
   const walks = !trip.walkCount
     ? ''
-    : trip.walkMinutes
-      ? 'כ־' + trip.walkMinutes + ' דק׳ הליכה'
+    : (planned?.walkingTime ?? trip.walkMinutes)
+      ? 'כ־' + (planned?.walkingTime ?? trip.walkMinutes) + ' דק׳ הליכה'
       : trip.walkCount === 1
         ? 'קטע הליכה'
         : trip.walkCount + ' קטעי הליכה';
@@ -283,8 +297,17 @@ export function ItineraryCard({ trip, from, to, time, open, useStops, planned, t
         <Text style={s.metaLine}>{extra}</Text>
         {planned && (startWalk || endWalk) && (
           <Text style={s.small}>
-            כולל הליכה משוערת{startWalk ? ' · עלייה ב־' + depart : ''}
-            {endWalk ? ' · ירידה ב־' + arrival : ''}
+            {from.current && startWalk
+              ? 'כ־' + planned.walkParts[0] + ' דק׳ ברגל אל ' + first.board.name
+              : startWalk
+                ? 'עלייה ב־' + depart
+                : ''}
+            {startWalk && endWalk ? ' · ' : ''}
+            {to.current && endWalk
+              ? 'מ־' + last.alight.name + ' כ־' + planned.afterMinutes + ' דק׳ ברגל ליעד'
+              : endWalk
+                ? 'ירידה ב־' + arrival
+                : ''}
           </Text>
         )}
       </Pressable>
@@ -308,7 +331,14 @@ export function ItineraryCard({ trip, from, to, time, open, useStops, planned, t
             </Text>
           )}
           {startWalk && (
-            <WalkRow role="start" a={from} b={first.board} walk={first.before} rail={first.ride.mode === 2} />
+            <WalkRow
+              role="start"
+              minutes={planned?.walkParts[0]}
+              a={from}
+              b={first.board}
+              walk={first.before}
+              rail={first.ride.mode === 2}
+            />
           )}
           {trip.legs.map((leg, i) => {
             const prev = trip.legs[i - 1];
@@ -319,6 +349,7 @@ export function ItineraryCard({ trip, from, to, time, open, useStops, planned, t
                   (prev.alight.id !== leg.board.id ? (
                     <WalkRow
                       role="change"
+                      minutes={planned?.walkParts[i]}
                       a={prev.alight}
                       b={leg.board}
                       walk={leg.before}
@@ -350,7 +381,14 @@ export function ItineraryCard({ trip, from, to, time, open, useStops, planned, t
             </Text>
           </View>
           {endWalk && (
-            <WalkRow role="end" a={last.alight} b={to} walk={trip.finish} rail={last.ride.mode === 2} />
+            <WalkRow
+              role="end"
+              minutes={planned?.afterMinutes}
+              a={last.alight}
+              b={to}
+              walk={trip.finish}
+              rail={last.ride.mode === 2}
+            />
           )}
           {endWalk && planned && <Text style={s.highlight}>הגעה משוערת ליעד · {reach}</Text>}
           {tools}

@@ -15,6 +15,7 @@ import { DARK, LIGHT, ThemeContext } from './src/theme';
 import TransitPane from './transit/src/TransitPane';
 import { updater } from './transit/src/ScheduleControl';
 import databaseName from './db-name';
+import addressName from './address-name';
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
@@ -30,8 +31,23 @@ const init = async (db) => {
   await db.execAsync('PRAGMA query_only=ON');
   if (!(await db.getFirstAsync('SELECT firstDay,lastDay FROM meta'))) throw Error('Missing schedule');
 };
+const directory = { assetId: require('./addresses.db') };
+function AddressScreen({ settings, db }) {
+  return <TransitPane db={db} addresses={useSQLiteContext()} source={settings} />;
+}
 function Screen({ settings }) {
-  return <TransitPane db={useSQLiteContext()} source={settings} />;
+  const db = useSQLiteContext();
+  const [failed, fail] = useState(false);
+  if (failed) return <TransitPane db={db} source={settings} />;
+  return (
+    <SQLiteProvider
+      databaseName={addressName}
+      assetSource={directory}
+      onError={() => setTimeout(() => fail(true), 0)}
+    >
+      <AddressScreen db={db} settings={settings} />
+    </SQLiteProvider>
+  );
 }
 function Loaded({ ready, settings }) {
   useEffect(() => {

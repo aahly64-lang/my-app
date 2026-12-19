@@ -25,7 +25,14 @@ const refreshLog = [];
 const stubs = {
   'expo-file-system': {},
   'expo-sharing': {},
-  'react-native-maps': { __esModule:true, default:'MapView', PROVIDER_GOOGLE:'google', Marker:'Marker', Circle:'Circle', Polyline:'Polyline' },
+  'react-native-maps': {
+    __esModule: true,
+    default: 'MapView',
+    PROVIDER_GOOGLE: 'google',
+    Marker: 'Marker',
+    Circle: 'Circle',
+    Polyline: 'Polyline',
+  },
   'expo-notifications': {
     AndroidImportance: { HIGH: 4 },
     SchedulableTriggerInputTypes: { DATE: 'date' },
@@ -62,7 +69,7 @@ const stubs = {
     Text: 'Text',
     View: 'View',
     Modal: 'Modal',
-    useWindowDimensions: () => ({height:800,width:400}),
+    useWindowDimensions: () => ({ height: 800, width: 400 }),
     TextInput: 'TextInput',
     ActivityIndicator: 'ActivityIndicator',
     StyleSheet: { create: (x) => x, hairlineWidth: 1 },
@@ -89,7 +96,7 @@ const stubs = {
     getLastKnownPositionAsync: async () => null,
     watchPositionAsync: async (_, cb) => {
       gpsQueries++;
-      if (pendingFix) cb({...await pendingFix,timestamp:Date.now()});
+      if (pendingFix) cb({ ...(await pendingFix), timestamp: Date.now() });
       else cb({ coords: fix, timestamp: Date.now() });
       return { remove() {} };
     },
@@ -102,8 +109,8 @@ const stubs = {
     getCurrentPositionAsync: async () => {
       gpsQueries++;
       if (!gpsAllowed) throw Error('GPS denied');
-      if (pendingFix) return pendingFix;
-      return { coords: fix };
+      if (pendingFix) return { ...(await pendingFix), timestamp: Date.now() };
+      return { coords: fix, timestamp: Date.now() };
     },
   },
   react: React,
@@ -515,9 +522,9 @@ test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
   await waitFor('תחנות בדרך');
   await waitFor('Google Maps');
   const map = tree.root.findByType('MapView');
-  assert.equal(map.props.provider,'google');
-  assert.equal(map.props.mapType,'standard');
-  assert.ok(tree.root.findAllByType('Polyline').length>0);
+  assert.equal(map.props.provider, 'google');
+  assert.equal(map.props.mapType, 'standard');
+  assert.ok(tree.root.findAllByType('Polyline').length > 0);
   await press('הפעלת מיקום');
   await waitFor('מסלול חדש מכאן ועכשיו');
   await press('הפסקת מיקום');
@@ -577,43 +584,293 @@ test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
 });
 
 test('Decode, clip and validate published route and pedestrian geometry', async () => {
-  const g=load(path.resolve('transit/src/Geometry.ts'));
-  const q=load(path.resolve('transit/src/queries.ts'));
-  assert.deepEqual(g.decodePolyline('_p~iF~ps|U_ulLnnqC_mqNvxq\`@'),[
-    {lat:38.5,lon:-120.2},{lat:40.7,lon:-120.95},{lat:43.252,lon:-126.453}]);
-  assert.throws(()=>g.decodePolyline('~'));
-  const p=[{lat:32,lon:35},{lat:32,lon:35.01},{lat:32,lon:35.02}];
-  const clipped=g.clipShape(p,[p[0],{lat:32,lon:35.003},{lat:32,lon:35.017}],1,2);
-  assert.ok(clipped&&Math.abs(clipped[0].lon-35.003)<1e-5&&Math.abs(clipped.at(-1).lon-35.017)<1e-5);
-  assert.equal(g.clipShape(p,[p[0],{lat:33,lon:35}]),undefined);
-  const d=new DatabaseSync('israel.db',{readOnly:true});
+  const g = load(path.resolve('transit/src/Geometry.ts'));
+  const q = load(path.resolve('transit/src/queries.ts'));
+  assert.deepEqual(g.decodePolyline('_p~iF~ps|U_ulLnnqC_mqNvxq\`@'), [
+    { lat: 38.5, lon: -120.2 },
+    { lat: 40.7, lon: -120.95 },
+    { lat: 43.252, lon: -126.453 },
+  ]);
+  assert.throws(() => g.decodePolyline('~'));
+  const p = [
+    { lat: 32, lon: 35 },
+    { lat: 32, lon: 35.01 },
+    { lat: 32, lon: 35.02 },
+  ];
+  const clipped = g.clipShape(p, [p[0], { lat: 32, lon: 35.003 }, { lat: 32, lon: 35.017 }], 1, 2);
+  assert.ok(
+    clipped && Math.abs(clipped[0].lon - 35.003) < 1e-5 && Math.abs(clipped.at(-1).lon - 35.017) < 1e-5,
+  );
+  assert.equal(g.clipShape(p, [p[0], { lat: 33, lon: 35 }]), undefined);
+  const d = new DatabaseSync('israel.db', { readOnly: true });
   try {
-    const db={getAllAsync:async(sql,...values)=>d.prepare(sql).all(...values)};
-    assert.equal(d.prepare('select count(*) as n from shape_geometry').get().n,6787);
-    assert.equal(d.prepare('select count(*) as n from walk_geometry').get().n,15520);
-    let count=0, verified=0, trains=0, buses=0, inferred=0;
-    for(const row of d.prepare('select r.trip,r.pattern,t.mode,t.agency,t.line from runs r join patterns p on p.id=r.pattern join routes t on t.id=p.route group by r.pattern').all().filter((_,i)=>i%29===0)){
-      const calls=await q.calls(db,row.pattern);
-      const mid=calls.length>4?1:0,end=calls.length-1,first=calls[mid],last=calls[end];
-      const leg={ride:{...row,seq:first.seq,depart:first.dep},board:first,alight:last,arrive:last.arr};
-      const seg=await g.routeSegment(db,leg,calls.slice(mid,end+1),calls);
+    const db = { getAllAsync: async (sql, ...values) => d.prepare(sql).all(...values) };
+    assert.equal(d.prepare('select count(*) as n from shape_geometry').get().n, 6787);
+    assert.equal(d.prepare('select count(*) as n from walk_geometry').get().n, 15520);
+    let count = 0,
+      verified = 0,
+      trains = 0,
+      buses = 0,
+      inferred = 0;
+    for (const row of d
+      .prepare(
+        'select r.trip,r.pattern,t.mode,t.agency,t.line from runs r join patterns p on p.id=r.pattern join routes t on t.id=p.route group by r.pattern',
+      )
+      .all()
+      .filter((_, i) => i % 29 === 0)) {
+      const calls = await q.calls(db, row.pattern);
+      const mid = calls.length > 4 ? 1 : 0,
+        end = calls.length - 1,
+        first = calls[mid],
+        last = calls[end];
+      const leg = {
+        ride: { ...row, seq: first.seq, depart: first.dep },
+        board: first,
+        alight: last,
+        arrive: last.arr,
+      };
+      const seg = await g.routeSegment(db, leg, calls.slice(mid, end + 1), calls);
       count++;
-      if(seg.inferredRail)inferred++;
-      if(seg.verified){
-        assert.ok(q.metersBetween(seg.points[0],first)<=180&&q.metersBetween(seg.points.at(-1),last)<=180);
-        verified++; if(q.isTrain(row))trains++;else buses++;
+      if (seg.inferredRail) inferred++;
+      if (seg.verified) {
+        assert.ok(
+          q.metersBetween(seg.points[0], first) <= 180 && q.metersBetween(seg.points.at(-1), last) <= 180,
+        );
+        verified++;
+        if (q.isTrain(row)) trains++;
+        else buses++;
       }
     }
-    assert.ok(verified/count>0.80&&trains>0&&buses>0,JSON.stringify({count,verified,trains,buses}));
-    const pair=d.prepare('select a,b from walk_geometry limit 1').get(),[a,b]=await q.getStops(db,[pair.a,pair.b]);
-    const path=await g.walkSegments(db,a,b),reverse=await g.walkSegments(db,b,a);
-    assert.ok(path.some(p=>p.verified));
-    assert.deepEqual(path.find(p=>p.verified).points,reverse.find(p=>p.verified).points.slice().reverse());
-    console.log({count,verified,trains,buses,inferred});
-    const n=d.prepare("select count(*) as n from rail_geometry").get().n;assert.equal(n,98);
-    const station= (await q.findStops(db,"17118"))[0],dest=(await q.findStops(db,"17046"))[0];
-    const meta=await q.metadata(db);const {rows}=await q.searchTrips(db,meta,station,dest,Date.parse("2026-12-20T06:00:00+02:00")/1000,{railOnly:true,kind:"national"});
-    const rail=rows.flatMap(t=>t.legs).find(l=>l.ride.mode===2);assert.ok(rail);
-    const calls=await q.calls(db,rail.ride.pattern);assert.ok((await g.routeSegment(db,rail,q.mappedLeg(calls,rail),calls)).inferredRail);
-  } finally {d.close();}
+    assert.ok(
+      verified / count > 0.8 && trains > 0 && buses > 0,
+      JSON.stringify({ count, verified, trains, buses }),
+    );
+    const pair = d.prepare('select a,b from walk_geometry limit 1').get(),
+      [a, b] = await q.getStops(db, [pair.a, pair.b]);
+    const path = await g.walkSegments(db, a, b),
+      reverse = await g.walkSegments(db, b, a);
+    assert.ok(path.some((p) => p.verified));
+    assert.deepEqual(
+      path.find((p) => p.verified).points,
+      reverse
+        .find((p) => p.verified)
+        .points.slice()
+        .reverse(),
+    );
+    console.log({ count, verified, trains, buses, inferred });
+    const n = d.prepare('select count(*) as n from rail_geometry').get().n;
+    assert.equal(n, 98);
+    const station = (await q.findStops(db, '17118'))[0],
+      dest = (await q.findStops(db, '17046'))[0];
+    const meta = await q.metadata(db);
+    const { rows } = await q.searchTrips(
+      db,
+      meta,
+      station,
+      dest,
+      Date.parse('2026-12-20T06:00:00+02:00') / 1000,
+      { railOnly: true, kind: 'national' },
+    );
+    const rail = rows.flatMap((t) => t.legs).find((l) => l.ride.mode === 2);
+    assert.ok(rail);
+    const calls = await q.calls(db, rail.ride.pattern);
+    assert.ok((await g.routeSegment(db, rail, q.mappedLeg(calls, rail), calls)).inferredRail);
+  } finally {
+    d.close();
+  }
+});
+
+test('Offline address, direction-aware stops, final walk and timed feeder in both directions', async (t) => {
+  const q = load(path.resolve('transit/src/queries.ts'));
+  const a = load(path.resolve('transit/src/Addresses.ts'));
+  const d = new DatabaseSync('israel.db', { readOnly: true });
+  const names = new DatabaseSync('addresses.db', { readOnly: true });
+  t.after(() => {
+    d.close();
+    names.close();
+  });
+  const db = { getAllAsync: async (sql, ...v) => d.prepare(sql).all(...v) };
+  const index = { getAllAsync: async (sql, ...v) => names.prepare(sql).all(...v) };
+  const street = names
+    .prepare("select street,area from streets where town='עלי' and road like '%נרקיס%'")
+    .get();
+  assert.ok(street);
+  const query = street.street + ' 9999, ' + street.area;
+  const options = await a.suggestAddresses(index, query);
+  assert.ok(options.length && options[0].missingHouse && !options[0].point.name.includes('9999'));
+  assert.deepEqual(
+    options,
+    await a.suggestAddresses(index, street.area + ' רחוב ' + street.street + ' 9999'),
+  );
+  const exact = names
+    .prepare("select * from addresses where number='12' and town='ירושלים' and length(road)>3 limit 1")
+    .get();
+  const exactOpts = await a.suggestAddresses(index, exact.street + ' ' + exact.number + ' ' + exact.area);
+  assert.ok(exactOpts.some((x) => !x.streetOnly && x.point.lat === exact.lat));
+  const p = options[0].point,
+    be = (await q.findStops(db, '63542'))[0];
+  const start = q.addressPoint('מוצא לבדיקה', be.lat + 0.0008, be.lon + 0.0006);
+  const at = Date.parse('2026-12-20T06:30:00+02:00') / 1000;
+  const meta = await q.metadata(db);
+  for (const [origin, dest] of [
+    [start, p],
+    [p, start],
+  ]) {
+    for (const [point, role] of [
+      [origin, 'board'],
+      [dest, 'alight'],
+    ]) {
+      const nearby = await q.endpointStops(db, point, role);
+      assert.ok(nearby.length > 1 && nearby[0].meters < 500);
+      assert.ok(nearby.every((s, i) => !i || s.meters >= nearby[i - 1].meters));
+      assert.ok(
+        nearby.every((s) => d.prepare('select 1 from visits where stop=? and ' + role + '=0').get(s.id)),
+      );
+    }
+    const result = await q.searchTrips(db, meta, origin, dest, at);
+    assert.equal(result.warning, '');
+    const rides = result.rows.filter(
+      (r) => r.legs.length > 1 && r.legs.some((l) => ['461', '462'].includes(l.ride.line)),
+    );
+    assert.ok(rides.length);
+    const best = q.rankPlans(rides, 'arrive')[0];
+    assert.ok(best.reach > best.arrive && best.leave < best.depart && best.leave >= at);
+    assert.equal(best.walkParts.length, best.legs.length + 1);
+    assert.equal(
+      best.walkingTime,
+      best.walkParts.reduce((a, b) => a + b, 0),
+    );
+    assert.ok(best.walkParts[0] > 0 && best.walkParts.at(-1) > 0);
+    const slow = await q.searchTrips(db, meta, origin, dest, at, { pace: 'slow', maxWalk: 20 });
+    assert.ok(slow.rows.every((r) => r.walkingTime <= 20));
+    const by = await q.searchTrips(db, meta, origin, dest, at + 10800, { arriveBy: true });
+    assert.ok(by.rows.length && by.rows.every((r) => r.reach <= at + 10800));
+    const direct = await q.searchTrips(db, meta, origin, dest, at, { direct: true });
+    assert.ok(direct.rows.every((r) => r.legs.length === 1));
+  }
+});
+
+test('Bounded fixes, stuck permission/cache/providers, cancellation, imprecise and old results', async (t) => {
+  const bridge = stubs['react-native'].NativeModules;
+  const geo = stubs['expo-location'];
+  const saved = { ...geo };
+  const pending = () => new Promise(() => {});
+  let stopped = 0;
+  const good = { coords: { latitude: 32.1, longitude: 35.1, accuracy: 24 }, timestamp: Date.now() };
+  bridge.TransitPosition = {
+    locate: async () => good,
+    cancel: () => {
+      stopped++;
+    },
+  };
+  const file = path.resolve('transit/src/Position.ts');
+  cache.delete(file);
+  const pos = load(file);
+  t.after(() => {
+    Object.assign(geo, saved);
+    delete bridge.TransitPosition;
+    cache.delete(file);
+  });
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  async function advance(n) {
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    t.mock.timers.tick(n);
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  }
+  geo.requestForegroundPermissionsAsync = pending;
+  const noPermission = assert.rejects(pos.acquirePosition(), (e) => e.kind === 'permissionsTimeout');
+  await advance(12001);
+  await noPermission;
+  geo.requestForegroundPermissionsAsync = async () => ({ granted: true });
+  geo.hasServicesEnabledAsync = pending;
+  geo.getLastKnownPositionAsync = pending;
+  geo.getCurrentPositionAsync = pending;
+  const native = pos.acquirePosition();
+  await advance(1601);
+  await advance(2501);
+  assert.equal(await native, good);
+  assert.equal(stopped, 1);
+  geo.hasServicesEnabledAsync = async () => true;
+  bridge.TransitPosition.locate = pending;
+  const timeout = assert.rejects(pos.acquirePosition(), (e) => e.kind === 'timeout');
+  await advance(15001);
+  await timeout;
+  let active = true;
+  const cancelled = assert.rejects(pos.acquirePosition(() => active));
+  await advance(0);
+  active = false;
+  await advance(201);
+  await cancelled;
+  geo.getLastKnownPositionAsync = async () => ({ ...good, timestamp: Date.now() - 180000 });
+  const stale = assert.rejects(pos.acquirePosition(), (e) => e.kind === 'old' && !!e.candidate);
+  await advance(15001);
+  await stale;
+  geo.getLastKnownPositionAsync = async () => ({ ...good, coords: { ...good.coords, accuracy: 1000 } });
+  const coarse = assert.rejects(pos.acquirePosition(), (e) => e.kind === 'accuracy' && !!e.candidate);
+  await advance(15001);
+  await coarse;
+  geo.getCurrentPositionAsync = async () => good;
+  assert.equal(await pos.acquirePosition(), good);
+});
+
+test('Type a street, refine on the map, inspect drop-off stops, confirm a door without GPS', async (t) => {
+  const d = new DatabaseSync('israel.db', { readOnly: true }),
+    names = new DatabaseSync('addresses.db', { readOnly: true });
+  const reader = (d) => ({ getAllAsync: async (sql, ...p) => d.prepare(sql).all(...p) });
+  const Pane = load(path.resolve('transit/src/TransitPane.tsx')).default;
+  const previous = Date.now;
+  Date.now = () => Date.parse('2026-12-20T06:30:00+02:00');
+  const before = permissionChecks;
+  let tree;
+  t.after(() => {
+    if (tree) act(() => tree.unmount());
+    Date.now = previous;
+    d.close();
+    names.close();
+  });
+  const content = (el) => (typeof el === 'string' ? el : el.children.map(content).join(''));
+  const wait = async (s) => {
+    for (let i = 0; i < 80; i++) {
+      if (content(tree.root).includes(s)) return;
+      await act(async () => delay(25));
+    }
+    assert.fail('Missing ' + s + ' in ' + content(tree.root).slice(0, 450));
+  };
+  const press = async (label) => {
+    await wait(label);
+    const el = tree.root.findAllByType('Pressable').find((x) => content(x).includes(label));
+    assert.ok(el, label);
+    await act(async () => {
+      await el.props.onPress();
+    });
+  };
+  const type = async (s) => act(async () => tree.root.findByType('TextInput').props.onChangeText(s));
+  await act(async () => {
+    tree = create(React.createElement(Pane, { db: reader(d), addresses: reader(names) }));
+  });
+  await press('מסלול');
+  await press('חיפוש תחנת מוצא');
+  await type('63542');
+  await press('תחנה 63542');
+  const example = names
+    .prepare("select street,area from streets where town='עלי' and road like '%נרקיס%'")
+    .get();
+  await type(example.street + ' 9999, ' + example.area);
+  await wait('מספר הבית לא נמצא');
+  await press('דיוק במפה');
+  await wait('תחנות ירידה קרובות');
+  const map = tree.root.findByType('MapView');
+  assert.equal(map.props.provider, 'google');
+  const region = map.props.initialRegion;
+  await act(async () =>
+    map.props.onPress({
+      nativeEvent: { coordinate: { latitude: region.latitude + 0.0004, longitude: region.longitude } },
+    }),
+  );
+  await wait('סיכה ליד');
+  await press('אישור נקודת יעד');
+  await wait('יציאות מ־');
+  await wait('ברגל ליעד');
+  assert.equal(permissionChecks, before);
+  assert.ok(!JSON.stringify([...storage]).includes(example.street));
 });

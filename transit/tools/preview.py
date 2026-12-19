@@ -1,5 +1,6 @@
 """Create a standalone, disposable Expo project without modifying the parent app."""
 import hashlib
+from address_index import create as create_addresses, SHA256 as ADDRESS_TAG
 import json
 import os
 from enrich import enrich
@@ -43,4 +44,6 @@ with sqlite3.connect(dest/'israel.db') as d:
 with (dest/'israel.db').open('rb') as f:
     tag = hashlib.file_digest(f,'sha256').hexdigest()[:16]
 (dest/'db-name.js').write_text(f"export default 'schedule-{tag}.db';\n")
+create_addresses(dest/'addresses.db')
+(dest/'address-name.js').write_text(f"export default 'addresses-{ADDRESS_TAG[:16]}.db';\n")
 print(dest)

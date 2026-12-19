@@ -292,7 +292,17 @@ export function addressPoint(name: string, lat: number, lon: number): Stop {
     address: true,
   };
 }
-export const locationRange = 1000;
+export const locationRange = 2000;
+// A wider search helps in towns with dispersed stops, without flooding urban calls with distant pins.
+export async function endpointStops(db: Reader, point: Stop, role: 'board' | 'alight') {
+  const close = await localStops(db, point.lat, point.lon, 1000, role, 256);
+  if (close.length >= 16) return close;
+  return localStops(db, point.lat, point.lon, locationRange, role, 256);
+}
+export function footMinutes(meters: number, pace: Pace) {
+  return Math.max(1, Math.ceil((meters * 1.35) / (pace === 'slow' ? 50 : 70)));
+}
+
 async function candidates(
   db: Reader,
   endpoint: Stop,
@@ -303,7 +313,7 @@ async function candidates(
   if (!endpoint.current)
     return localStops(db, endpoint.lat, endpoint.lon, radius, role, limit, railMode(endpoint));
   // A station complex may have many platforms. Reserve room for rail as well.
-  const all = await localStops(db, endpoint.lat, endpoint.lon, locationRange, role, 256);
+  const all = await endpointStops(db, endpoint, role);
   const closest = all.slice(0, Math.max(limit, 24));
   const seen = new Set(closest.map((s) => s.id));
   const trains = all.filter((s) => !seen.has(s.id) && railMode(s) !== 'any').slice(0, 12);
@@ -532,7 +542,7 @@ function railMode(s: Stop): Mode {
 }
 function accessTime(dist: number, walk: Walk | undefined, pace: Pace, fromFix = false) {
   // Reserve extra time for the unknown approach from GPS without claiming a mapped path.
-  if (fromFix) return 120 + Math.ceil((1.35 * dist) / (pace === 'slow' ? 50 : 70)) * 60;
+  if (fromFix) return 120 + footMinutes(dist, pace) * 60;
   return 120 + (walk ? walk.minutes * 60 : Math.ceil(dist * (pace === 'slow' ? 1.5 : 1)));
 }
 
@@ -700,7 +710,8 @@ export async function nearbyChanges(
                 (start.meters + end.meters + (transfer?.meters ?? gap)) * 3 +
                 (b.at - a.at) +
                 (on.id !== off.id && !transfer ? 240 : 0);
-              const id = b.trip + '@' + b.base;
+              const shorterWalk = (from.current && start.meters <= 400) || (to.current && end.meters <= 400);
+              const id = b.trip + '@' + b.base + (shorterWalk ? '/near' : '');
               if ((best.get(id)?.score ?? Infinity) <= score) continue;
               const next: Ride = { ...b, seq: entry.seq, depart: entry.at };
               const change = { name: off.name, code: off.code, at: exit.at, next };
@@ -1290,7 +1301,13 @@ export async function itineraries(
           (t) =>
             !fast.some(
               (b) =>
-                (b.depart >= t.depart && b.arrive <= t.arrive && b.walking <= t.walking) ||
+                (b.depart >= t.depart &&
+                  b.arrive <= t.arrive &&
+                  b.walking <= t.walking &&
+                  (!(from.current || to.current) ||
+                    (metersBetween(from, b.legs[0].board) <= metersBetween(from, t.legs[0].board) &&
+                      metersBetween(to, b.legs[b.legs.length - 1].alight) <=
+                        metersBetween(to, t.legs[t.legs.length - 1].alight)))) ||
                 (b.legs[0].ride.trip === t.legs[0].ride.trip &&
                   b.legs[b.legs.length - 1]?.ride.trip === t.legs[1].ride.trip),
             ),
@@ -1340,8 +1357,10 @@ export type PlannedTrip = Itinerary & {
   walkingTime: number;
   beforeMinutes: number;
   afterMinutes: number;
+  walkParts: number[];
 };
 export function completeTrip(row: Itinerary, from: Stop, to: Stop, pace: Pace): PlannedTrip {
+  const walkParts: number[] = [];
   let estimated = false,
     walkingTime = 0,
     beforeMinutes = 0,
@@ -1349,14 +1368,14 @@ export function completeTrip(row: Itinerary, from: Stop, to: Stop, pace: Pace): 
   const walk = (a: Platform, b: Platform, w?: Walk) => {
     if (a.id === b.id) return 0;
     if (!w) estimated = true;
-    const minutes =
-      w?.minutes ?? Math.max(1, Math.ceil((1.35 * metersBetween(a, b)) / (pace === 'slow' ? 50 : 70)));
+    const minutes = w?.minutes ?? footMinutes(metersBetween(a, b), pace);
     walkingTime += minutes;
     return minutes;
   };
   row.legs.forEach((leg, i) => {
     const prev = row.legs[i - 1];
     const minutes = walk(prev?.alight ?? from, leg.board, leg.before);
+    walkParts.push(minutes);
     if (!prev) beforeMinutes = minutes ? minutes + 2 + (leg.ride.mode === 2 ? 10 : 0) : 0;
     else {
       const transfer = Math.floor((leg.ride.depart - prev.arrive) / 60) - minutes;
@@ -1372,6 +1391,7 @@ export function completeTrip(row: Itinerary, from: Stop, to: Stop, pace: Pace): 
     buffer,
     beforeMinutes,
     afterMinutes,
+    walkParts: [...walkParts, afterMinutes],
     walkingTime,
     estimated,
   };
@@ -1394,7 +1414,9 @@ export function rankPlans(rows: PlannedTrip[], order: PlanOrder) {
             ? p.reach
             : order === 'depart'
               ? p.leave
-              : p[order];
+              : order === 'walking'
+                ? p.walkingTime
+                : p[order];
   return [...rows].sort(
     (a, b) =>
       value(a) - value(b) ||
@@ -1430,7 +1452,25 @@ export async function searchTrips(
   const ready = (rows: Itinerary[]) => rows.map((r) => completeTrip(r, from, to, pace)).filter(allowed);
   const rows = ready(base.rows);
   let warning = base.warning;
-  if (!direct && !railOnly && (!rows.length || choices.extended)) {
+  if (!rows.length && !railOnly && pace !== 'none' && (from.current || to.current)) {
+    const mixed = (p: Stop) => (!p.current && railMode(p) !== 'any' ? { ...p, modes: undefined } : p);
+    const a = mixed(from),
+      b = mixed(to);
+    if (a !== from || b !== to) {
+      const fallback = await itineraries(db, meta, a, b, start, direct, pace, false, kind);
+      rows.push(...ready(fallback.rows));
+      warning ||= fallback.warning;
+    }
+  }
+  const door = !!(from.current || to.current);
+  // Also try a local feeder on either end when no short walk was found.
+  const lookForFeeder =
+    door &&
+    pace !== 'none' &&
+    rows.length > 0 &&
+    rows.every((p) => p.walkingTime > 12) &&
+    !rows.some((p) => p.changes >= 2);
+  if (!direct && !railOnly && (!rows.length || choices.extended || lookForFeeder)) {
     try {
       const more = await railPlans(db, meta, from, to, start, false, pace, 'all', true);
       const best = new Map<string, PlannedTrip>();
@@ -1457,7 +1497,23 @@ export async function searchTrips(
       warning = 'חיפוש ההחלפה הנוספת נכשל. אפשר לנסות שוב.';
     }
   }
-  return { rows: rankPlans(rows, arriveBy ? 'latest' : 'depart'), warning, start };
+  // Repeated board/alight choices on the exact same vehicles can crowd out later departures.
+  // Keep an alternative if it improves a door time, walking or connection buffer.
+  const serviceGroups = new Map<string, PlannedTrip[]>();
+  if (door)
+    for (const p of rows) {
+      const id = p.legs.map((l) => l.ride.trip + '@' + localDay(l.ride.depart)).join('|');
+      const group = serviceGroups.get(id) ?? [];
+      const beats = (a: PlannedTrip, b: PlannedTrip) =>
+        a.leave >= b.leave &&
+        a.reach <= b.reach &&
+        a.walkingTime <= b.walkingTime &&
+        (a.buffer ?? Infinity) >= (b.buffer ?? Infinity);
+      if (!group.some((other) => beats(other, p)))
+        serviceGroups.set(id, [...group.filter((other) => !beats(p, other)), p]);
+    }
+  const kept = door ? [...serviceGroups.values()].flat() : rows;
+  return { rows: rankPlans(kept, arriveBy ? 'latest' : 'depart'), warning, start };
 }
 
 // Parse local Hebrew commands deterministically. No coordinates or calendar

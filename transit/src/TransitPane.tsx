@@ -12,7 +12,8 @@ import {
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Feather from '@expo/vector-icons/Feather';
-import { acquirePosition, PositionError, positionMessage } from './Position';
+import { EndpointPicker, NearbySummary } from './EndpointPicker';
+import { bounded, acquirePosition, phaseText, PositionError, positionMessage } from './Position';
 import { useTheme, useThemedStyles } from '../../src/theme';
 import { styles } from './styles';
 import { ScheduleControl, type ScheduleSource } from './ScheduleControl';
@@ -25,7 +26,7 @@ import { Companion, TripTools, Alerts, ReturnCheck } from './Travel';
 import { ItineraryCard } from './ItineraryCard';
 
 type Icon = React.ComponentProps<typeof Feather>['name'];
-type Props = { db: Reader; active?: boolean; source?: ScheduleSource };
+type Props = { db: Reader; addresses?: Reader; active?: boolean; source?: ScheduleSource };
 type Pick = 'station' | 'from' | 'to';
 type Station = Stop & { meters?: number };
 const savedKey = 'transit.favoriteStops.v1';
@@ -482,7 +483,7 @@ function TripResults({
   }, [order, chosen, from, to, direct, pace, kind, railOnly]);
   useEffect(() => setLimit(12), [prefs]);
   const result = useRead(
-    () => q.searchTrips(db, meta, from, to, time, { ...prefs, direct, pace, railOnly, kind }),
+    () => bounded(q.searchTrips(db, meta, from, to, time, { ...prefs, direct, pace, railOnly, kind }), 25000),
     [db, meta, from, to, direct, pace, railOnly, kind, chosen, prefs, time],
     0,
     chosen === undefined,
@@ -622,6 +623,11 @@ function TripResults({
           </Text>
         </View>
       )}
+      {result.value && (from.current || to.current) && !!rows.length && (
+        <Text style={s.small}>
+          השעות כוללות הליכה עד היעד והמתנה בהחלפות. זמני ההליכה מהכתובת ואליה משוערים.
+        </Text>
+      )}
       {result.value && (
         <Text style={s.subhead}>
           {rows.length ? rows.length + ' מסלולים · ' : ''}
@@ -644,6 +650,22 @@ function TripResults({
       )}
       <Message error={result.error} busy={!result.value} />
       {!!result.value?.warning && <Text style={s.warning}>{result.value.warning}</Text>}
+      {result.value && !rows.length && (
+        <View style={s.section}>
+          {from.current && (
+            <>
+              <Text style={s.title}>{from.name}</Text>
+              <NearbySummary db={db} point={from} role="board" pace={pace} showAll />
+            </>
+          )}
+          {to.current && (
+            <>
+              <Text style={s.title}>{to.name}</Text>
+              <NearbySummary db={db} point={to} role="alight" pace={pace} showAll />
+            </>
+          )}
+        </View>
+      )}
       {result.value && !rows.length && (
         <Text style={s.detail}>
           {prefs.arriveBy
@@ -723,7 +745,7 @@ function TripResults({
   );
 }
 
-export default function TransitPane({ db, active = true, source }: Props) {
+export default function TransitPane({ db, addresses, active = true, source }: Props) {
   const s = useThemedStyles(styles),
     c = useTheme();
   const [prefs, update] = useState<q.Choices>({});
@@ -752,6 +774,10 @@ export default function TransitPane({ db, active = true, source }: Props) {
   const [ready, loaded] = useState(false);
   const [busy, saving] = useState(false);
   const [locating, locate] = useState(false);
+  const [phase, progress] = useState<keyof typeof phaseText>('permission');
+  const [manual, pin] = useState<{ target: 'from' | 'to'; seed?: Stop }>();
+  const [fallback, suggest] = useState<Stop>();
+  const [retryOrigin, retry] = useState(false);
   const [settings, setSettings] = useState(false);
   const [local, setLocal] = useState<Station[]>();
   const [warning, notify] = useState('');
@@ -803,6 +829,7 @@ export default function TransitPane({ db, active = true, source }: Props) {
   useEffect(() => {
     if (!active) {
       locate(false);
+      pin(undefined);
       return;
     }
     setTime(q.now());
@@ -836,6 +863,9 @@ export default function TransitPane({ db, active = true, source }: Props) {
     request.current++;
     locate(false);
     setLocal(undefined);
+    pin(undefined);
+    suggest(undefined);
+    retry(false);
     setSettings(false);
     setInput('');
     setMode('any');
@@ -912,8 +942,8 @@ export default function TransitPane({ db, active = true, source }: Props) {
     setTarget('station');
     if (next === 'station') setStation(undefined);
   }
-  function choose(stop: Stop) {
-    const key = plan && !line ? target : 'station';
+  function choose(stop: Stop, override?: 'from' | 'to') {
+    const key = override ?? (plan && !line ? target : 'station');
     if ((key === 'from' && stop.id === to?.id) || (key === 'to' && stop.id === from?.id)) {
       notify('יש לבחור שתי תחנות שונות.');
       return;
@@ -926,6 +956,7 @@ export default function TransitPane({ db, active = true, source }: Props) {
       setView('station');
       setStation(stop);
     } else {
+      if (stop.current && !prefs.arriveBy) setOrder('arrive');
       if (key === 'from') setFrom(stop);
       else setTo(stop);
       setForm(false);
@@ -951,6 +982,19 @@ export default function TransitPane({ db, active = true, source }: Props) {
       saving(false);
     }
   }
+  function manualPoint(key: 'from' | 'to', seed?: Stop) {
+    request.current++;
+    locate(false);
+    Keyboard.dismiss();
+    pin({ target: key, seed });
+  }
+  function cancelPosition() {
+    request.current++;
+    locate(false);
+    notify('');
+    suggest(undefined);
+    retry(false);
+  }
   async function near(asOrigin = false) {
     if (locating) return;
     if (!asOrigin) clear();
@@ -961,42 +1005,65 @@ export default function TransitPane({ db, active = true, source }: Props) {
       Keyboard.dismiss();
     }
     const token = request.current;
+    const live = () => token === request.current;
+    suggest(undefined);
+    retry(false);
     locate(true);
+    progress('permission');
     try {
-      const position = await acquirePosition(() => token === request.current);
-      if (token !== request.current) return;
+      const position = await acquirePosition(live, (step) => {
+        if (live()) progress(step);
+      });
+      if (!live()) return;
       const { latitude, longitude, accuracy } = position.coords;
-      if (asOrigin) {
-        const point = q.locationPoint(latitude, longitude, accuracy);
-        if (to?.current && !to.address) {
-          notify('המיקום שלי כבר נבחר כיעד. בחרו יעד אחר או הפכו כיוון.');
-          return;
-        }
-        const candidates = await q.nearby(db, point.lat, point.lon);
-        if (token !== request.current) return;
-        if (!candidates.length || candidates[0].meters > q.locationRange) {
-          notify('לא נמצאה תחנת עלייה עד קילומטר מהמיקום שהתקבל. נסו שוב או בחרו תחנה ידנית.');
-          return;
-        }
-        setTime(q.now());
-        setFrom(point);
-        setForm(false);
-        changePosition((v) => v + 1);
-        if (target !== 'to') {
-          clear(!to);
-          setTarget(to ? 'station' : 'to');
-        }
+      const point = q.locationPoint(latitude, longitude, accuracy);
+      progress('stops');
+      const rows = await bounded(
+        asOrigin ? q.endpointStops(db, point, 'board') : q.nearby(db, latitude, longitude),
+        5000,
+        new PositionError('database'),
+      ).catch(() => {
+        throw new PositionError('database');
+      });
+      if (!live()) return;
+      if (!asOrigin) {
+        setLocal(rows);
         return;
       }
-      const rows = await q.nearby(db, latitude, longitude);
-      if (token === request.current) setLocal(rows);
-    } catch (e) {
-      if (token === request.current) {
-        setSettings(e instanceof PositionError && (e.kind === 'settings' || e.kind === 'accuracy'));
-        notify(positionMessage(e));
+      if (to?.current && !to.address) {
+        notify('המיקום שלי כבר נבחר כיעד. בחרו יעד אחר או הפכו כיוון.');
+        return;
       }
+      if (!rows.length) {
+        notify('המיקום התקבל. לא נמצאה תחנת עלייה בטווח 2 ק״מ. אפשר לדייק את הנקודה במפה.');
+        retry(true);
+        suggest(q.addressPoint('נקודה לבדיקה', latitude, longitude));
+        return;
+      }
+      setTime(q.now());
+      setFrom(point);
+      setForm(false);
+      if (!prefs.arriveBy) setOrder('arrive');
+      changePosition((v) => v + 1);
+      if (target !== 'to') {
+        clear(!to);
+        setTarget(to ? 'station' : 'to');
+      }
+    } catch (e) {
+      if (!live()) return;
+      if (e instanceof PositionError) {
+        setSettings(['settings', 'accuracy', 'permissionsTimeout'].includes(e.kind));
+        const raw = e.candidate;
+        if (raw)
+          suggest({
+            ...q.addressPoint('נקודה לבדיקה', raw.coords.latitude, raw.coords.longitude),
+            accuracy: Math.round(raw.coords.accuracy ?? 0),
+          });
+      }
+      retry(asOrigin);
+      notify(positionMessage(e));
     } finally {
-      if (token === request.current) locate(false);
+      if (live()) locate(false);
     }
   }
   function gpsButton() {
@@ -1015,11 +1082,29 @@ export default function TransitPane({ db, active = true, source }: Props) {
       </Pressable>
     );
   }
-  const notice = warning ? (
+  const notice = locating ? (
+    <View style={s.wrap}>
+      <ActivityIndicator color={c.accentText} />
+      <Text style={s.detail} accessibilityLiveRegion="polite">
+        {phaseText[phase]}
+      </Text>
+      <Action label="ביטול איתור" onPress={cancelPosition} />
+    </View>
+  ) : warning ? (
     <View style={s.section}>
       <Text accessibilityRole="alert" style={s.warning}>
         {warning}
       </Text>
+      {retryOrigin && plan && (
+        <View style={s.wrap}>
+          <Action label="ניסיון נוסף" icon="refresh-cw" onPress={() => near(true)} />
+          <Action
+            label="בחירת מוצא במפה"
+            icon="map-pin"
+            onPress={() => manualPoint('from', fallback ?? from)}
+          />
+        </View>
+      )}
       {settings && (
         <View style={s.wrap}>
           <Action
@@ -1057,6 +1142,8 @@ export default function TransitPane({ db, active = true, source }: Props) {
             onChangeText={(v) => {
               request.current++;
               locate(false);
+              suggest(undefined);
+              retry(false);
               setInput(v);
               setLocal(undefined);
               notify('');
@@ -1110,8 +1197,26 @@ export default function TransitPane({ db, active = true, source }: Props) {
           ))}
         </ScrollView>
         {plan && notice}
+        {editing && mode === 'any' && !locating && (
+          <View style={s.wrap}>
+            <Action
+              label="בחירה במפה"
+              icon="map-pin"
+              onPress={() => manualPoint(target === 'from' ? 'from' : 'to', target === 'from' ? from : to)}
+            />
+          </View>
+        )}
         {editing && mode === 'any' && input.trim().length >= 3 && !/^\d+$/.test(input.trim()) && (
-          <AddressSearch key={target + input} query={input.trim()} choose={choose} />
+          <AddressSearch
+            key={target + input}
+            db={db}
+            addresses={addresses}
+            pace={pace}
+            role={target === 'from' ? 'board' : 'alight'}
+            query={input.trim()}
+            choose={choose}
+            map={(point) => manualPoint(target === 'from' ? 'from' : 'to', point)}
+          />
         )}
         {pick && !querying && (
           <View style={s.wrap}>
@@ -1129,14 +1234,16 @@ export default function TransitPane({ db, active = true, source }: Props) {
             />
           </View>
         )}
-        {locating && <ActivityIndicator color={c.accentText} />}
+
         {querying ? (
           <Message
             error={search.error}
             busy={!search.value}
             empty={
               stops?.length === 0 || lines?.length === 0
-                ? 'לא נמצאו תוצאות. נסו שם קצר יותר או מספר מדויק.'
+                ? editing && mode === 'any' && !/^\d+$/.test(input.trim())
+                  ? ''
+                  : 'לא נמצאו תוצאות. נסו שם קצר יותר או מספר מדויק.'
                 : ''
             }
           />
@@ -1336,6 +1443,19 @@ export default function TransitPane({ db, active = true, source }: Props) {
       contentContainerStyle={[s.content, compact && s.compactContent]}
       keyboardShouldPersistTaps="handled"
     >
+      {manual && (
+        <EndpointPicker
+          db={db}
+          role={manual.target === 'from' ? 'board' : 'alight'}
+          seed={manual.seed}
+          pace={pace}
+          close={() => pin(undefined)}
+          choose={(p) => {
+            pin(undefined);
+            choose(p, manual.target);
+          }}
+        />
+      )}
       <ScheduleControl source={source} lastDay={meta?.lastDay} />
       <Message busy={!meta} error={bad} />
       {meta && !valid && (
@@ -1411,8 +1531,10 @@ export default function TransitPane({ db, active = true, source }: Props) {
           {plan && !compact && (
             <View style={s.card}>
               {endpoint('from', from)}
+              {from?.current && !editing && <NearbySummary db={db} point={from} role="board" pace={pace} />}
               {!editing && notice}
               {endpoint('to', to)}
+              {to?.current && !editing && <NearbySummary db={db} point={to} role="alight" pace={pace} />}
               {!editing && (
                 <>
                   <View style={s.tabs}>
@@ -1552,7 +1674,7 @@ export default function TransitPane({ db, active = true, source }: Props) {
                 ((from.current || to.current) && pace === 'none' ? (
                   <View style={s.section}>
                     <Text style={s.detail}>
-                      כדי להשתמש במיקום שלי יש לאפשר הליכה בין המיקום לתחנה, או לבחור תחנה ידנית.
+                      כדי לתכנן מכתובת או ממיקום יש לאפשר הליכה לתחנה או לבחור תחנה ידנית.
                     </Text>
                     <Action label="אפשר הליכה" icon="navigation" onPress={() => setPace('normal')} />
                   </View>
@@ -1609,7 +1731,7 @@ export default function TransitPane({ db, active = true, source }: Props) {
       {meta && (
         <Text style={s.footer}>
           משרד התחבורה · שעון ישראל · עד {displayDate(meta.lastDay)}
-          {'\n'}הלוח אינו כולל עיכובים או ביטולים בזמן אמת.{'\n'}גרסת בדיקה 0.10.0
+          {'\n'}הלוח אינו כולל עיכובים או ביטולים בזמן אמת.{'\n'}גרסת בדיקה 0.11.0
         </Text>
       )}
       <Notices />
