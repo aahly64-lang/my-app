@@ -262,7 +262,8 @@ export function hasScope(scope: string): boolean {
  * Signs in to Google if needed (without turning the Drive backup on) and asks for one more permission.
  * Throws with a Hebrew message.
  */
-export async function requestScope(scope: string, denied: string): Promise<void> {
+export async function requestScope(scope: string | string[], denied: string): Promise<void> {
+  const scopes = Array.isArray(scope) ? scope : [scope];
   configure();
   const signIn = async () => {
     try {
@@ -286,14 +287,15 @@ export async function requestScope(scope: string, denied: string): Promise<void>
       await signIn();
     }
   }
-  if (hasScope(scope)) return;
+  const missing = scopes.filter((x) => !hasScope(x));
+  if (!missing.length) return;
   let res;
   try {
-    res = await GoogleSignin.addScopes({ scopes: [scope] });
+    res = await GoogleSignin.addScopes({ scopes: missing });
   } catch (e: any) {
     throw new Error(signInError(e));
   }
-  if (!res || !hasScope(scope)) throw new Error(denied);
+  if (!res || !scopes.every((x) => hasScope(x))) throw new Error(denied);
 }
 
 /** Google account e-mail the app is signed in with (or ''). */

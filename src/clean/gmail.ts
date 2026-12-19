@@ -14,8 +14,18 @@ export const gmailConnected = () => {
   }
 };
 
-export async function connectGmail() {
-  await requestScope(GMAIL_SCOPE, 'לא ניתנה הרשאה לג׳ימייל.');
+export const DRIVE_FULL_SCOPE = 'https://www.googleapis.com/auth/drive';
+export const driveConnected = () => {
+  try {
+    return GoogleSignin.hasPreviousSignIn() && hasScope(DRIVE_FULL_SCOPE);
+  } catch {
+    return false;
+  }
+};
+
+/** 1.57.0: one sign-in for both – Gmail (read + trash) and Drive (see and trash files). */
+export async function connectGoogle() {
+  await requestScope([GMAIL_SCOPE, DRIVE_FULL_SCOPE], 'לא סימנת את כל ההרשאות. לחץ שוב וסמן את כל ה-✓.');
 }
 
 async function gtoken(): Promise<string> {
@@ -24,35 +34,53 @@ async function gtoken(): Promise<string> {
     return (await GoogleSignin.getTokens()).accessToken;
   } catch (e: any) {
     if (/network/i.test(String(e?.message)) || String(e?.code) === '7') throw new Error('אין חיבור לאינטרנט.');
-    throw new Error('החיבור לג׳ימייל נותק. לחץ "✉️ התחבר לג׳ימייל" שוב.');
+    throw new Error('החיבור לגוגל נותק. לחץ "🔗 חבר את ג׳ימייל ודרייב" שוב.');
   }
 }
 
 let tok: { t: string; at: number } | null = null;
-async function call(path: string, init: RequestInit = {}, retried = false): Promise<any> {
+
+/** Thrown when an API (Gmail / Drive) is still off in the app's Google Cloud project. */
+export class ApiOffError extends Error {
+  api: 'gmail' | 'drive';
+  constructor(api: 'gmail' | 'drive') {
+    super(api === 'gmail' ? 'צריך להפעיל את Gmail פעם אחת בגוגל קלאוד (ההדרכה בכרטיס למעלה).' : 'צריך להפעיל את Google Drive פעם אחת בגוגל קלאוד.');
+    this.api = api;
+  }
+}
+
+/** A Google API call with the signed-in account (token refresh on 401, one retry on 429). */
+export async function googleFetch(url: string, init: RequestInit = {}, api: 'gmail' | 'drive' = 'gmail', retried = false): Promise<any> {
   if (!tok || Date.now() - tok.at > 40 * 60_000) tok = { t: await gtoken(), at: Date.now() };
-  const r = await fetch(API + path, {
+  const r = await fetch(url, {
     ...init,
     headers: { Authorization: 'Bearer ' + tok.t, 'Content-Type': 'application/json', ...(init.headers ?? {}) },
   });
   if (r.status === 401 && !retried) {
     await GoogleSignin.clearCachedAccessToken(tok.t).catch(() => null);
     tok = null;
-    return call(path, init, true);
+    return googleFetch(url, init, api, true);
   }
   if (r.status === 429 && !retried) {
     await new Promise((res) => setTimeout(res, 1500));
-    return call(path, init, true);
+    return googleFetch(url, init, api, true);
   }
   if (!r.ok) {
     const body = await r.text().catch(() => '');
-    if (r.status === 403 && /accessNotConfigured|has not been used|disabled/i.test(body))
-      throw new Error('Gmail API עוד לא מופעל בפרויקט בגוגל קלאוד. צריך להפעיל אותו פעם אחת (אני אסביר איך).');
-    if (r.status === 403 && /insufficient/i.test(body)) throw new Error('חסרה הרשאה לג׳ימייל. לחץ "✉️ התחבר לג׳ימייל".');
-    throw new Error(`שגיאה מג׳ימייל (${r.status}).`);
+    if (r.status === 403 && /accessNotConfigured|has not been used|SERVICE_DISABLED|disabled/i.test(body)) throw new ApiOffError(api);
+    if (r.status === 403 && /insufficient/i.test(body)) throw new Error('חסרה הרשאה. לחץ "🔗 חבר את ג׳ימייל ודרייב" שוב.');
+    throw new Error(`שגיאה מגוגל (${r.status}).`);
   }
-  return r.status === 204 ? null : r.json();
+  return r.status === 204 ? null : r.json().catch(() => null);
 }
+
+/** Current access token (for thumbnails that need it). */
+export async function googleToken(): Promise<string> {
+  if (!tok || Date.now() - tok.at > 40 * 60_000) tok = { t: await gtoken(), at: Date.now() };
+  return tok.t;
+}
+
+const call = (path: string, init: RequestInit = {}) => googleFetch(API + path, init, 'gmail');
 
 const enc = encodeURIComponent;
 

@@ -257,4 +257,86 @@ object PhoneClean {
     if (gone.isNotEmpty()) MediaScannerConnection.scanFile(ctx, gone.toTypedArray(), null, null)
     return n
   }
+
+  // ---------------------------------------------------------------- 1.57.0: thumbnails + opening files outside the gallery
+
+  /** A small picture of an image / video file (by path) for the files list, as a cached JPEG file uri. */
+  fun fileThumb(ctx: Context, path: String, px: Int): String? {
+    val dir = File(ctx.cacheDir, "clean-thumbs").apply { mkdirs() }
+    val src = File(path)
+    val f = File(dir, "f${path.hashCode()}-${src.lastModified()}-$px.jpg")
+    if (f.exists()) return Uri.fromFile(f).toString()
+    val ext = src.extension.lowercase()
+    val video = ext in listOf("mp4", "3gp", "mkv", "mov", "webm")
+    val bmp: Bitmap? = try {
+      if (Build.VERSION.SDK_INT >= 29) {
+        if (video) android.media.ThumbnailUtils.createVideoThumbnail(src, Size(px, px), null)
+        else android.media.ThumbnailUtils.createImageThumbnail(src, Size(px, px), null)
+      } else if (video) {
+        @Suppress("DEPRECATION")
+        android.media.ThumbnailUtils.createVideoThumbnail(path, MediaStore.Images.Thumbnails.MINI_KIND)
+      } else {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, opts)
+        var sample = 1
+        while (maxOf(opts.outWidth, opts.outHeight) / (sample * 2) >= px) sample *= 2
+        BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+      }
+    } catch (e: Throwable) {
+      null
+    }
+    bmp ?: return null
+    return try {
+      FileOutputStream(f).use { bmp.compress(Bitmap.CompressFormat.JPEG, 80, it) }
+      Uri.fromFile(f).toString()
+    } catch (e: Throwable) {
+      null
+    } finally {
+      bmp.recycle()
+    }
+  }
+
+  private fun mimeOf(path: String): String {
+    val ext = File(path).extension.lowercase()
+    return android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
+  }
+
+  /** content:// uri of a file on the phone's storage, from the media index (null when it isn't indexed). */
+  private fun contentUriOf(ctx: Context, path: String): Uri? {
+    return try {
+      val files = MediaStore.Files.getContentUri("external")
+      ctx.contentResolver.query(
+        files,
+        arrayOf(MediaStore.Files.FileColumns._ID, MediaStore.Files.FileColumns.MEDIA_TYPE),
+        "${MediaStore.MediaColumns.DATA}=?",
+        arrayOf(path),
+        null
+      )?.use { c ->
+        if (!c.moveToFirst()) return null
+        val id = c.getLong(0)
+        val base = when (c.getInt(1)) {
+          MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+          MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+          MediaStore.Files.FileColumns.MEDIA_TYPE_AUDIO -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+          else -> files
+        }
+        ContentUris.withAppendedId(base, id)
+      }
+    } catch (e: Throwable) {
+      null
+    }
+  }
+
+  /** Opens a file (by path) in an app of the user's choice. Indexes it first if needed. done(true) when opened. */
+  fun openFile(ctx: Context, path: String, done: (Boolean) -> Unit) {
+    val mime = mimeOf(path)
+    val uri = contentUriOf(ctx, path)
+    if (uri != null) {
+      done(DocumentsHelper.open(ctx, uri.toString(), mime))
+      return
+    }
+    MediaScannerConnection.scanFile(ctx, arrayOf(path), arrayOf(mime)) { _, scanned ->
+      done(scanned != null && DocumentsHelper.open(ctx, scanned.toString(), mime))
+    }
+  }
 }

@@ -24,11 +24,17 @@ import { Palette, useThemedStyles } from '../theme';
 import { useScreenFrame } from '../ui';
 import * as P from './phone';
 import * as G from './gmail';
+import * as D from './drive';
+import { PopupShell } from '../ui';
 
 type Styles = ReturnType<typeof useCleanStyles>;
 const useCleanStyles = () => useThemedStyles(makeStyles);
 
 const BIG_VIDEO = 30 * 1024 * 1024;
+const API_PAGE = {
+  gmail: 'https://console.cloud.google.com/apis/library/gmail.googleapis.com?project=fine-iterator-515618-b2',
+  drive: 'https://console.cloud.google.com/apis/library/drive.googleapis.com?project=fine-iterator-515618-b2',
+};
 const dateText = (t: number) => {
   if (!t) return '';
   const d = new Date(t);
@@ -58,6 +64,38 @@ async function getThumb(uri: string): Promise<string | null> {
     running--;
     waiting.shift()?.();
   }
+}
+
+// thumbnails of files outside the gallery (by path)
+const fileThumbs = new Map<string, string | null>();
+function FileThumb({ f, size, styles }: { f: CleanFile; size: number; styles: Styles }) {
+  const media = f.k === 'image' || f.k === 'video';
+  const [src, setSrc] = useState<string | null>(fileThumbs.get(f.f) ?? null);
+  useEffect(() => {
+    if (!media) return;
+    let alive = true;
+    if (fileThumbs.has(f.f)) setSrc(fileThumbs.get(f.f) ?? null);
+    else
+      GeoAlarm.cleanFileThumb(f.f, 160).then((t) => {
+        fileThumbs.set(f.f, t);
+        if (alive) setSrc(t);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [f.f]);
+  const box = { width: size, height: size, borderRadius: 8 };
+  return (
+    <TouchableOpacity
+      hitSlop={6}
+      onPress={async () => {
+        if (!(await GeoAlarm.cleanOpenFile(f.f))) Alert.alert('פתיחה', 'לא מצאתי אפליקציה שפותחת את הקובץ הזה.');
+      }}
+    >
+      {src ? <Image source={{ uri: src }} style={box} /> : <View style={[box, styles.thumbEmpty, styles.center]}><Text style={styles.fileIcon}>{KIND[f.k].split(' ')[0]}</Text></View>}
+      {f.k === 'video' || f.k === 'voice' || f.k === 'audio' ? <Text style={styles.playBadge}>▶</Text> : null}
+    </TouchableOpacity>
+  );
 }
 
 function Thumb({ uri, size, styles }: { uri: string; size: number; styles: Styles }) {
@@ -179,7 +217,7 @@ function MediaScreen({
         key={x.u}
         style={[styles.cell, { width: cell }, on && styles.cellOn]}
         onPress={() => toggle(x.u)}
-        onLongPress={() => setPreview(x)}
+        onLongPress={() => (x.d ? GeoAlarm.openDocument(x.u, 'video/*') : setPreview(x))}
         activeOpacity={0.8}
       >
         <Thumb uri={x.u} size={cell - 6} styles={styles} />
@@ -530,7 +568,7 @@ function FilesScreen({ files, onClose, onDeleted }: { files: CleanFile[]; onClos
         {kinds.map((k) => chip(kind === k, KIND[k], () => setKind(kind === k ? '' : k)))}
       </ScrollView>
       <Text style={styles.hint}>
-        {list.length} קבצים · {P.sizeText(P.sumSize(list))} · הגדולים למעלה
+        {list.length} קבצים · {P.sizeText(P.sumSize(list))} · הגדולים למעלה. לחיצה על השורה מסמנת, לחיצה על התמונה הקטנה פותחת.
       </Text>
       <FlatList
         data={list}
@@ -550,6 +588,7 @@ function FilesScreen({ files, onClose, onDeleted }: { files: CleanFile[]; onClos
                   {KIND[f.k].split(' ')[0]} {P.sizeText(f.s)} · {dateText(f.m)} · {AREA[f.a]}
                 </Text>
               </View>
+              <FileThumb f={f} size={52} styles={styles} />
             </TouchableOpacity>
           );
         }}
@@ -711,6 +750,111 @@ function BigMailsScreen({ mails, onClose }: { mails: G.MailMeta[]; onClose: () =
   );
 }
 
+function DriveFilesScreen({
+  files,
+  onClose,
+  onTrashed,
+}: {
+  files: D.DriveItem[];
+  onClose: () => void;
+  onTrashed: (ids: string[]) => void;
+}) {
+  const styles = useCleanStyles();
+  const [sel, setSel] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState<string | null>(null);
+  const [token, setToken] = useState('');
+  useEffect(() => {
+    G.googleToken().then(setToken).catch(() => null);
+  }, []);
+  const chosen = files.filter((f) => sel.has(f.id));
+  const size = P.sumSize(chosen.map((f) => ({ s: f.size })));
+  const del = () =>
+    Alert.alert('🗑 להעביר לסל של דרייב?', `${chosen.length} קבצים (${P.sizeText(size)}).\nהם נשארים בסל 30 יום. כדי לפנות את המקום מיד – "רוקן את הסל" אחר כך.`, [
+      { text: 'ביטול', style: 'cancel' },
+      {
+        text: 'העבר לסל',
+        style: 'destructive',
+        onPress: async () => {
+          const ids = chosen.map((f) => f.id);
+          setBusy('מעביר לסל… 0');
+          try {
+            const n = await D.trashFiles(ids, (d) => setBusy(`מעביר לסל… ${d} / ${ids.length}`));
+            setSel(new Set());
+            onTrashed(ids);
+            Alert.alert('🗑 בסל של דרייב', `${n} קבצים.`);
+          } catch (e) {
+            Alert.alert('דרייב', errText(e));
+          } finally {
+            setBusy(null);
+          }
+        },
+      },
+    ]);
+  const icon = (m: string) =>
+    m.startsWith('image/') ? '🖼️' : m.startsWith('video/') ? '🎬' : m.includes('pdf') ? '📕' : m.includes('zip') || m.includes('compressed') ? '🗜️' : m.startsWith('audio/') ? '🎵' : '📄';
+  return (
+    <Screen
+      title="📦 הקבצים הכי גדולים בדרייב"
+      onClose={onClose}
+      styles={styles}
+      footer={
+        <TouchableOpacity style={[styles.dangerBtn, (!chosen.length || !!busy) && styles.off]} disabled={!chosen.length || !!busy} onPress={del}>
+          {busy ? (
+            <Text style={styles.dangerBtnText}>{busy}</Text>
+          ) : (
+            <Text style={styles.dangerBtnText}>🗑 לסל ({chosen.length} · {P.sizeText(size)})</Text>
+          )}
+        </TouchableOpacity>
+      }
+    >
+      <Text style={styles.hint}>הגדולים למעלה. לחיצה על השורה מסמנת, לחיצה על התמונה הקטנה פותחת בדרייב.</Text>
+      <FlatList
+        data={files}
+        keyExtractor={(f) => f.id}
+        contentContainerStyle={styles.content}
+        initialNumToRender={15}
+        ListEmptyComponent={<Text style={styles.empty}>✨ אין קבצים</Text>}
+        renderItem={({ item: f }) => {
+          const on = sel.has(f.id);
+          return (
+            <TouchableOpacity
+              style={[styles.fileRow, on && styles.cellOn]}
+              onPress={() =>
+                setSel((s) => {
+                  const n = new Set(s);
+                  if (n.has(f.id)) n.delete(f.id);
+                  else n.add(f.id);
+                  return n;
+                })
+              }
+            >
+              <Text style={styles.fileCheck}>{on ? '☑' : '☐'}</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.fileName} numberOfLines={1}>
+                  {f.name}
+                </Text>
+                <Text style={styles.fileSub}>
+                  {P.sizeText(f.size)} · {dateText(f.modified)}
+                </Text>
+              </View>
+              <TouchableOpacity hitSlop={6} onPress={() => f.link && Linking.openURL(f.link)}>
+                {f.thumb && token ? (
+                  <Image source={{ uri: f.thumb, headers: { Authorization: 'Bearer ' + token } }} style={styles.driveThumb} />
+                ) : (
+                  <View style={[styles.driveThumb, styles.thumbEmpty, styles.center]}>
+                    <Text style={styles.fileIcon}>{icon(f.mime)}</Text>
+                  </View>
+                )}
+                {f.mime.startsWith('video/') ? <Text style={styles.playBadge}>▶</Text> : null}
+              </TouchableOpacity>
+            </TouchableOpacity>
+          );
+        }}
+      />
+    </Screen>
+  );
+}
+
 // ---------------------------------------------------------------- the pane
 
 export default function CleanPane() {
@@ -734,6 +878,11 @@ export default function CleanPane() {
 
   // gmail
   const [gOn, setGOn] = useState(() => G.gmailConnected());
+  const [dOn, setDOn] = useState(() => G.driveConnected());
+  const [guide, setGuide] = useState(false); // the explanation before Google's window
+  const [apiOff, setApiOff] = useState<'gmail' | 'drive' | null>(null);
+  const [dq, setDq] = useState<D.Quota | null>(null);
+  const [dFiles, setDFiles] = useState<D.DriveItem[] | null>(null);
   const [gProg, setGProg] = useState<string | null>(null);
   const [senders, setSenders] = useState<G.Sender[] | null>(null);
   const [big, setBig] = useState<G.MailMeta[] | null>(null);
@@ -755,13 +904,26 @@ export default function CleanPane() {
     try {
       for (const g of G.OLD_GROUPS) out[g.key] = await G.countEstimate(g.q);
       setOldCounts(out);
+      setApiOff((a) => (a === 'gmail' ? null : a));
     } catch (e) {
-      Alert.alert('ג׳ימייל', errText(e));
+      if (e instanceof G.ApiOffError) setApiOff(e.api);
+      else Alert.alert('ג׳ימייל', errText(e));
     }
   }, []);
   useEffect(() => {
     if (gOn) loadOld();
   }, [gOn]);
+  const loadQuota = useCallback(async () => {
+    try {
+      setDq(await D.quota());
+      setApiOff((a) => (a === 'drive' ? null : a));
+    } catch (e) {
+      if (e instanceof G.ApiOffError) setApiOff(e.api);
+    }
+  }, []);
+  useEffect(() => {
+    if (dOn) loadQuota();
+  }, [dOn]);
 
   const scan = async () => {
     const p = await P.askMediaPermission();
@@ -838,7 +1000,7 @@ export default function CleanPane() {
         pre: () => [],
       },
       { key: 'shots', title: '📸 צילומי מסך', hint: 'כל צילומי המסך, החדשים למעלה.', items: shots, pre: () => [] },
-      { key: 'videos', title: '🎬 סרטונים כבדים', hint: 'סרטונים מעל 30 MB, הכבדים למעלה.', items: vids, pre: () => [] },
+      { key: 'videos', title: '🎬 סרטונים כבדים', hint: 'סרטונים מעל 30 MB, הכבדים למעלה. לחיצה ארוכה מפעילה את הסרטון.', items: vids, pre: () => [] },
     ];
   }, [photos, videos, dupes, kept]);
 
@@ -899,16 +1061,42 @@ export default function CleanPane() {
     try {
       await fn(setGProg);
     } catch (e) {
-      Alert.alert('ג׳ימייל', errText(e));
+      if (e instanceof G.ApiOffError) setApiOff(e.api);
+      else Alert.alert('גוגל', errText(e));
     } finally {
       setGProg(null);
     }
   };
-  const connect = () =>
-    gRun('מתחבר…', async () => {
-      await G.connectGmail();
-      setGOn(G.gmailConnected());
+  const connect = () => {
+    setGuide(false);
+    gRun('מתחבר לגוגל…', async () => {
+      try {
+        await G.connectGoogle();
+      } finally {
+        setGOn(G.gmailConnected());
+        setDOn(G.driveConnected());
+      }
     });
+  };
+  const retryApi = () => {
+    if (apiOff === 'drive') loadQuota();
+    else loadOld();
+  };
+  const scanDrive = () => gRun('קורא את הקבצים בדרייב…', async () => setDFiles(await D.bigFiles(200)));
+  const emptyDriveTrash = () =>
+    Alert.alert('🗑 לרוקן את הסל של דרייב?', `${P.sizeText(dq?.trash ?? 0)} יימחקו לגמרי ולא יהיה אפשר להחזיר אותם.`, [
+      { text: 'ביטול', style: 'cancel' },
+      {
+        text: 'רוקן',
+        style: 'destructive',
+        onPress: () =>
+          gRun('מרוקן את הסל…', async () => {
+            await D.emptyTrash();
+            await loadQuota();
+            Alert.alert('🗑 הסל רוקן', 'המקום יתפנה תוך כמה דקות.');
+          }),
+      },
+    ]);
   const scanSenders = () =>
     gRun('קורא מיילים…', async (p) => setSenders(await G.topSenders(1000, (d, t) => p(`קורא מיילים… ${d} / ${t}`))));
   const scanBig = () => gRun('מחפש מיילים כבדים…', async (p) => setBig(await G.bigMails(5, (d, t) => p(`קורא… ${d} / ${t}`))));
@@ -1014,25 +1202,40 @@ export default function CleanPane() {
         !!prog
       )}
 
-      {/* gmail */}
-      <Text style={styles.section}>✉️ ג׳ימייל</Text>
+      {/* google: gmail + drive */}
+      <Text style={styles.section}>✉️ ג׳ימייל ו-☁️ דרייב</Text>
       {gProg ? (
         <View style={[styles.card, styles.progRow]}>
           <ActivityIndicator />
           <Text style={styles.catSub}>{gProg}</Text>
         </View>
       ) : null}
-      {!gOn ? (
+      {!gOn || !dOn ? (
         <View style={styles.card}>
-          <TouchableOpacity style={[styles.bigBtn, !!gProg && styles.off]} disabled={!!gProg} onPress={connect}>
-            <Text style={styles.bigBtnText}>✉️ התחבר לג׳ימייל</Text>
+          <TouchableOpacity style={[styles.bigBtn, !!gProg && styles.off]} disabled={!!gProg} onPress={() => setGuide(true)}>
+            <Text style={styles.bigBtnText}>🔗 חבר את ג׳ימייל ודרייב</Text>
           </TouchableOpacity>
-          <Text style={styles.catSub}>
-            גוגל תציג "האפליקציה לא אומתה" → מתקדם → המשך. המיילים נקראים רק בטלפון, ומחיקה עוברת לאשפה של ג׳ימייל (30 יום).
-          </Text>
+          <Text style={styles.catSub}>חיבור אחד לשניהם. הכול נקרא רק בטלפון, ומחיקה עוברת לאשפה של גוגל (30 יום).</Text>
         </View>
-      ) : (
+      ) : null}
+      {apiOff ? (
+        <View style={[styles.card, styles.guideCard]}>
+          <Text style={styles.cardTitle}>🔧 צריך הפעלה אחת בגוגל ({apiOff === 'gmail' ? 'Gmail' : 'Google Drive'})</Text>
+          <Text style={styles.guideStep}>1. לחץ על הכפתור למטה. ייפתח עמוד של גוגל קלאוד (אם מבקשים – התחבר עם החשבון שלך).</Text>
+          <Text style={styles.guideStep}>2. בדוק שלמעלה כתוב My Maps Project.</Text>
+          <Text style={styles.guideStep}>3. לחץ על הכפתור הכחול "הפעל" (Enable). זה בחינם.</Text>
+          <Text style={styles.guideStep}>4. חכה דקה, חזור לכאן ולחץ "✓ הפעלתי, נסה שוב".</Text>
+          <TouchableOpacity style={styles.bigBtn} onPress={() => Linking.openURL(API_PAGE[apiOff])}>
+            <Text style={styles.bigBtnText}>🔧 פתח את עמוד ההפעלה</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.btn} onPress={retryApi}>
+            <Text style={styles.btnText}>✓ הפעלתי, נסה שוב</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
+      {gOn ? (
         <>
+          <Text style={styles.subSection}>✉️ ג׳ימייל</Text>
           {row('📮', 'מי ממלא לי את התיבה', senders ? `${senders.length} שולחים · לחץ לרשימה` : 'השולחים הכי תכופים, מחיקה של הכול והסרה מרשימות', () =>
             senders ? setOpen('senders') : scanSenders().then(() => setOpen('senders')), !!gProg
           )}
@@ -1055,13 +1258,84 @@ export default function CleanPane() {
             </View>
           ))}
         </>
-      )}
+      ) : null}
+      {dOn ? (
+        <>
+          <Text style={styles.subSection}>☁️ גוגל דרייב</Text>
+          {dq ? (
+            <View style={styles.card}>
+              <Text style={styles.catTitle}>
+                {P.sizeText(dq.usage)} מתוך {dq.limit ? P.sizeText(dq.limit) : 'ללא הגבלה'}
+              </Text>
+              <View style={[styles.bar, styles.barRow]}>
+                <View style={[styles.barFill, { flex: dq.drive - dq.trash > 0 ? dq.drive - dq.trash : 0.0001 }]} />
+                <View style={[styles.barOther, { flex: Math.max(0.0001, dq.usage - dq.drive) }]} />
+                <View style={[styles.barTrash, { flex: Math.max(0.0001, dq.trash) }]} />
+                <View style={{ flex: Math.max(0.0001, (dq.limit || dq.usage) - dq.usage) }} />
+              </View>
+              <View style={styles.legend}>
+                <View style={[styles.barFill, styles.dot]} />
+                <Text style={styles.catSub}>דרייב {P.sizeText(Math.max(0, dq.drive - dq.trash))}</Text>
+                <View style={[styles.barOther, styles.dot]} />
+                <Text style={styles.catSub}>ג׳ימייל ותמונות {P.sizeText(Math.max(0, dq.usage - dq.drive))}</Text>
+                <View style={[styles.barTrash, styles.dot]} />
+                <Text style={styles.catSub}>בסל {P.sizeText(dq.trash)}</Text>
+              </View>
+            </View>
+          ) : null}
+          {row('📦', 'הקבצים הכי גדולים בדרייב', dFiles ? `${dFiles.length} קבצים · לחץ לרשימה` : 'רשימה לפי גודל, בחירה ומחיקה', () =>
+            dFiles ? setOpen('drive') : scanDrive().then(() => setOpen('drive')), !!gProg
+          )}
+          {row('🗑', 'רוקן את הסל של דרייב', dq ? (dq.trash ? `${P.sizeText(dq.trash)} בסל · מפנה מקום מיד` : '✨ הסל ריק') : 'מפנה מקום מיד', emptyDriveTrash, !!gProg || !dq?.trash)}
+          <View style={[styles.card, styles.guideCard]}>
+            <Text style={styles.cardTitle}>💬 גיבוי הוואטסאפ</Text>
+            <Text style={styles.catSub}>
+              מאז 2024 הגיבוי של וואטסאפ נספר ב-15GB של גוגל. הוא מוסתר – אף אפליקציה אחרת לא יכולה לראות או למחוק אותו. כדי להקטין אותו:
+            </Text>
+            <Text style={styles.guideStep}>1. בוואטסאפ: ⋮ ← הגדרות ← צ׳אטים ← גיבוי צ׳אטים.</Text>
+            <Text style={styles.guideStep}>2. כבה את "כלול סרטונים" (הסרטונים הם רוב הנפח).</Text>
+            <Text style={styles.guideStep}>3. לחץ "גיבוי" – הגיבוי החדש והקטן מחליף את הישן.</Text>
+            <TouchableOpacity style={styles.btn} onPress={() => Linking.openURL('https://one.google.com/storage')}>
+              <Text style={styles.btnText}>📊 מה תופס הכי הרבה בחשבון גוגל</Text>
+            </TouchableOpacity>
+          </View>
+        </>
+      ) : null}
+
+      <PopupShell visible={guide} title="🔗 חיבור לג׳ימייל ודרייב" onClose={() => setGuide(false)}
+        footer={
+          <TouchableOpacity style={[styles.bigBtn, { margin: 12 }]} onPress={connect}>
+            <Text style={styles.bigBtnText}>הבנתי, המשך ←</Text>
+          </TouchableOpacity>
+        }
+      >
+        <View style={{ gap: 10, padding: 4 }}>
+          <Text style={styles.catSub}>ככה זה ייראה – זה לוקח חצי דקה:</Text>
+          <Text style={styles.guideStep}>1. ייפתח חלון של גוגל – בחר את החשבון שלך.</Text>
+          <Text style={styles.guideStep}>
+            2. אם כתוב "האפליקציה לא אומתה" (Google hasn׳t verified this app) – זה בסדר, זו האפליקציה שלך. לחץ למטה על "מתקדם" (Advanced), ואז על "המשך אל יומן ושולחן עבודה".
+          </Text>
+          <Text style={styles.guideStep}>3. סמן את כל ה-✓ (ג׳ימייל ודרייב) ולחץ "המשך" (Continue).</Text>
+          <Text style={styles.guideStep}>4. אם אחרי זה מופיע "צריך הפעלה אחת בגוגל" – יופיע כאן כרטיס עם כפתור והסבר.</Text>
+          <Text style={styles.catSub}>שום דבר לא נשלח לשום מקום חוץ מגוגל עצמה. אפשר לבטל בכל רגע ב-myaccount.google.com ← אבטחה ← חיבורים.</Text>
+        </View>
+      </PopupShell>
 
       {openCat ? <MediaScreen cat={openCat} onClose={() => setOpen(null)} onDeleted={removeMedia} onKeep={keep} /> : null}
       {swipeList ? <SwipeScreen list={swipeList} onClose={() => setSwipeList(null)} onDeleted={removeMedia} onKeep={keep} /> : null}
       {filesOpen && files ? <FilesScreen files={files} onClose={() => setFilesOpen(false)} onDeleted={loadFiles} /> : null}
       {open === 'senders' && senders ? <SendersScreen senders={senders} onClose={() => setOpen(null)} /> : null}
       {open === 'big' && big ? <BigMailsScreen mails={big} onClose={() => setOpen(null)} /> : null}
+      {open === 'drive' && dFiles ? (
+        <DriveFilesScreen
+          files={dFiles}
+          onClose={() => setOpen(null)}
+          onTrashed={(ids) => {
+            setDFiles((l) => l && l.filter((f) => !ids.includes(f.id)));
+            loadQuota();
+          }}
+        />
+      ) : null}
     </ScrollView>
   );
 }
@@ -1244,6 +1518,27 @@ const makeStyles = (c: Palette) => {
   fileCheck: { fontSize: 20, color: c.text },
   fileName: { fontSize: 14.5, fontWeight: '700' as const, color: c.text },
   fileSub: { fontSize: 12.5, color: c.muted, marginTop: 2 },
+  center: { alignItems: 'center' as const, justifyContent: 'center' as const },
+  fileIcon: { fontSize: 24 },
+  playBadge: {
+    position: 'absolute' as const,
+    bottom: 3,
+    left: 3,
+    fontSize: 12,
+    color: white,
+    backgroundColor: c.overlay,
+    borderRadius: 8,
+    paddingHorizontal: 5,
+    overflow: 'hidden' as const,
+  },
+  driveThumb: { width: 52, height: 52, borderRadius: 8 },
+  guideCard: { borderColor: c.accent, borderWidth: 2 },
+  guideStep: { fontSize: 14, color: c.text, lineHeight: 21 },
+  barRow: { flexDirection: 'row' as const },
+  legend: { flexDirection: 'row' as const, flexWrap: 'wrap' as const, alignItems: 'center' as const, gap: 6 },
+  dot: { width: 10, height: 10, borderRadius: 5 },
+  barOther: { height: 12, backgroundColor: c.primary },
+  barTrash: { height: 12, backgroundColor: c.danger },
   senderRow: { backgroundColor: c.card, borderRadius: 14, borderWidth: 1, borderColor: c.cardEdge, padding: 12, marginBottom: 8, gap: 6 },
 };
 };

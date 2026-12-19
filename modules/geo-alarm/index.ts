@@ -378,6 +378,8 @@ type GeoAlarmNative = {
   openAllFilesAccess(): void;
   cleanFiles(): Promise<string>;
   cleanDeleteFiles(paths: string[]): Promise<number>;
+  cleanFileThumb(path: string, px: number): Promise<string | null>;
+  cleanOpenFile(path: string): Promise<boolean>;
   cleanTrashMedia(uris: string[]): Promise<boolean>;
   watermarkDoc(src: string, mime: string, text: string, name: string): Promise<{ uri: string; mime: string } | null>;
   setFullBrightness(on: boolean): void;
@@ -694,6 +696,21 @@ export const GeoAlarm = {
       return native ? JSON.parse(await native.cleanFiles()) : [];
     } catch {
       return [];
+    }
+  },
+  cleanFileThumb: async (path: string, px: number): Promise<string | null> => {
+    try {
+      return native ? await native.cleanFileThumb(path, px) : null;
+    } catch {
+      return null;
+    }
+  },
+  /** 1.57.0: opens a file from Downloads / WhatsApp in an app of the user's choice (player, gallery…). */
+  cleanOpenFile: async (path: string): Promise<boolean> => {
+    try {
+      return native ? await native.cleanOpenFile(path) : false;
+    } catch {
+      return false;
     }
   },
   cleanDeleteFiles: async (paths: string[]): Promise<number> => {
