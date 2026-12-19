@@ -154,7 +154,13 @@ object PhoneClean {
     for (u in uris) {
       try {
         val md = MessageDigest.getInstance("MD5")
-        ctx.contentResolver.openFileDescriptor(Uri.parse(u), "r")?.use { pfd ->
+        if (u.startsWith("/")) {
+          // 1.58.0: a file path (Downloads / WhatsApp)
+          val f = File(u)
+          if (!f.isFile) continue
+          android.os.ParcelFileDescriptor.open(f, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { pfd -> FileInputStreamHelper.read(pfd.fileDescriptor, f.length(), md) }
+          md.update(f.length().toString().toByteArray())
+        } else ctx.contentResolver.openFileDescriptor(Uri.parse(u), "r")?.use { pfd ->
           val size = pfd.statSize
           FileInputStreamHelper.read(pfd.fileDescriptor, size, md)
           md.update(size.toString().toByteArray())
@@ -206,7 +212,8 @@ object PhoneClean {
    * Files in Downloads, WhatsApp and Telegram (not photos/videos of the gallery's own folders): JSON array of
    * {f: path, n, s, m, k: kind (apk / doc / voice / video / image / audio / other), a: area (downloads / whatsapp / telegram)}.
    */
-  fun files(): String {
+  fun files(ctx: Context): String {
+    val pm = ctx.packageManager
     val root = Environment.getExternalStorageDirectory()
     val areas = listOf(
       "downloads" to File(root, Environment.DIRECTORY_DOWNLOADS),
@@ -232,7 +239,22 @@ object PhoneClean {
           ext in listOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "zip", "rar", "7z", "csv") -> "doc"
           else -> "other"
         }
-        out.put(JSONObject().put("f", f.path).put("n", f.name).put("s", f.length()).put("m", f.lastModified()).put("k", kind).put("a", area))
+        val o = JSONObject().put("f", f.path).put("n", f.name).put("s", f.length()).put("m", f.lastModified()).put("k", kind).put("a", area)
+        // 1.58.0: an installer of an app that is already installed (same version or newer)
+        if (kind == "apk" && ext == "apk") {
+          try {
+            val info = pm.getPackageArchiveInfo(f.path, 0)
+            if (info != null) {
+              val have = pm.getPackageInfo(info.packageName, 0)
+              @Suppress("DEPRECATION")
+              val newer = if (Build.VERSION.SDK_INT >= 28) have.longVersionCode >= info.longVersionCode else have.versionCode >= info.versionCode
+              if (newer) o.put("i", 1)
+            }
+          } catch (e: Throwable) {
+            // not installed
+          }
+        }
+        out.put(o)
         count++
       }
     }

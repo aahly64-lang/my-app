@@ -134,6 +134,8 @@ export interface CleanFile {
   m: number;
   k: 'apk' | 'doc' | 'voice' | 'video' | 'image' | 'audio' | 'other';
   a: 'downloads' | 'whatsapp' | 'telegram';
+  /** 1.58.0: an installer (APK) of an app that is already installed */
+  i?: number;
 }
 
 export interface DocEntry {

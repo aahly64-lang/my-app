@@ -471,7 +471,7 @@ class GeoAlarmModule : Module() {
       if (!startSettingsIntent(intent) && Build.VERSION.SDK_INT >= 30) startSettingsIntent(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
       Unit
     }
-    AsyncFunction("cleanFiles") { PhoneClean.files() }
+    AsyncFunction("cleanFiles") { PhoneClean.files(context) }
     AsyncFunction("cleanFileThumb") { path: String, px: Int -> PhoneClean.fileThumb(context, path, px) }
     AsyncFunction("cleanOpenFile") { path: String, promise: Promise -> PhoneClean.openFile(context, path) { promise.resolve(it) } }
     AsyncFunction("cleanDeleteFiles") { paths: List<String> -> PhoneClean.deleteFiles(context, paths) }

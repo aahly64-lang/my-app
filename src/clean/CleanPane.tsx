@@ -25,6 +25,7 @@ import { useScreenFrame } from '../ui';
 import * as P from './phone';
 import * as G from './gmail';
 import * as D from './drive';
+import * as S from './stats';
 import { PopupShell } from '../ui';
 
 type Styles = ReturnType<typeof useCleanStyles>;
@@ -157,6 +158,8 @@ interface Cat {
   /** selected when the screen opens */
   pre: (all: CleanMedia[][]) => string[];
   best?: (g: CleanMedia[]) => string;
+  bestLabel?: string;
+  groupLabel?: (g: CleanMedia[]) => string;
 }
 
 function MediaScreen({
@@ -225,7 +228,7 @@ function MediaScreen({
           <Text style={styles.cellSize}>{P.sizeText(x.s)}</Text>
           {x.d ? <Text style={styles.cellSize}>▶ {durText(x.d)}</Text> : null}
         </View>
-        {best ? <Text style={styles.bestTag}>⭐ הכי טובה</Text> : null}
+        {best ? <Text style={styles.bestTag}>{cat.bestLabel ?? '⭐ הכי טובה'}</Text> : null}
         <View style={[styles.check, on && styles.checkOn]}>
           <Text style={styles.checkText}>{on ? '✓' : ''}</Text>
         </View>
@@ -280,6 +283,7 @@ function MediaScreen({
               <View key={g[0].u + gi} style={styles.group}>
                 <Text style={styles.groupHead}>
                   {g.length} · {dateText(g[0].t)} · {P.sizeText(P.sumSize(g))}
+                  {cat.groupLabel ? ` · ${cat.groupLabel(g)}` : ''}
                 </Text>
                 <View style={styles.grid}>{g.map((x) => cellView(x, x.u === best))}</View>
               </View>
@@ -336,11 +340,13 @@ function Preview({ item, onClose, styles }: { item: CleanMedia; onClose: () => v
 
 function SwipeScreen({
   list,
+  title = '👆 אחת-אחת',
   onClose,
   onDeleted,
   onKeep,
 }: {
   list: CleanMedia[];
+  title?: string;
   onClose: () => void;
   onDeleted: (uris: string[]) => void;
   onKeep: (uris: string[]) => void;
@@ -351,6 +357,17 @@ function SwipeScreen({
   const [marks, setMarks] = useState<{ u: string; del: boolean; s: number }[]>([]);
   const [busy, setBusy] = useState(false);
   const pan = useRef(new Animated.Value(0)).current;
+  const [stats, setStats] = useState<S.CleanStats | null>(null);
+  useEffect(() => {
+    S.loadStats().then(setStats);
+  }, []);
+  const doneBefore = stats ? S.swipedToday(stats) : 0;
+  const counted = useRef(false);
+  const countSwipes = () => {
+    if (counted.current || !marks.length) return;
+    counted.current = true;
+    S.addSwiped(marks.length);
+  };
   const cur = list[idx];
   const toDelete = marks.filter((m) => m.del);
   const delSize = P.sumSize(toDelete);
@@ -389,6 +406,7 @@ function SwipeScreen({
   ).current;
 
   const finish = async () => {
+    countSwipes();
     const keeps = marks.filter((m) => !m.del).map((m) => m.u);
     if (keeps.length) onKeep(keeps);
     if (!toDelete.length) return onClose();
@@ -405,6 +423,7 @@ function SwipeScreen({
     onClose();
   };
   const close = () => {
+    countSwipes();
     if (!toDelete.length) {
       const keeps = marks.filter((m) => !m.del).map((m) => m.u);
       if (keeps.length) onKeep(keeps);
@@ -423,7 +442,7 @@ function SwipeScreen({
 
   return (
     <Screen
-      title={`👆 אחת-אחת · ${Math.min(idx + 1, list.length)}/${list.length}`}
+      title={`${title} · ${Math.min(idx + 1, list.length)}/${list.length}`}
       onClose={close}
       styles={styles}
       footer={
@@ -439,6 +458,13 @@ function SwipeScreen({
       }
     >
       <Text style={styles.hint}>החלק שמאלה = מחק, ימינה = השאר. המחיקה קורית רק כשתלחץ "סיים".</Text>
+      {stats ? (
+        <Text style={styles.goalLine}>
+          🎯 היום {doneBefore + marks.length}/{S.SWIPE_GOAL}
+          {doneBefore + marks.length >= S.SWIPE_GOAL ? ' ✓' : ''}
+          {S.liveStreak(stats) ? ` · 🔥 רצף ${S.liveStreak(stats)} ימים` : ''}
+        </Text>
+      ) : null}
       {cur ? (
         <View style={styles.swipeArea}>
           <Animated.View {...responder.panHandlers} style={[styles.swipeCard, { transform: [{ translateX: pan }, { rotate }] }]}>
@@ -487,11 +513,25 @@ const KIND: Record<CleanFile['k'], string> = {
 };
 const AREA: Record<CleanFile['a'], string> = { downloads: '📥 הורדות', whatsapp: '💬 וואטסאפ', telegram: '✈️ טלגרם' };
 
-function FilesScreen({ files, onClose, onDeleted }: { files: CleanFile[]; onClose: () => void; onDeleted: () => void }) {
+function FilesScreen({
+  files,
+  title = '📥 הורדות ווואטסאפ',
+  hint,
+  pre,
+  onClose,
+  onDeleted,
+}: {
+  files: CleanFile[];
+  title?: string;
+  hint?: string;
+  pre?: string[];
+  onClose: () => void;
+  onDeleted: (bytes: number) => void;
+}) {
   const styles = useCleanStyles();
   const [area, setArea] = useState<CleanFile['a'] | ''>('');
   const [kind, setKind] = useState<CleanFile['k'] | ''>('');
-  const [sel, setSel] = useState<Set<string>>(new Set());
+  const [sel, setSel] = useState<Set<string>>(() => new Set(pre ?? []));
   const [busy, setBusy] = useState(false);
   const list = useMemo(
     () => files.filter((f) => (!area || f.a === area) && (!kind || f.k === kind)).sort((a, b) => b.s - a.s),
@@ -519,7 +559,7 @@ function FilesScreen({ files, onClose, onDeleted }: { files: CleanFile[]; onClos
           const n = await GeoAlarm.cleanDeleteFiles(chosen.map((f) => f.f));
           setBusy(false);
           setSel(new Set());
-          onDeleted();
+          onDeleted(size);
           Alert.alert('🗑 נמחקו', `${n} קבצים.`);
         },
       },
@@ -532,7 +572,7 @@ function FilesScreen({ files, onClose, onDeleted }: { files: CleanFile[]; onClos
   const allShown = list.length > 0 && list.every((f) => sel.has(f.f));
   return (
     <Screen
-      title="📥 הורדות ווואטסאפ"
+      title={title}
       onClose={onClose}
       styles={styles}
       footer={
@@ -568,6 +608,7 @@ function FilesScreen({ files, onClose, onDeleted }: { files: CleanFile[]; onClos
         {kinds.map((k) => chip(kind === k, KIND[k], () => setKind(kind === k ? '' : k)))}
       </ScrollView>
       <Text style={styles.hint}>
+        {hint ? hint + '\n' : ''}
         {list.length} קבצים · {P.sizeText(P.sumSize(list))} · הגדולים למעלה. לחיצה על השורה מסמנת, לחיצה על התמונה הקטנה פותחת.
       </Text>
       <FlatList
@@ -875,6 +916,14 @@ export default function CleanPane() {
   const [allFiles, setAllFiles] = useState(() => GeoAlarm.hasAllFilesAccess());
   const [files, setFiles] = useState<CleanFile[] | null>(null);
   const [filesOpen, setFilesOpen] = useState(false);
+  // 1.58.0
+  const [fileDupes, setFileDupes] = useState<CleanFile[][]>([]);
+  const [fileView, setFileView] = useState<{ title: string; hint?: string; list: CleanFile[]; pre?: string[] } | null>(null);
+  const [swipeTitle, setSwipeTitle] = useState<string | undefined>(undefined);
+  const [stats, setStats] = useState<S.CleanStats | null>(null);
+  const [prot, setProt] = useState<string[]>([]);
+  const [protOpen, setProtOpen] = useState(false);
+  const reloadStats = () => S.loadStats().then(setStats);
 
   // gmail
   const [gOn, setGOn] = useState(() => G.gmailConnected());
@@ -890,6 +939,8 @@ export default function CleanPane() {
 
   useEffect(() => {
     P.loadKept().then(setKept);
+    S.loadProtected().then(setProt);
+    reloadStats();
     const sub = AppState.addEventListener('change', (s) => {
       if (s === 'active') {
         setAllFiles(GeoAlarm.hasAllFilesAccess());
@@ -948,6 +999,7 @@ export default function CleanPane() {
       setPhotos(analysed);
       setProg('מחפש כפולים…');
       setDupes(await P.duplicateGroups([...imgs, ...vids], kept));
+      if (GeoAlarm.hasAllFilesAccess()) await loadFiles();
     } catch (e) {
       Alert.alert('🧹 ניקוי', errText(e));
     } finally {
@@ -957,6 +1009,8 @@ export default function CleanPane() {
 
   const removeMedia = (uris: string[]) => {
     const s = new Set(uris);
+    const bytes = [...(photos ?? []), ...videos].filter((x) => s.has(x.u)).reduce((n, x) => n + x.s, 0);
+    S.addSaved(bytes).then(setStats);
     setPhotos((l) => l && l.filter((x) => !s.has(x.u)));
     setVideos((l) => l.filter((x) => !s.has(x.u)));
     setDupes((d) => d.map((g) => g.filter((x) => !s.has(x.u))).filter((g) => g.length > 1));
@@ -970,12 +1024,24 @@ export default function CleanPane() {
   // categories (recomputed after every delete / keep)
   const cats = useMemo<Cat[]>(() => {
     if (!photos) return [];
-    const similar = P.similarGroups(photos, kept);
-    const dup = dupes.map((g) => g.filter((x) => !kept.has(x.u))).filter((g) => g.length > 1);
-    const blurry = P.blurryPhotos(photos, kept);
-    const shots = photos.filter((x) => P.isScreenshot(x) && !kept.has(x.u)).sort((a, b) => b.t - a.t);
-    const vids = videos.filter((x) => x.s >= BIG_VIDEO && !kept.has(x.u)).sort((a, b) => b.s - a.s);
+    const ph = prot.length ? photos.filter((x) => !S.isProtected(x, prot)) : photos;
+    const vd = prot.length ? videos.filter((x) => !S.isProtected(x, prot)) : videos;
+    const similar = P.similarGroups(ph, kept);
+    const dup = dupes
+      .map((g) => g.filter((x) => !kept.has(x.u) && !S.isProtected(x, prot)))
+      .filter((g) => g.length > 1);
+    // 4: "by accident" – almost no detail (floor, ceiling, pocket, finger on the lens), black or white
+    const isAccident = (x: P.Photo) => !!x.hash && !P.isScreenshot(x) && ((x.sharp ?? 999) < 8 || (x.bright ?? 128) < 18 || (x.bright ?? 128) > 245);
+    const accidents = ph.filter((x) => isAccident(x) && !kept.has(x.u)).sort((a, b) => b.t - a.t);
+    const accSet = new Set(accidents.map((x) => x.u));
+    const blurry = P.blurryPhotos(ph, kept).filter((x) => !accSet.has(x.u));
+    const shots = ph.filter((x) => P.isScreenshot(x) && !kept.has(x.u)).sort((a, b) => a.t - b.t);
+    const vids = vd.filter((x) => x.s >= BIG_VIDEO && !kept.has(x.u)).sort((a, b) => b.s - a.s);
+    const shortV = vd.filter((x) => !!x.d && x.d < 2500 && !kept.has(x.u)).sort((a, b) => b.t - a.t);
     const bestU = (g: CleanMedia[]) => P.bestOf(g as P.Photo[])?.u;
+    // 7: of exact copies keep the camera's one (then the oldest)
+    const keepCopy = (g: CleanMedia[]) => (g.find((x) => /dcim/i.test(x.p)) ?? g[0]).u;
+    const monthAgo = Date.now() - S.MONTH;
     return [
       {
         key: 'similar',
@@ -988,9 +1054,19 @@ export default function CleanPane() {
       {
         key: 'dupes',
         title: '📑 כפולים',
-        hint: 'אותו קובץ בדיוק פעמיים ויותר. מסומנים כולם חוץ מהראשון.',
+        hint: 'אותה תמונה או סרטון בדיוק, פעמיים ויותר – גם ממקומות שונים (מצלמה, וואטסאפ, הורדות). מסומנים כולם חוץ מהעותק שנשאר (⭐).',
         groups: dup,
-        pre: (all) => all.flatMap((g) => g.slice(1).map((x) => x.u)),
+        pre: (all) => all.flatMap((g) => g.filter((x) => x.u !== keepCopy(g)).map((x) => x.u)),
+        best: keepCopy,
+        bestLabel: '⭐ נשאר',
+        groupLabel: (g) => [...new Set(g.map((x) => S.folderLabel(S.folderOf(x))))].join(' · '),
+      },
+      {
+        key: 'accident',
+        title: '🤳 צולמו בטעות',
+        hint: 'תמונות כמעט בלי פרטים – רצפה, תקרה, כיס, אצבע על העדשה, שחור או לבן. כדאי להציץ (לחיצה ארוכה).',
+        items: accidents,
+        pre: () => [],
       },
       {
         key: 'blurry',
@@ -999,19 +1075,140 @@ export default function CleanPane() {
         items: blurry,
         pre: () => [],
       },
-      { key: 'shots', title: '📸 צילומי מסך', hint: 'כל צילומי המסך, החדשים למעלה.', items: shots, pre: () => [] },
+      {
+        key: 'shots',
+        title: '📸 צילומי מסך',
+        hint: 'הישנים למעלה. צילומי מסך מלפני יותר מחודש (קודי אימות, מפות, קבלות) כבר מסומנים.',
+        items: shots,
+        pre: (all) => all.flat().filter((x) => x.t < monthAgo).map((x) => x.u),
+      },
       { key: 'videos', title: '🎬 סרטונים כבדים', hint: 'סרטונים מעל 30 MB, הכבדים למעלה. לחיצה ארוכה מפעילה את הסרטון.', items: vids, pre: () => [] },
+      {
+        key: 'short',
+        title: '⏱️ סרטונים קצרים מדי',
+        hint: 'סרטונים של פחות מ-2.5 שניות – בדרך כלל צולמו בטעות. לחיצה ארוכה מפעילה.',
+        items: shortV,
+        pre: () => [],
+      },
     ];
-  }, [photos, videos, dupes, kept]);
+  }, [photos, videos, dupes, kept, prot]);
 
   const freeable = (c: Cat) =>
     c.key === 'similar'
       ? (c.groups ?? []).reduce((n, g) => n + P.sumSize(g) - (g.find((x) => x.u === c.best?.(g))?.s ?? 0), 0)
       : c.key === 'dupes'
-      ? (c.groups ?? []).reduce((n, g) => n + P.sumSize(g.slice(1)), 0)
+      ? (c.groups ?? []).reduce((n, g) => n + P.sumSize(g) - (g.find((x) => x.u === c.best?.(g))?.s ?? 0), 0)
       : P.sumSize(c.items ?? []);
   const countOf = (c: Cat) => (c.groups ? c.groups.reduce((n, g) => n + g.length, 0) : c.items?.length ?? 0);
-  const totalFree = cats.filter((c) => c.key === 'similar' || c.key === 'dupes').reduce((n, c) => n + freeable(c), 0);
+  // files outside the gallery (1.58.0): protected folders left out
+  const filesV = useMemo(() => (files ? files.filter((f) => !S.isProtected(f, prot)) : null), [files, prot]);
+  const installedApks = useMemo(() => (filesV ?? []).filter((f) => f.i), [filesV]);
+  const fileDupesV = useMemo(
+    () => fileDupes.map((g) => g.filter((f) => !S.isProtected(f, prot))).filter((g) => g.length > 1),
+    [fileDupes, prot]
+  );
+  // the copy that stays: a received one before a "Sent" one, then the oldest
+  const fileKeep = (g: CleanFile[]) => [...g].sort((a, b) => Number(S.isSent(a)) - Number(S.isSent(b)) || a.m - b.m)[0].f;
+  const fileDupeExtras = fileDupesV.flatMap((g) => g.filter((f) => f.f !== fileKeep(g)));
+  const mediaDupeExtras = useMemo(() => {
+    const c = cats.find((x) => x.key === 'dupes');
+    return (c?.groups ?? []).flatMap((g) => g.filter((x) => x.u !== c?.best?.(g)));
+  }, [cats]);
+  const safeBytes = P.sumSize(mediaDupeExtras) + P.sumSize(fileDupeExtras) + P.sumSize(installedApks);
+  const totalFree =
+    cats.filter((c) => ['similar', 'dupes', 'accident'].includes(c.key)).reduce((n, c) => n + freeable(c), 0) +
+    P.sumSize(fileDupeExtras) +
+    P.sumSize(installedApks);
+
+  // 34: cleanliness score, recorded once the scan is done
+  const score = S.cleanScore(storage.total, storage.free, totalFree);
+  useEffect(() => {
+    if (photos && storage.total) S.recordScore(score).then(setStats);
+  }, [photos ? 1 : 0, score]);
+
+  // 8: this month
+  const monthInfo = useMemo(() => {
+    if (!photos) return null;
+    const start = new Date();
+    start.setDate(1);
+    start.setHours(0, 0, 0, 0);
+    const t0 = start.getTime();
+    const ph = photos.filter((x) => x.t >= t0);
+    const vd = videos.filter((x) => x.t >= t0);
+    const extra = new Set<string>();
+    for (const c of cats) {
+      if (c.key === 'videos') continue;
+      const items = c.groups ? c.groups.flatMap((g) => g.filter((x) => x.u !== c.best?.(g))) : c.items ?? [];
+      items.forEach((x) => x.t >= t0 && extra.add(x.u));
+    }
+    return { photos: ph.length, videos: vd.length, size: P.sumSize(ph) + P.sumSize(vd), extra: extra.size };
+  }, [photos, videos, cats]);
+
+  // 40: on this day, in earlier years
+  const onThisDay = useMemo(() => {
+    if (!photos) return [];
+    const now = new Date();
+    return photos
+      .filter((x) => {
+        const d = new Date(x.t);
+        return d.getDate() === now.getDate() && d.getMonth() === now.getMonth() && d.getFullYear() < now.getFullYear() && !kept.has(x.u);
+      })
+      .sort((a, b) => b.t - a.t);
+  }, [photos, kept]);
+
+  // 32: one tap – only things that are safe to delete
+  const safeClean = () => {
+    const parts = [
+      mediaDupeExtras.length ? `📑 ${mediaDupeExtras.length} עותקים כפולים של תמונות/סרטונים (${P.sizeText(P.sumSize(mediaDupeExtras))})` : '',
+      fileDupeExtras.length ? `📑 ${fileDupeExtras.length} קבצים כפולים (${P.sizeText(P.sumSize(fileDupeExtras))})` : '',
+      installedApks.length ? `📦 ${installedApks.length} קבצי התקנה של אפליקציות שכבר מותקנות (${P.sizeText(P.sumSize(installedApks))})` : '',
+    ].filter(Boolean);
+    if (!parts.length) return;
+    Alert.alert(
+      '✨ נקה הכול בבטחה',
+      `רק דברים שבטוח למחוק – תמיד נשאר עותק אחד:\n\n${parts.join('\n')}\n\nתמונות וסרטונים עוברים לסל של הטלפון. קבצים נמחקים לגמרי.`,
+      [
+        { text: 'ביטול', style: 'cancel' },
+        {
+          text: `נקה ${P.sizeText(safeBytes)}`,
+          onPress: async () => {
+            setProg('מנקה…');
+            try {
+              let freed = 0;
+              if (mediaDupeExtras.length && (await GeoAlarm.cleanTrashMedia(mediaDupeExtras.map((x) => x.u)))) {
+                removeMedia(mediaDupeExtras.map((x) => x.u));
+                freed += P.sumSize(mediaDupeExtras);
+              }
+              const fl = [...fileDupeExtras, ...installedApks];
+              if (fl.length) {
+                await GeoAlarm.cleanDeleteFiles(fl.map((f) => f.f));
+                S.addSaved(P.sumSize(fl)).then(setStats);
+                freed += P.sumSize(fl);
+                await loadFiles();
+              }
+              Alert.alert('✨ נוקה', `פינית ${P.sizeText(freed)}.`);
+            } finally {
+              setProg(null);
+            }
+          },
+        },
+      ]
+    );
+  };
+
+  const folders = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const x of [...(photos ?? []), ...videos, ...(files ?? [])]) {
+      const f = S.folderOf(x);
+      if (f) m.set(f, (m.get(f) ?? 0) + 1);
+    }
+    return [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, 60);
+  }, [photos, videos, files]);
+  const toggleProt = (f: string) => {
+    const next = prot.includes(f) ? prot.filter((x) => x !== f) : [...prot, f];
+    setProt(next);
+    S.saveProtected(next);
+  };
 
   const openSwipe = () => {
     if (!photos) return;
@@ -1028,13 +1225,25 @@ export default function CleanPane() {
     cats.find((c) => c.key === 'blurry')?.items?.forEach(add);
     cats.find((c) => c.key === 'shots')?.items?.forEach(add);
     [...photos].sort((a, b) => b.t - a.t).forEach(add);
-    setSwipeList(first);
+    setSwipeTitle(undefined);
+    setSwipeList(first.filter((x) => !S.isProtected(x, prot)));
   };
 
   const loadFiles = async () => {
     setProg('קורא קבצים…');
     try {
-      setFiles(await GeoAlarm.cleanFiles());
+      const fl = await GeoAlarm.cleanFiles();
+      setFiles(fl);
+      // 16 + 21: the same file more than once (same size, then same content)
+      setProg('מחפש קבצים כפולים…');
+      const bySize = new Map<number, CleanFile[]>();
+      for (const f of fl) if (f.s > 4096) bySize.set(f.s, [...(bySize.get(f.s) ?? []), f]);
+      const cand = [...bySize.values()].filter((g) => g.length > 1).flat();
+      const prints: Record<string, string> = {};
+      for (let k = 0; k < cand.length; k += 50) Object.assign(prints, await GeoAlarm.cleanFingerprints(cand.slice(k, k + 50).map((f) => f.f)));
+      const byPrint = new Map<string, CleanFile[]>();
+      for (const f of cand) if (prints[f.f]) byPrint.set(prints[f.f], [...(byPrint.get(prints[f.f]) ?? []), f]);
+      setFileDupes([...byPrint.values()].filter((g) => g.length > 1));
     } finally {
       setProg(null);
     }
@@ -1142,8 +1351,35 @@ export default function CleanPane() {
         <Text style={styles.catSub}>
           תפוס {P.sizeText(used)} מתוך {P.sizeText(storage.total)} · פנוי {P.sizeText(storage.free)}
         </Text>
-        {totalFree > 0 ? <Text style={styles.freeText}>✨ אפשר לפנות בערך {P.sizeText(totalFree)} מתמונות דומות וכפולות</Text> : null}
+        {totalFree > 0 ? <Text style={styles.freeText}>✨ אפשר לפנות בערך {P.sizeText(totalFree)}</Text> : null}
+        {photos ? (
+          <View style={{ gap: 6 }}>
+            <Text style={styles.scoreBig}>🧽 ציון ניקיון {score}/100</Text>
+            {stats && stats.scores.length > 1 ? (
+              <View style={styles.scoreRow}>
+                {stats.scores.slice(-14).map((x) => (
+                  <View key={x.d} style={[styles.scoreBar, { height: Math.max(3, (x.s / 100) * 34) }]} />
+                ))}
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+        {stats?.saved ? <Text style={styles.catSub}>💪 פינית עד היום {P.sizeText(stats.saved)}</Text> : null}
       </View>
+      {photos && safeBytes > 0 && !prog ? (
+        <TouchableOpacity style={styles.bigBtn} onPress={safeClean}>
+          <Text style={styles.bigBtnText}>✨ נקה הכול בבטחה ({P.sizeText(safeBytes)})</Text>
+        </TouchableOpacity>
+      ) : null}
+      {monthInfo && monthInfo.photos + monthInfo.videos > 0 ? (
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>📆 החודש</Text>
+          <Text style={styles.catSub}>
+            צילמת {monthInfo.photos} תמונות{monthInfo.videos ? ` ו-${monthInfo.videos} סרטונים` : ''} ({P.sizeText(monthInfo.size)})
+            {monthInfo.extra ? `, ומתוכם ${monthInfo.extra} מיותרים (דומות, כפולות, בטעות, מטושטשות, צילומי מסך, קצרים).` : '. אין כמעט מיותרים 👏'}
+          </Text>
+        </View>
+      ) : null}
 
       {/* phone */}
       <Text style={styles.section}>📱 הטלפון</Text>
@@ -1185,6 +1421,23 @@ export default function CleanPane() {
           <TouchableOpacity style={styles.bigBtn} onPress={openSwipe}>
             <Text style={styles.bigBtnText}>👆 עבור על התמונות אחת-אחת</Text>
           </TouchableOpacity>
+          {stats ? (
+            <Text style={styles.goalLine}>
+              🎯 היום {S.swipedToday(stats)}/{S.SWIPE_GOAL}
+              {S.liveStreak(stats) ? ` · 🔥 רצף ${S.liveStreak(stats)} ימים` : ''}
+            </Text>
+          ) : null}
+          {onThisDay.length ? (
+            <TouchableOpacity
+              style={styles.btn}
+              onPress={() => {
+                setSwipeTitle('📅 היום לפני שנה');
+                setSwipeList(onThisDay.filter((x) => !S.isProtected(x, prot)));
+              }}
+            >
+              <Text style={styles.btnText}>📅 היום בשנים קודמות ({onThisDay.length}) – לשמור או למחוק?</Text>
+            </TouchableOpacity>
+          ) : null}
           <TouchableOpacity style={styles.linkBtn} onPress={scan}>
             <Text style={styles.linkText}>🔄 סרוק שוב</Text>
           </TouchableOpacity>
@@ -1201,6 +1454,53 @@ export default function CleanPane() {
         openFiles,
         !!prog
       )}
+      {filesV ? (
+        <>
+          {installedApks.length
+            ? row('📦', 'קבצי התקנה שכבר מותקנים', `${installedApks.length} · ${P.sizeText(P.sumSize(installedApks))} · אפשר למחוק בבטחה`, () =>
+                setFileView({ title: '📦 קבצי התקנה שכבר מותקנים', hint: 'האפליקציות כבר מותקנות בטלפון – הקבצים האלה מיותרים.', list: installedApks, pre: installedApks.map((f) => f.f) })
+              )
+            : null}
+          {fileDupesV.length
+            ? row('📑', 'קבצים כפולים', `${fileDupeExtras.length} עותקים מיותרים · ${P.sizeText(P.sumSize(fileDupeExtras))}`, () =>
+                setFileView({
+                  title: '📑 קבצים כפולים',
+                  hint: 'אותו קובץ שהגיע כמה פעמים (מכמה קבוצות, או גם בהורדות). מסומנים כולם חוץ מעותק אחד.',
+                  list: fileDupesV.flat(),
+                  pre: fileDupeExtras.map((f) => f.f),
+                })
+              )
+            : null}
+          {(() => {
+            const wa = filesV.filter((f) => f.a === 'whatsapp');
+            if (!wa.length) return null;
+            const oldVoice = wa.filter((f) => /WhatsApp Voice Notes/i.test(f.f) && f.m < Date.now() - S.MONTH);
+            const stick = wa.filter(S.isStickerOrGif);
+            return (
+              <>
+                <Text style={styles.subSection}>💬 וואטסאפ · {P.sizeText(P.sumSize(wa))}</Text>
+                {S.WA_TYPES.map((t) => {
+                  const l = wa.filter(t.test);
+                  if (!l.length) return null;
+                  const sent = l.filter(S.isSent);
+                  return row(t.label.split(' ')[0], t.label.split(' ').slice(1).join(' '), `${l.length} · ${P.sizeText(P.sumSize(l))}${sent.length ? ` · מתוכם ששלחת ${sent.length}` : ''}`, () =>
+                    setFileView({ title: '💬 ' + t.label, list: l })
+                  );
+                })}
+                {oldVoice.length
+                  ? row('🎤', 'הודעות קוליות ישנות', `מעל חודש · ${oldVoice.length} · ${P.sizeText(P.sumSize(oldVoice))}`, () =>
+                      setFileView({ title: '🎤 הודעות קוליות מעל חודש', hint: 'כבר מסומנות. לחיצה על ▶ משמיעה.', list: oldVoice, pre: oldVoice.map((f) => f.f) })
+                    )
+                  : null}
+                {stick.length
+                  ? row('😀', 'סטיקרים ו-GIF שנשמרו', `${stick.length} · ${P.sizeText(P.sumSize(stick))}`, () => setFileView({ title: '😀 סטיקרים ו-GIF', list: stick }))
+                  : null}
+              </>
+            );
+          })()}
+        </>
+      ) : null}
+      {row('🛡️', 'תיקיות מוגנות', prot.length ? `${prot.length} תיקיות שלא יוצעו אף פעם` : 'תיקיות שאף פעם לא יוצעו למחיקה', () => setProtOpen(true))}
 
       {/* google: gmail + drive */}
       <Text style={styles.section}>✉️ ג׳ימייל ו-☁️ דרייב</Text>
@@ -1322,8 +1622,53 @@ export default function CleanPane() {
       </PopupShell>
 
       {openCat ? <MediaScreen cat={openCat} onClose={() => setOpen(null)} onDeleted={removeMedia} onKeep={keep} /> : null}
-      {swipeList ? <SwipeScreen list={swipeList} onClose={() => setSwipeList(null)} onDeleted={removeMedia} onKeep={keep} /> : null}
-      {filesOpen && files ? <FilesScreen files={files} onClose={() => setFilesOpen(false)} onDeleted={loadFiles} /> : null}
+      {swipeList ? (
+        <SwipeScreen
+          list={swipeList}
+          title={swipeTitle}
+          onClose={() => {
+            setSwipeList(null);
+            setTimeout(reloadStats, 300);
+          }}
+          onDeleted={removeMedia}
+          onKeep={keep}
+        />
+      ) : null}
+      {filesOpen && filesV ? (
+        <FilesScreen
+          files={filesV}
+          onClose={() => setFilesOpen(false)}
+          onDeleted={(b) => {
+            S.addSaved(b).then(setStats);
+            loadFiles();
+          }}
+        />
+      ) : null}
+      {fileView ? (
+        <FilesScreen
+          files={fileView.list}
+          title={fileView.title}
+          hint={fileView.hint}
+          pre={fileView.pre}
+          onClose={() => setFileView(null)}
+          onDeleted={(b) => {
+            S.addSaved(b).then(setStats);
+            setFileView(null);
+            loadFiles();
+          }}
+        />
+      ) : null}
+      <PopupShell visible={protOpen} title="🛡️ תיקיות מוגנות" onClose={() => setProtOpen(false)}>
+        <Text style={styles.catSub}>מה שמסומן לא יוצע אף פעם למחיקה – לא בקטגוריות, לא באחת-אחת ולא בניקוי בלחיצה.</Text>
+        {folders.map(([f, n]) => (
+          <TouchableOpacity key={f} onPress={() => toggleProt(f)}>
+            <Text style={styles.checkLine}>
+              {prot.includes(f) ? '☑' : '☐'} {S.folderLabel(f)} · {f} ({n})
+            </Text>
+          </TouchableOpacity>
+        ))}
+        {!folders.length ? <Text style={styles.catSub}>קודם סרוק את הטלפון.</Text> : null}
+      </PopupShell>
       {open === 'senders' && senders ? <SendersScreen senders={senders} onClose={() => setOpen(null)} /> : null}
       {open === 'big' && big ? <BigMailsScreen mails={big} onClose={() => setOpen(null)} /> : null}
       {open === 'drive' && dFiles ? (
@@ -1539,6 +1884,11 @@ const makeStyles = (c: Palette) => {
   dot: { width: 10, height: 10, borderRadius: 5 },
   barOther: { height: 12, backgroundColor: c.primary },
   barTrash: { height: 12, backgroundColor: c.danger },
+  goalLine: { fontSize: 15, fontWeight: '800' as const, color: c.text, textAlign: 'center' as const, marginTop: 8 },
+  scoreRow: { flexDirection: 'row' as const, alignItems: 'flex-end' as const, gap: 3, height: 34 },
+  scoreBar: { flex: 1, borderRadius: 3, backgroundColor: c.accent },
+  scoreBig: { fontSize: 22, fontWeight: '900' as const, color: c.text },
+  checkLine: { fontSize: 15, color: c.text, paddingVertical: 8 },
   senderRow: { backgroundColor: c.card, borderRadius: 14, borderWidth: 1, borderColor: c.cardEdge, padding: 12, marginBottom: 8, gap: 6 },
 };
 };
