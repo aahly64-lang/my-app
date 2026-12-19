@@ -396,6 +396,8 @@ type GeoAlarmNative = {
   cleanApps(): Promise<string>;
   uninstallApp(pkg: string): boolean;
   cleanJunk(): Promise<string>;
+  cleanThumbB64(src: string, px: number): Promise<string | null>;
+  cleanMoveFiles(from: string[], to: string[]): Promise<boolean[]>;
   cleanCompressPhotos(uris: string[]): Promise<number>;
   cleanMotionScan(uris: string[]): Promise<string>;
   cleanMotionStrip(uris: string[]): Promise<number>;
@@ -739,6 +741,20 @@ export const GeoAlarm = {
       return native ? JSON.parse(await native.cleanJunk()) : [];
     } catch {
       return [];
+    }
+  },
+  cleanThumbB64: async (src: string, px: number): Promise<string | null> => {
+    try {
+      return native ? await native.cleanThumbB64(src, px) : null;
+    } catch {
+      return null;
+    }
+  },
+  cleanMoveFiles: async (from: string[], to: string[]): Promise<boolean[]> => {
+    try {
+      return native ? await native.cleanMoveFiles(from, to) : from.map(() => false);
+    } catch {
+      return from.map(() => false);
     }
   },
   cleanCompressPhotos: async (uris: string[]): Promise<number> => {

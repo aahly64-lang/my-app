@@ -42,6 +42,7 @@ import { refreshMorning } from './morning';
 import { activeMinutes, daySum, goalFor, isTrainingDay, loadStepsSettings, stepsKcal, stepsKm, stepsMinutes, strideCm, walksOf } from './steps';
 import { loadCoachSets } from './coach/store';
 import { profileOf } from './coach/profiles';
+import { applyCleanCommand, cleanSnapshot, markCleanDirty, restoreTrash } from './clean/aiClean';
 
 export const AI_LINK_BASE = 'https://nuceplkxlbtezwslhumj.supabase.co/functions/v1/board';
 const CFG_KEY = '@avi_ailink_v1';
@@ -63,6 +64,13 @@ export interface AiLinkConfig {
   /** signature of the documents last sent (they are sent again only when something changed) */
   docsSig?: string;
   docsAt?: number;
+  /** 🧹 the cleaner too (1.61.0): numbers + lists, and the AI may clean; off by default */
+  clean?: boolean;
+  /** 👀 small pictures of the cleaning candidates for the AI (needs clean); off by default */
+  cleanThumbs?: boolean;
+  cleanSig?: string;
+  cleanAt?: number;
+  cleanThumbSig?: string;
 }
 export interface AiChanged {
   tasks?: boolean;
@@ -73,7 +81,7 @@ export interface AiChanged {
 }
 /** One applied change, kept for "↩ בטל". before = the item before (null = it was new). */
 interface UndoEntry {
-  kind: 'task' | 'note' | 'alarm' | 'exercise' | 'workout' | 'plan' | 'doc';
+  kind: 'task' | 'note' | 'alarm' | 'exercise' | 'workout' | 'plan' | 'doc' | 'clean'; // clean = a file in the app trash (1.61.0)
   id: string;
   before: unknown | null;
 }
@@ -462,6 +470,18 @@ async function applyCommands(cmds: Command[]): Promise<{ results: { id: number; 
     const n = bySource.get(src) ?? { batch: Date.now() + c.id, source: src, lines: [], undo: [] };
     bySource.set(src, n);
     let line = '';
+    if (c.action === 'clean_up' || c.action === 'manage_clean_rules') {
+      // 🧹 1.61.0: the cleaner (aiClean.ts) – its own result text for the AI
+      try {
+        const r = await applyCleanCommand(c, false);
+        if (r.line) n.lines.push(r.line);
+        for (const id of r.trash ?? []) n.undo.push({ kind: 'clean', id, before: null });
+        results.push({ id: c.id, result: r.result.slice(0, 280) });
+      } catch (e: any) {
+        results.push({ id: c.id, result: 'failed: ' + (e?.message ?? e) });
+      }
+      continue;
+    }
     try {
       if (c.action === 'create_task') {
         if (tasks.some((t) => t.id === a.id)) throw new Error('כבר קיימת');
@@ -697,7 +717,13 @@ export async function undoNotices(batches: number[]): Promise<AiChanged> {
   let docMeta: Record<string, DocMeta> | null = null;
   const changed: AiChanged = {};
   const entries = picked.flatMap((n) => n.undo).reverse();
+  const cleanBack = entries.filter((u) => u.kind === 'clean').map((u) => u.id);
+  if (cleanBack.length) {
+    await restoreTrash(cleanBack);
+    markCleanDirty();
+  }
   for (const u of entries) {
+    if (u.kind === 'clean') continue;
     if (u.kind === 'doc') {
       docMeta ??= await loadDocMeta();
       const next: Record<string, DocMeta> = { ...docMeta };
@@ -774,6 +800,8 @@ export function syncAiLink(opts: { background?: boolean } = {}): Promise<AiChang
         const items: Record<string, any[]> = await snapshot();
         const docs = await docsSnapshot(cfg).catch(() => undefined);
         if (docs) items.doc = docs.items;
+        const cl = await cleanSnapshot({ on: !!cfg.clean, thumbs: !!(cfg.clean && cfg.cleanThumbs), sig: cfg.cleanSig, at: cfg.cleanAt, thumbSig: cfg.cleanThumbSig }).catch(() => undefined);
+        if (cl) Object.assign(items, cl.items);
         const j = await post(
           '/app/sync',
           { allowWrite: !!cfg.allowWrite, tz: timeZone(), items, results, ...(cfg.pushToken !== undefined ? { pushToken: cfg.pushToken } : {}) },
@@ -784,6 +812,7 @@ export function syncAiLink(opts: { background?: boolean } = {}): Promise<AiChang
           lastSync: Date.now(),
           lastError: undefined,
           ...(docs ? { docsSig: docs.sig || undefined, docsAt: Date.now() } : {}),
+          ...(cl ? { cleanSig: cl.sig || undefined, cleanAt: Date.now(), cleanThumbSig: cl.thumbSig || undefined } : {}),
         });
         const cmds: Command[] = Array.isArray(j?.commands) ? j.commands : [];
         if (!cmds.length) break;

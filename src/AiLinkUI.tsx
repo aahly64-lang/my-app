@@ -122,6 +122,54 @@ export function AiLinkSettings({ styles, visible }: { styles: Styles; visible: b
       ]
     );
   };
+  // 🧹 1.61.0: the cleaner too, and small pictures of the candidates
+  const setClean = (v: boolean) => {
+    if (!v) {
+      updateAiLink({ clean: false, cleanThumbs: false }).then((n) => {
+        setCfg(n);
+        syncAiLink().catch(() => {});
+      });
+      return;
+    }
+    Alert.alert(
+      '🧹 גם ניקוי',
+      'יישלחו: מקום פנוי, כמה יש בכל קטגוריה, ורשימות של קבצים ואפליקציות (שם, תיקייה, גודל, תאריך). מג׳ימייל ודרייב – מספרים, השולחים התכופים והקבצים הגדולים. התמונות עצמן לא נשלחות (אלא אם תדליק גם "👀 תמונות קטנות").\n\n' +
+        'Claude ו-ChatGPT יוכלו לנקות לבד (אם "מותר גם לשנות" דולק): קבצים בטלפון עוברים לסל של האפליקציה ל-30 יום, מיילים וקבצי דרייב לאשפה של גוגל. ריקון סלים, כיווץ והסרת אפליקציות מחכים ל"✓ אשר" שלך בלשונית הניקוי.',
+      [
+        { text: 'ביטול', style: 'cancel' },
+        {
+          text: 'הדלק',
+          onPress: async () => {
+            setCfg(await updateAiLink({ clean: true, cleanSig: undefined }));
+            syncAiLink().catch(() => {});
+          },
+        },
+      ]
+    );
+  };
+  const setThumbs = (v: boolean) => {
+    if (!v) {
+      updateAiLink({ cleanThumbs: false }).then((n) => {
+        setCfg(n);
+        syncAiLink().catch(() => {});
+      });
+      return;
+    }
+    Alert.alert(
+      '👀 תמונות קטנות',
+      'יישלחו תמונות קטנות מאוד (128 פיקסלים) של עד 240 תמונות וסרטונים שמועמדים לניקוי – צילומי מסך, מטושטשות, דומות, ברכות, תמונות מוואטסאפ. ככה Claude ו-ChatGPT יכולים להחליט לבד מה זבל ומה כדאי להשאיר.\n\nהן נשמרות בשרת הפרטי שלך ונמחקות כשמכבים.',
+      [
+        { text: 'ביטול', style: 'cancel' },
+        {
+          text: 'הדלק',
+          onPress: async () => {
+            setCfg(await updateAiLink({ cleanThumbs: true, cleanSig: undefined, cleanThumbSig: undefined }));
+            syncAiLink().catch(() => {});
+          },
+        },
+      ]
+    );
+  };
   const setWrite = async (v: boolean) => {
     setCfg(await updateAiLink({ allowWrite: v }));
     syncAiLink().then(refresh);
@@ -187,7 +235,7 @@ export function AiLinkSettings({ styles, visible }: { styles: Styles; visible: b
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
             <View style={{ flex: 1 }}>
               <Text style={styles.stepTitle}>✏️ מותר גם לשנות</Text>
-              <Text style={[styles.intro, { marginBottom: 0 }]}>להוסיף משימות ופתקים, לסמן בוצע, להוסיף/לשנות/לכבות שעונים, לרשום אימונים ולבנות תוכנית אימון, ולעדכן תוקף/תגיות של מסמכים</Text>
+              <Text style={[styles.intro, { marginBottom: 0 }]}>להוסיף משימות ופתקים, לסמן בוצע, להוסיף/לשנות/לכבות שעונים, לרשום אימונים ולבנות תוכנית אימון, לעדכן תוקף/תגיות של מסמכים, ולנקות (אם 🧹 דולק)</Text>
             </View>
             <Switch trackColor={{ false: c.switchOff, true: c.accent }} thumbColor="#FFFFFF" value={!!cfg.allowWrite} onValueChange={setWrite} />
           </View>
@@ -198,6 +246,22 @@ export function AiLinkSettings({ styles, visible }: { styles: Styles; visible: b
             </View>
             <Switch trackColor={{ false: c.switchOff, true: c.accent }} thumbColor="#FFFFFF" value={!!cfg.docs} onValueChange={setDocs} />
           </View>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.stepTitle}>🧹 גם ניקוי</Text>
+              <Text style={[styles.intro, { marginBottom: 0 }]}>מה תופס מקום בטלפון, בג׳ימייל ובדרייב, וניקוי לבד – לסל של 30 יום</Text>
+            </View>
+            <Switch trackColor={{ false: c.switchOff, true: c.accent }} thumbColor="#FFFFFF" value={!!cfg.clean} onValueChange={setClean} />
+          </View>
+          {cfg.clean ? (
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.stepTitle}>👀 תמונות קטנות לניקוי</Text>
+                <Text style={[styles.intro, { marginBottom: 0 }]}>כדי שיחליטו לבד מה זבל – רק של המועמדים לניקוי</Text>
+              </View>
+              <Switch trackColor={{ false: c.switchOff, true: c.accent }} thumbColor="#FFFFFF" value={!!cfg.cleanThumbs} onValueChange={setThumbs} />
+            </View>
+          ) : null}
           <TouchableOpacity style={styles.backupBtn} onPress={() => copy()} disabled={busy}>
             <Text style={styles.backupBtnText}>📋 העתק כתובת חיבור</Text>
           </TouchableOpacity>

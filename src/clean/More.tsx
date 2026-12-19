@@ -7,6 +7,7 @@ import { CleanApp, CleanFile, CleanMedia, GeoAlarm } from '../../modules/geo-ala
 import { Palette, useThemedStyles } from '../theme';
 import { useNavBarPad, useScreenFrame } from '../ui';
 import { sizeText } from './phone';
+import * as AC from './aiClean';
 
 const DAY = 86_400_000;
 const sec = (ms: number) => {
@@ -191,6 +192,111 @@ export function TrimScreen({ video, onClose, onDone }: { video: CleanMedia; onCl
       <TouchableOpacity style={styles.linkBtn} onPress={() => (setStart(0), setEnd(dur))}>
         <Text style={styles.link}>↩ כל הסרטון</Text>
       </TouchableOpacity>
+    </Frame>
+  );
+}
+
+// ---------------------------------------------------------------- 🗑 1.61.0: the app's own trash (30 days)
+
+export function TrashScreen({ onClose, onChanged }: { onClose: () => void; onChanged: () => void }) {
+  const styles = useThemedStyles(makeStyles);
+  const [list, setList] = useState<AC.TrashEntry[] | null>(null);
+  const [sel, setSel] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const load = () => AC.loadTrash().then((l) => setList([...l].sort((a, b) => b.t - a.t)));
+  useEffect(() => {
+    load();
+  }, []);
+  const chosen = (list ?? []).filter((e) => sel.has(e.id));
+  const size = chosen.reduce((n, e) => n + e.s, 0);
+  const restore = async () => {
+    setBusy(true);
+    const n = await AC.restoreTrash(chosen.map((e) => e.id));
+    setBusy(false);
+    setSel(new Set());
+    await load();
+    onChanged();
+    Alert.alert('↩ שוחזרו', `${n} קבצים חזרו למקום שלהם.`);
+  };
+  const del = () =>
+    Alert.alert('🗑 למחוק לצמיתות?', `${chosen.length} קבצים (${sizeText(size)}). אי אפשר להחזיר אותם.`, [
+      { text: 'ביטול', style: 'cancel' },
+      {
+        text: 'מחק',
+        style: 'destructive',
+        onPress: async () => {
+          setBusy(true);
+          await AC.purgeTrash(chosen.map((e) => e.id));
+          setBusy(false);
+          setSel(new Set());
+          await load();
+          onChanged();
+        },
+      },
+    ]);
+  const daysLeft = (t: number) => Math.max(0, AC.TRASH_DAYS - Math.floor((Date.now() - t) / DAY));
+  return (
+    <Frame
+      title="🗑 הסל של האפליקציה"
+      onClose={onClose}
+      footer={
+        list?.length ? (
+          <>
+            <View style={styles.rowBtns0}>
+              <TouchableOpacity style={styles.btn} onPress={() => setSel(sel.size === list.length ? new Set() : new Set(list.map((e) => e.id)))}>
+                <Text style={styles.btnText}>{sel.size === list.length ? '☐ נקה בחירה' : '☑ בחר הכול'}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={[styles.btn, (!chosen.length || busy) && styles.off]} disabled={!chosen.length || busy} onPress={restore}>
+                <Text style={styles.btnText}>↩ שחזר ({chosen.length})</Text>
+              </TouchableOpacity>
+            </View>
+            <TouchableOpacity style={[styles.dangerBtn, (!chosen.length || busy) && styles.off]} disabled={!chosen.length || busy} onPress={del}>
+              {busy ? <ActivityIndicator /> : <Text style={styles.dangerBtnText}>🗑 מחק לצמיתות ({chosen.length} · {sizeText(size)})</Text>}
+            </TouchableOpacity>
+          </>
+        ) : undefined
+      }
+    >
+      <Text style={styles.hint}>
+        מה ש-Claude, ChatGPT או כלל קבוע ניקו. כל קובץ נשמר כאן {AC.TRASH_DAYS} יום ואז נמחק לבד. לחיצה מסמנת.
+      </Text>
+      {list === null ? (
+        <ActivityIndicator style={{ marginTop: 30 }} />
+      ) : !list.length ? (
+        <Text style={styles.empty}>✨ הסל ריק</Text>
+      ) : (
+        <FlatList
+          data={list}
+          keyExtractor={(e) => e.id}
+          contentContainerStyle={styles.content}
+          renderItem={({ item: e }) => {
+            const on = sel.has(e.id);
+            return (
+              <TouchableOpacity
+                style={[styles.row, on && styles.btnOn]}
+                onPress={() =>
+                  setSel((s0) => {
+                    const x = new Set(s0);
+                    if (x.has(e.id)) x.delete(e.id);
+                    else x.add(e.id);
+                    return x;
+                  })
+                }
+              >
+                <Text style={styles.btnText}>{on ? '☑' : '☐'}</Text>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.name} numberOfLines={1}>
+                    {e.n}
+                  </Text>
+                  <Text style={styles.sub} numberOfLines={1}>
+                    {sizeText(e.s)} · {e.by} · עוד {daysLeft(e.t)} ימים · {e.from.replace('/storage/emulated/0/', '')}
+                  </Text>
+                </View>
+              </TouchableOpacity>
+            );
+          }}
+        />
+      )}
     </Frame>
   );
 }

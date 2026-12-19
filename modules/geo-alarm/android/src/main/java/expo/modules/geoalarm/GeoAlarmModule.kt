@@ -480,6 +480,9 @@ class GeoAlarmModule : Module() {
     AsyncFunction("cleanApps") { CleanMore.apps(context) }
     Function("uninstallApp") { pkg: String -> CleanMore.uninstall(context, pkg) }
     AsyncFunction("cleanJunk") { CleanMore.junk(context) }
+    // ---------- 1.61.0: ✨ AI control of the cleaner ----------
+    AsyncFunction("cleanThumbB64") { src: String, px: Int -> CleanMore.thumbB64(context, src, px) }
+    AsyncFunction("cleanMoveFiles") { from: List<String>, to: List<String> -> CleanMore.moveFiles(context, from, to) }
     AsyncFunction("cleanCompressPhotos") { uris: List<String> -> CleanMore.compressPhotos(context, uris) }
     AsyncFunction("cleanMotionScan") { uris: List<String> -> CleanMore.motionScan(context, uris) }
     AsyncFunction("cleanMotionStrip") { uris: List<String> -> CleanMore.motionStrip(context, uris) }

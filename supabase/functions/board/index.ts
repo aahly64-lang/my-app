@@ -73,7 +73,7 @@ interface SyncBody {
   results?: Array<{ id: number; result: string }>;
   reset?: boolean; // "🔄 החלף מפתח": forget everything of this key
 }
-const KINDS = ['task', 'list', 'note', 'alarm', 'exercise', 'workout', 'plan', 'doc', 'step', 'walk', 'coach', 'activity']; // activity profile from 1.49.0 // AI coach sets from 1.45.0 // steps from 1.40.0 // fitness from 1.34.0, documents from 1.35.0
+const KINDS = ['task', 'list', 'note', 'alarm', 'exercise', 'workout', 'plan', 'doc', 'step', 'walk', 'coach', 'activity', 'clean', 'cleanitem', 'cleanthumb', 'cleanlog', 'cleanrule', 'cleanpending']; // cleaner from 1.61.0 // activity profile from 1.49.0 // AI coach sets from 1.45.0 // steps from 1.40.0 // fitness from 1.34.0, documents from 1.35.0
 
 async function appSync(req: Request): Promise<Response> {
   const key = req.headers.get('x-board-key');
@@ -106,6 +106,7 @@ async function appSync(req: Request): Promise<Response> {
       const id = ca.id ?? ca.task_id ?? ca.alarm_id;
       if (id) keep.add(String(id));
       if (ca.exercise_id) keep.add(String(ca.exercise_id));
+      if (c.action === 'clean_up') for (const x of [...(ca.ids ?? []), ...(ca.trash_ids ?? [])]) keep.add(String(x)); // 1.61.0: not back until done
       for (const e of ca.new_exercises ?? []) if (e?.id) keep.add(String(e.id));
     }
     for (const kind of KINDS) {
@@ -553,8 +554,85 @@ const TOOLS = [
     },
     annotations: { readOnlyHint: false, destructiveHint: false, title: 'עדכן פרטי מסמך' },
   },
+  // ---- 🧹 cleaner (1.61.0, only if the user turned on "🧹 גם ניקוי")
+  {
+    name: 'get_clean_overview',
+    description:
+      'Cleaner (phone storage, Gmail, Google Drive): free space, days until full, each cleaning category with count and MB (screenshot, blurry, accident, similar_extra, receipt, meme, big_video, short_video, old_photo, download, wa_img, wa_vid, wa_voice, wa_audio, wa_docs, wa_stickers, telegram, recording, apk_installed, app), the app trash, Gmail numbers (old groups promo/social/updates/forums/codes/shipping/alerts, spam, trash, top senders with unsubscribe), Drive quota and biggest files, fixed rules, requests waiting for the user\'s approval, and the latest log. Call this first.',
+    inputSchema: { type: 'object', properties: {} },
+    annotations: { readOnlyHint: true, title: 'ניקוי – מצב' },
+  },
+  {
+    name: 'list_clean_items',
+    description:
+      'Cleaner: the items of one category (name, folder, size_kb, date, kind, dur_s for videos, sent_by_me for WhatsApp, last_used for apps, thumb=true when a small picture can be seen with view_clean_photos). Up to 300 per category are on the server, biggest/oldest first. Filter with older_than_days, min_size_mb, query (name/folder). category "trash" = the app trash (for restore / empty).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        category: { type: 'string' },
+        older_than_days: { type: 'integer', minimum: 0 },
+        min_size_mb: { type: 'number', minimum: 0 },
+        query: { type: 'string' },
+        limit: { type: 'integer', default: 50, maximum: 300 },
+        offset: { type: 'integer', default: 0 },
+      },
+      required: ['category'],
+    },
+    annotations: { readOnlyHint: true, title: 'ניקוי – רשימה' },
+  },
+  {
+    name: 'view_clean_photos',
+    description:
+      'Cleaner: see small pictures (128px) of up to 12 items (ids from list_clean_items with thumb=true) to decide what is junk (screenshots of codes, blurry shots, memes…) and what to keep (family, documents). Works only if the user turned on "👀 תמונות קטנות" in the app.',
+    inputSchema: { type: 'object', properties: { ids: { type: 'array', items: { type: 'string' }, maxItems: 12 } }, required: ['ids'] },
+    annotations: { readOnlyHint: true, title: 'ניקוי – תמונות קטנות' },
+  },
+  {
+    name: 'clean_up',
+    description:
+      'Cleaner: do a cleaning action on the phone. Runs by itself (also in the background) when it can be taken back: trash_items (ids from list_clean_items → the app trash, kept 30 days), restore (trash_ids, or none = all), gmail_trash_group (group), gmail_trash_sender (email, optional older_than_days), gmail_trash_query (Gmail search query), gmail_unsubscribe (emails), drive_trash (file_ids) – mails/Drive files go to Google\'s trash. These wait for the user to tap "✓ אשר" in the app because they cannot be taken back: empty_gmail_spam, empty_gmail_trash, empty_drive_trash, empty_app_trash (optional trash_ids), compress_photos (ids), compress_videos (ids, to 720p), strip_motion (ids of photos), uninstall_apps (ids of category app). Starred mails are never trashed. Tell the user what you did and that it can be restored.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        op: {
+          type: 'string',
+          enum: ['trash_items', 'restore', 'gmail_trash_group', 'gmail_trash_sender', 'gmail_trash_query', 'gmail_unsubscribe', 'drive_trash', 'empty_gmail_spam', 'empty_gmail_trash', 'empty_drive_trash', 'empty_app_trash', 'compress_photos', 'compress_videos', 'strip_motion', 'uninstall_apps'],
+        },
+        ids: { type: 'array', items: { type: 'string' }, maxItems: 2000 },
+        trash_ids: { type: 'array', items: { type: 'string' } },
+        group: { type: 'string', description: 'promo | social | updates | forums | codes | shipping | alerts' },
+        email: { type: 'string' },
+        emails: { type: 'array', items: { type: 'string' } },
+        query: { type: 'string' },
+        older_than_days: { type: 'integer', minimum: 0 },
+        file_ids: { type: 'array', items: { type: 'string' } },
+        reason: { type: 'string', description: 'short, shown to the user in the log' },
+      },
+      required: ['op'],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, title: 'ניקוי – פעולה' },
+  },
+  {
+    name: 'manage_clean_rules',
+    description:
+      'Cleaner: fixed rules that the phone runs by itself – op "add": what = a category (e.g. screenshot, wa_voice, download, wa_stickers, short_video) or "gmail:<group>" (e.g. gmail:promo), older_than_days, optional min_size_mb, every daily|weekly, label (Hebrew, shown to the user). Files go to the app trash (30 days), mails to Gmail\'s trash. op "delete": rule_id (from get_clean_overview).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        op: { type: 'string', enum: ['add', 'delete'] },
+        rule_id: { type: 'string' },
+        what: { type: 'string' },
+        older_than_days: { type: 'integer', minimum: 0 },
+        min_size_mb: { type: 'number' },
+        every: { type: 'string', enum: ['daily', 'weekly'] },
+        label: { type: 'string' },
+      },
+      required: ['op'],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, title: 'ניקוי – כללים קבועים' },
+  },
 ];
-const WRITE_TOOLS = new Set(['create_task', 'complete_task', 'create_note', 'create_alarm', 'update_alarm', 'delete_alarm', 'create_exercise', 'log_workout', 'save_workout_plan', 'update_document']);
+const WRITE_TOOLS = new Set(['clean_up', 'manage_clean_rules', 'create_task', 'complete_task', 'create_note', 'create_alarm', 'update_alarm', 'delete_alarm', 'create_exercise', 'log_workout', 'save_workout_plan', 'update_document']);
 
 async function items(owner: string, kind: string): Promise<any[]> {
   const { data } = await db.from('ai_items').select('data').eq('owner', owner).eq('kind', kind);
@@ -627,6 +705,7 @@ function planToday(plan: any, ymd: string) {
 
 const text = (o: unknown) => ({ content: [{ type: 'text', text: typeof o === 'string' ? o : JSON.stringify(o) }] });
 const fail = (msg: string) => ({ content: [{ type: 'text', text: msg }], isError: true });
+const CLEAN_OFF = 'The cleaner is not shared. The user can turn on "🧹 גם ניקוי" in the app: ⚙️ → "✨ חיבור ל-Claude ו-ChatGPT" (then open the app once).';
 
 
 /** All the plans (tabs), in the app's order. ≤1.37 apps sync one plan without a name. */
@@ -756,6 +835,55 @@ async function callTool(dev: Device, name: string, a: Args, source: string) {
     }
     case 'list_alarms':
       return text({ now, alarms: await items(dev.owner, 'alarm') });
+    case 'get_clean_overview': {
+      const c = await items(dev.owner, 'clean');
+      const sum = c.find((x) => x.id === 'summary');
+      if (!sum) return fail(CLEAN_OFF);
+      return text({
+        now,
+        ...sum,
+        app_trash_items: (c.find((x) => x.id === 'trash')?.list ?? []).length,
+        rules: await items(dev.owner, 'cleanrule'),
+        waiting_for_user_approval: await items(dev.owner, 'cleanpending'),
+        recent_log: (await items(dev.owner, 'cleanlog')).sort((x, y) => String(y.at).localeCompare(String(x.at))).slice(0, 20),
+        can_change: dev.allow_write,
+      });
+    }
+    case 'list_clean_items': {
+      const c = await items(dev.owner, 'clean');
+      if (!c.length) return fail(CLEAN_OFF);
+      const limit = Math.max(1, Math.min(300, Number(a.limit) || 50));
+      const off = Math.max(0, Number(a.offset) || 0);
+      let list: any[] = a.category === 'trash' ? c.find((x) => x.id === 'trash')?.list ?? [] : (await items(dev.owner, 'cleanitem')).filter((x) => x.cat === a.category);
+      if (a.older_than_days) {
+        const lim = addDays(today, -Number(a.older_than_days));
+        list = list.filter((x) => String(x.date ?? x.trashed ?? '9999') <= lim);
+      }
+      if (a.min_size_mb) list = list.filter((x) => (Number(x.size_kb) || 0) >= Number(a.min_size_mb) * 1024);
+      if (a.query) {
+        const q = String(a.query).toLowerCase();
+        list = list.filter((x) => (String(x.name) + ' ' + String(x.folder ?? x.was_in ?? '')).toLowerCase().includes(q));
+      }
+      const cnt = (c.find((x) => x.id === 'summary')?.categories ?? {})[a.category];
+      return text({ category: a.category, label: cnt?.label, total_on_phone: cnt?.count, matching: list.length, offset: off, items: list.slice(off, off + limit) });
+    }
+    case 'view_clean_photos': {
+      const ids: string[] = (Array.isArray(a.ids) ? a.ids : []).slice(0, 12).map(String);
+      if (!ids.length) return fail('ids is required');
+      const sum = (await items(dev.owner, 'clean')).find((x) => x.id === 'summary');
+      if (!sum) return fail(CLEAN_OFF);
+      if (!sum.thumbnails_allowed) return fail('Small pictures are off. The user can turn on "👀 תמונות קטנות" in the app: ⚙️ → "✨ חיבור ל-Claude ו-ChatGPT".');
+      const { data } = await db.from('ai_items').select('id, data').eq('owner', dev.owner).eq('kind', 'cleanthumb').in('id', ids);
+      const info = new Map((await items(dev.owner, 'cleanitem')).filter((x) => ids.includes(x.id)).map((x) => [x.id, x]));
+      const content: any[] = [];
+      for (const id of ids) {
+        const row = (data ?? []).find((r: any) => r.id === id);
+        const it = info.get(id);
+        content.push({ type: 'text', text: `${id}: ${it ? `${it.name} · ${it.cat} · ${it.size_kb} KB · ${it.date ?? ''}` : 'unknown id'}${row ? '' : ' (no picture)'}` });
+        if (row?.data?.b64) content.push({ type: 'image', data: row.data.b64, mimeType: 'image/jpeg' });
+      }
+      return { content };
+    }
     case 'list_documents': {
       let docs = await items(dev.owner, 'doc');
       if (!docs.length) return text('No documents are shared. The user can turn on "📄 גם מסמכים" in the app: ⚙️ → "✨ חיבור ל-Claude ו-ChatGPT".');
@@ -1009,6 +1137,26 @@ async function callTool(dev: Device, name: string, a: Args, source: string) {
       delete preview.data.alarm_id;
       done = `Alarm "${al.label || al.time}" updated`;
     }
+  } else if (name === 'clean_up' || name === 'manage_clean_rules') {
+    if (!(await items(dev.owner, 'clean')).some((x) => x.id === 'summary')) return fail(CLEAN_OFF);
+    const ops = ['trash_items', 'restore', 'gmail_trash_group', 'gmail_trash_sender', 'gmail_trash_query', 'gmail_unsubscribe', 'drive_trash', 'empty_gmail_spam', 'empty_gmail_trash', 'empty_drive_trash', 'empty_app_trash', 'compress_photos', 'compress_videos', 'strip_motion', 'uninstall_apps'];
+    if (name === 'clean_up' && !ops.includes(String(a.op))) return fail('unknown op');
+    if (name === 'manage_clean_rules' && a.op !== 'add' && a.op !== 'delete') return fail('op must be add or delete');
+    if (name === 'manage_clean_rules' && a.op === 'add' && !a.what) return fail('what is required');
+    if (a.op === 'trash_items' && !(Array.isArray(a.ids) && a.ids.length)) return fail('ids is required');
+    if (a.op === 'gmail_trash_query' && !String(a.query ?? '').trim()) return fail('query is required');
+    args = { ...a };
+    const waits = ['empty_gmail_spam', 'empty_gmail_trash', 'empty_drive_trash', 'empty_app_trash', 'compress_photos', 'compress_videos', 'strip_motion', 'uninstall_apps'].includes(String(a.op));
+    if (a.op === 'trash_items') {
+      // gone at once from the cloud copy (back if the phone couldn't move them)
+      await db.from('ai_items').delete().eq('owner', dev.owner).eq('kind', 'cleanitem').in('id', a.ids.map(String));
+    }
+    done =
+      name === 'manage_clean_rules'
+        ? `Rule ${a.op === 'add' ? 'saved' : 'deletion'} sent to the phone`
+        : waits
+        ? `Request "${a.op}" sent. It cannot be taken back, so it waits until the user taps "✓ אשר" in the app (🧹 ניקוי)`
+        : `Cleaning "${a.op}" sent to the phone (phone files go to the app trash for 30 days; mails/Drive to Google's trash)`;
   } else if (name === 'update_document') {
     const d = (await items(dev.owner, 'doc')).find((x) => x.id === a.document_id);
     if (!d) return fail('No document with this document_id. Call list_documents first.');
@@ -1163,9 +1311,9 @@ async function mcp(req: Request, key: string): Promise<Response> {
         return ok({
           protocolVersion: v,
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: 'yoman-shulchan-avoda', title: 'יומן ושולחן עבודה', version: '1.49.0' },
+          serverInfo: { name: 'yoman-shulchan-avoda', title: 'יומן ושולחן עבודה', version: '1.61.0' },
           instructions:
-            "Personal Hebrew Android app 'יומן ושולחן עבודה' (tasks, notes, alarm clocks, fitness: exercises, workout journal, workout plan, steps and activity history/summary/goals/trends; documents: details and scanned text, if shared). Call get_overview first for today's date in the user's time zone. Answer in Hebrew. Changes are queued to the phone and can be undone there.",
+            "Personal Hebrew Android app 'יומן ושולחן עבודה' (tasks, notes, alarm clocks, fitness: exercises, workout journal, workout plan, steps and activity history/summary/goals/trends; documents: details and scanned text, if shared; cleaner: phone storage, Gmail and Drive cleaning with an app trash and fixed rules, if shared). Call get_overview first for today's date in the user's time zone. Answer in Hebrew. Changes are queued to the phone and can be undone there.",
         });
       }
       case 'ping':

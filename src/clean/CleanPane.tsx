@@ -28,7 +28,9 @@ import * as D from './drive';
 import * as S from './stats';
 import { aiCleanAdvice } from '../aiTools';
 import { PopupShell } from '../ui';
-import { AppsScreen, FileViewer, TrimScreen } from './More';
+import { AppsScreen, FileViewer, TrashScreen, TrimScreen } from './More';
+import * as AC from './aiClean';
+import { syncAiLink } from '../aiLink';
 import { readJson, writeJson } from '../storage';
 
 type Styles = ReturnType<typeof useCleanStyles>;
@@ -1158,6 +1160,20 @@ export default function CleanPane({
   const [motion, setMotion] = useState<{ u: string; v: number }[] | null>(null);
   const [appsOpen, setAppsOpen] = useState(false);
   const [junk, setJunk] = useState<CleanFile[] | null>(null);
+  // 1.61.0: ✨ Claude / ChatGPT
+  const [pending, setPending] = useState<AC.PendingClean[]>([]);
+  const [trash, setTrash] = useState<AC.TrashEntry[]>([]);
+  const [aiLog, setAiLog] = useState<AC.LogEntry[]>([]);
+  const [aiRules, setAiRules] = useState<AC.CleanRule[]>([]);
+  const [trashOpen, setTrashOpen] = useState(false);
+  const [logOpen, setLogOpen] = useState(false);
+  const [approving, setApproving] = useState<number | null>(null);
+  const reloadAi = useCallback(async () => {
+    setPending(await AC.loadPending());
+    setTrash(await AC.loadTrash());
+    setAiLog(await AC.loadLog());
+    setAiRules(await AC.loadCleanRules());
+  }, []);
 
   // gmail
   const [gOn, setGOn] = useState(() => G.gmailConnected());
@@ -1184,8 +1200,10 @@ export default function CleanPane({
     GeoAlarm.cleanWidgetUpdate();
     S.loadProtected().then(setProt);
     reloadStats();
+    AC.purgeOld().then(reloadAi);
     const sub = AppState.addEventListener('change', (s) => {
       if (s === 'active') {
+        reloadAi();
         setAllFiles(GeoAlarm.hasAllFilesAccess());
         refreshStorage();
       }
@@ -1667,6 +1685,50 @@ export default function CleanPane({
     }
   };
 
+  // ✨ requests that wait for "✓ אשר"
+  const approve = async (p: AC.PendingClean) => {
+    setApproving(p.id);
+    try {
+      const line = await AC.approvePending(p.id);
+      if (line) Alert.alert('✓ בוצע', line);
+    } catch (e) {
+      Alert.alert('לא הצליח', errText(e));
+    } finally {
+      setApproving(null);
+      reloadAi();
+      refreshStorage();
+      reloadStats();
+      syncAiLink().catch(() => {});
+    }
+  };
+  const reject = async (p: AC.PendingClean) => {
+    await AC.rejectPending(p.id);
+    reloadAi();
+    syncAiLink().catch(() => {});
+  };
+  const deleteRule = (r: AC.CleanRule) =>
+    Alert.alert('📅 למחוק את הכלל?', r.label || r.what, [
+      { text: 'ביטול', style: 'cancel' },
+      {
+        text: 'מחק',
+        style: 'destructive',
+        onPress: async () => {
+          await AC.saveCleanRules(aiRules.filter((x) => x.id !== r.id));
+          AC.markCleanDirty();
+          reloadAi();
+          syncAiLink().catch(() => {});
+        },
+      },
+    ]);
+  const restoreLog = async (e: AC.LogEntry) => {
+    const n = await AC.restoreTrash(e.trash ?? []);
+    AC.markCleanDirty();
+    reloadAi();
+    refreshStorage();
+    Alert.alert('↩ שוחזרו', `${n} קבצים חזרו למקום שלהם.`);
+  };
+  const trashBytes = trash.reduce((n, e) => n + e.s, 0);
+
   const folders = useMemo(() => {
     const m = new Map<string, number>();
     for (const x of [...(photos ?? []), ...videos, ...(files ?? [])]) {
@@ -1857,6 +1919,28 @@ export default function CleanPane({
 
   return (
     <ScrollView contentContainerStyle={styles.pane} keyboardShouldPersistTaps="handled">
+      {/* ✨ 1.61.0: Claude / ChatGPT requests that can't be taken back */}
+      {pending.length ? (
+        <View style={[styles.card, styles.guideCard]}>
+          <Text style={styles.cardTitle}>✨ מחכה לאישור שלך</Text>
+          {pending.map((p) => (
+            <View key={p.id} style={{ gap: 6 }}>
+              <Text style={styles.catTitle}>{p.line}</Text>
+              <Text style={styles.catSub}>
+                ביקש: {p.by} · {dateText(p.at)} · אי אפשר להחזיר אחרי ביצוע
+              </Text>
+              <View style={styles.row}>
+                <TouchableOpacity style={[styles.btn, approving !== null && styles.off]} disabled={approving !== null} onPress={() => approve(p)}>
+                  {approving === p.id ? <ActivityIndicator /> : <Text style={styles.btnText}>✓ אשר</Text>}
+                </TouchableOpacity>
+                <TouchableOpacity style={[styles.btn, approving !== null && styles.off]} disabled={approving !== null} onPress={() => reject(p)}>
+                  <Text style={styles.btnText}>✕ דחה</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          ))}
+        </View>
+      ) : null}
       {/* storage */}
       <View style={styles.card}>
         <Text style={styles.cardTitle}>💾 אחסון בטלפון</Text>
@@ -2054,6 +2138,10 @@ export default function CleanPane({
           <Text style={styles.linkText}>☁️ לפני שמוחקים: לבדוק שהגיבוי של גוגל תמונות פעיל</Text>
         </TouchableOpacity>
       ) : null}
+      {trash.length ? row('🗑', 'הסל של האפליקציה', `${trash.length} קבצים · ${P.sizeText(trashBytes)} · נמחקים לבד אחרי ${AC.TRASH_DAYS} יום`, () => setTrashOpen(true)) : null}
+      {aiLog.length || aiRules.length
+        ? row('📊', 'מה Claude ו-ChatGPT ניקו', `${aiLog.length} פעולות${aiRules.length ? ` · ${aiRules.length} כללים קבועים` : ''}`, () => setLogOpen(true))
+        : null}
       {row('🛡️', 'תיקיות מוגנות', prot.length ? `${prot.length} תיקיות שלא יוצעו אף פעם` : 'תיקיות שאף פעם לא יוצעו למחיקה', () => setProtOpen(true))}
 
       {/* google: gmail + drive */}
@@ -2246,6 +2334,53 @@ export default function CleanPane({
         />
       ) : null}
       {appsOpen ? <AppsScreen onClose={() => setAppsOpen(false)} /> : null}
+      {trashOpen ? (
+        <TrashScreen
+          onClose={() => setTrashOpen(false)}
+          onChanged={() => {
+            AC.markCleanDirty();
+            reloadAi();
+            refreshStorage();
+            syncAiLink().catch(() => {});
+          }}
+        />
+      ) : null}
+      <PopupShell visible={logOpen} title="📊 מה Claude ו-ChatGPT ניקו" onClose={() => setLogOpen(false)}>
+        {aiRules.length ? <Text style={styles.subSection}>📅 כללים קבועים</Text> : null}
+        {aiRules.map((r) => (
+          <View key={r.id} style={styles.oldRow}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.catTitle}>{r.label || r.what}</Text>
+              <Text style={styles.catSub}>
+                מעל {r.older_than_days} ימים · {r.every === 'daily' ? 'כל יום' : 'כל שבוע'} · ביקש: {r.by}
+                {r.last ? ` · רץ ${dateText(r.last)}` : ''}
+              </Text>
+            </View>
+            <TouchableOpacity style={styles.smallBtn} onPress={() => deleteRule(r)}>
+              <Text style={[styles.btnText, styles.dangerText]}>🗑</Text>
+            </TouchableOpacity>
+          </View>
+        ))}
+        {aiLog.length ? <Text style={styles.subSection}>🕘 מה נעשה</Text> : null}
+        {[...aiLog]
+          .reverse()
+          .slice(0, 60)
+          .map((e, i) => (
+            <View key={e.at + '_' + i} style={styles.oldRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.catTitle}>{e.line}</Text>
+                <Text style={styles.catSub}>
+                  {e.by} · {dateText(e.at)}
+                </Text>
+              </View>
+              {e.trash?.some((id) => trash.some((t) => t.id === id)) ? (
+                <TouchableOpacity style={styles.smallBtn} onPress={() => restoreLog(e)}>
+                  <Text style={styles.btnText}>↩ שחזר</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+          ))}
+      </PopupShell>
       <PopupShell visible={protOpen} title="🛡️ תיקיות מוגנות" onClose={() => setProtOpen(false)}>
         <Text style={styles.catSub}>מה שמסומן לא יוצע אף פעם למחיקה – לא בקטגוריות, לא באחת-אחת ולא בניקוי בלחיצה.</Text>
         {folders.map(([f, n]) => (

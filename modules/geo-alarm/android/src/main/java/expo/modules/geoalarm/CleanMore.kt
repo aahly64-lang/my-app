@@ -360,6 +360,55 @@ object CleanMore {
     return out
   }
 
+  // ---------------------------------------------------------------- 1.61.0: ✨ Claude / ChatGPT control
+
+  /** A small JPEG of a photo / video (content uri or file path) as base64, for the AI (only when the user allowed it). */
+  fun thumbB64(ctx: Context, src: String, px: Int): String? {
+    return try {
+      val f = (if (src.startsWith("/")) PhoneClean.fileThumb(ctx, src, px) else PhoneClean.thumbFile(ctx, src, px)) ?: return null
+      val path = Uri.parse(f).path ?: return null
+      android.util.Base64.encodeToString(File(path).readBytes(), android.util.Base64.NO_WRAP)
+    } catch (e: Throwable) {
+      null
+    }
+  }
+
+  /**
+   * Moves files (the app's own 30-day trash and back). Needs "all files access". A folder whose name starts
+   * with "." gets a .nomedia file so the gallery doesn't show what's inside. The gallery is told about both paths.
+   */
+  fun moveFiles(ctx: Context, from: List<String>, to: List<String>): List<Boolean> {
+    val out = ArrayList<Boolean>()
+    val scan = ArrayList<String>()
+    for (i in from.indices) {
+      var ok = false
+      try {
+        val a = File(from[i])
+        val b = File(to.getOrNull(i) ?: "")
+        val dir = b.parentFile
+        if (a.isFile && dir != null && !b.exists()) {
+          dir.mkdirs()
+          if (dir.name.startsWith(".")) File(dir, ".nomedia").let { if (!it.exists()) it.createNewFile() }
+          ok = a.renameTo(b)
+          if (!ok) {
+            a.inputStream().use { input -> FileOutputStream(b).use { input.copyTo(it) } }
+            ok = b.length() == a.length() && a.delete()
+            if (!ok) b.delete()
+          }
+          if (ok) {
+            scan.add(a.path)
+            scan.add(b.path)
+          }
+        }
+      } catch (e: Throwable) {
+        ok = false
+      }
+      out.add(ok)
+    }
+    if (scan.isNotEmpty()) android.media.MediaScannerConnection.scanFile(ctx, scan.toTypedArray(), null, null)
+    return out
+  }
+
   // ---------------------------------------------------------------- 41: home-screen widget
 
   fun updateWidget(ctx: Context) {
