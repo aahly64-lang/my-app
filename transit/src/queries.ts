@@ -18,6 +18,7 @@ export interface Stop {
   modes?: string;
   direction?: string;
   current?: boolean;
+  address?: boolean;
   accuracy?: number;
 }
 export interface Route {
@@ -280,6 +281,15 @@ export function locationPoint(lat: number, lon: number, accuracy?: number | null
     city: '',
     name: 'המיקום שלי',
     accuracy: accuracy != null && Number.isFinite(accuracy) && accuracy > 0 ? Math.ceil(accuracy) : undefined,
+  };
+}
+export function addressPoint(name: string, lat: number, lon: number): Stop {
+  const point = locationPoint(lat, lon);
+  return {
+    ...point,
+    name: name.trim(),
+    id: '@place/' + lat.toFixed(5) + '/' + lon.toFixed(5),
+    address: true,
   };
 }
 export const locationRange = 1000;
@@ -849,17 +859,60 @@ export async function railPlans(
   direct = false,
   pace: Pace = 'normal',
   kind: RailKind = 'all',
+  bridge = false,
 ): Promise<RailOption[]> {
   const { dates, finish, lastBoard } = horizon(meta, time, direct ? 1 : 3);
   if (!dates.values.length || from.id === to.id) return [];
   const last = direct ? finish : finish - (meta.maxLeg ?? meta.maxSeconds) - 2700;
   const [sides, stations] = await Promise.all([
     endpoints(db, dates, from, to, time, pace, !direct, finish),
-    db.getAllAsync<Platform>(
-      "SELECT DISTINCT s.id,s.code,s.name,s.lat,s.lon FROM routes r JOIN patterns p ON p.route=r.id JOIN visits v ON v.pattern=p.id JOIN stops s ON s.id=v.stop WHERE r.mode IN(0,1,2) OR r.agency='כרמלית'",
-    ),
+    bridge
+      ? ([] as Platform[])
+      : db.getAllAsync<Platform>(
+          "SELECT DISTINCT s.id,s.code,s.name,s.lat,s.lon FROM routes r JOIN patterns p ON p.route=r.id JOIN visits v ON v.pattern=p.id JOIN stops s ON s.id=v.stop WHERE r.mode IN(0,1,2) OR r.agency='כרמלית'",
+        ),
   ]);
   const { starts, ends, exits, entries, accessWalk } = sides;
+  // For two bus transfers, intersect reachable platforms before reading runs.
+  // Include physically mapped links only, and keep the SQL argument count bounded.
+  if (bridge) {
+    if (direct || !entries.size || !exits.size) return [];
+    const nearest = (items: Map<string, PlatformEvents>, dest: Stop) =>
+      [...items.values()]
+        .sort((a, b) => metersBetween(a.stop, dest) - metersBetween(b.stop, dest))
+        .slice(0, 240)
+        .map((x) => x.stop.id);
+    const sides = [nearest(exits, to), nearest(entries, from)];
+    const mapped =
+      pace !== 'none' &&
+      (await db.getAllAsync("SELECT 1 FROM sqlite_master WHERE type='table' AND name='walks'")).length;
+    const side = (name: string) =>
+      name +
+      '0(id) AS (SELECT value FROM json_each(?)), ' +
+      name +
+      '(id) AS MATERIALIZED (SELECT id FROM ' +
+      name +
+      '0' +
+      (mapped
+        ? ' UNION SELECT b FROM walks JOIN ' +
+          name +
+          '0 ON a=id WHERE meters<=300 UNION SELECT a FROM walks JOIN ' +
+          name +
+          '0 ON b=id WHERE meters<=300'
+        : '') +
+      ')';
+    const points = await db.getAllAsync<Platform>(
+      'WITH ' +
+        side('src') +
+        ', ' +
+        side('dst') +
+        ', paths AS MATERIALIZED (SELECT v.pattern,min(v.seq) first FROM src JOIN visits v ON v.stop=src.id WHERE v.board=0 GROUP BY v.pattern), ' +
+        'useful AS MATERIALIZED (SELECT DISTINCT p.pattern FROM dst JOIN visits w ON w.stop=dst.id JOIN paths p ON p.pattern=w.pattern AND p.first<w.seq WHERE w.alight=0) ' +
+        'SELECT DISTINCT s.id,s.code,s.name,s.lat,s.lon FROM useful u JOIN visits v ON v.pattern=u.pattern JOIN stops s ON s.id=v.stop WHERE v.stop IN (SELECT id FROM src UNION SELECT id FROM dst) LIMIT 800',
+      ...sides.map((v) => JSON.stringify(v)),
+    );
+    stations.push(...points);
+  }
   const nearby = new Map(stations.map((s) => [s.id, s]));
   if (!nearby.size) return [];
   // Coarse cells only select candidates. The radius check uses spherical distance.
@@ -873,7 +926,8 @@ export async function railPlans(
   const links = direct || pace === 'none' ? accessWalk : await walkLookup(db, [...nearby.keys()], pace);
   function hubs(edges: Map<string, PlatformEvents>, pins: Map<string, Stop>) {
     const hubs = new Map<string, Hub>();
-    for (const id of pins.keys()) if (nearby.has(id)) hubs.set(id, { stop: nearby.get(id)!, groups: [] });
+    for (const id of pins.keys())
+      if (!bridge && nearby.has(id)) hubs.set(id, { stop: nearby.get(id)!, groups: [] });
     for (const edge of edges.values()) {
       edge.events.sort((a, b) => a.at - b.at);
       const key = cell(edge.stop);
@@ -883,6 +937,7 @@ export async function railPlans(
             if (pace === 'none' && station.id !== edge.stop.id) continue;
             const gap = metersBetween(station, edge.stop);
             if (gap > 300) continue;
+            if (bridge && station.id !== edge.stop.id && !links(station.id, edge.stop.id)) continue;
             if (!hubs.has(station.id)) hubs.set(station.id, { stop: station, groups: [] });
             hubs.get(station.id)!.groups.push({ edge, gap, walk: links(station.id, edge.stop.id) });
           }
@@ -894,26 +949,34 @@ export async function railPlans(
   if (!left.size || !right.size) return [];
   const ids = [...new Set([...left.keys(), ...right.keys()])];
   // Read individual calls, not the Cartesian product of possible boarding and exit pairs.
+  const bridgePatterns = bridge
+    ? 'AND a.pattern IN (SELECT x.pattern FROM visits x WHERE x.stop IN (SELECT value FROM json_each(?)) AND x.board=0 GROUP BY x.pattern INTERSECT SELECT y.pattern FROM visits y WHERE y.stop IN (SELECT value FROM json_each(?)) AND y.alight=0) '
+    : '';
   const rows = await db.getAllAsync<TrainCall>(
     dates.sql +
       'SELECT ' +
       rideFields +
       ',a.stop id,r.id route,d.base+u.start base,d.base+u.start+a.arr arrive,a.board,a.alight ' +
       boarding +
-      "WHERE (r.mode IN(0,1,2) OR r.agency='כרמלית') AND a.stop IN (" +
+      (bridge
+        ? 'WHERE r.mode=3 AND a.stop IN ('
+        : "WHERE (r.mode IN(0,1,2) OR r.agency='כרמלית') AND a.stop IN (") +
       ids.map(() => '?').join(',') +
       ') ' +
-      'AND d.base+u.start+a.dep>=? AND d.base+u.start+a.arr<=? ORDER BY u.trip,base,a.seq',
+      bridgePatterns +
+      'AND d.base+u.start+a.dep>=? AND d.base+u.start+a.arr<=? ORDER BY u.trip,base,a.seq' +
+      (bridge ? ' LIMIT 18000' : ''),
     ...dates.values,
     ...ids,
+    ...(bridge ? [JSON.stringify([...left.keys()]), JSON.stringify([...right.keys()])] : []),
     time,
-    last,
+    bridge ? Math.min(last, lastBoard + 14400) : last,
   );
   type Match = { extra?: RailLeg; walk?: Walk; cost: number };
   function connect(train: TrainCall, hub: Hub, first: boolean): Match | undefined {
     const endpoint = first ? from : to;
     const stop = (first ? starts : ends).stops.get(train.id);
-    if (stop) {
+    if (stop && !bridge) {
       const walk = accessWalk(stop.id, endpoint.id);
       if (
         first &&
@@ -938,6 +1001,7 @@ export async function railPlans(
       }
       for (let i = lo; i < events.length && events[i].at <= (first ? stamp : stamp + 2700); i++) {
         const { service: r, at, seq } = events[i];
+        if (bridge && r.mode !== 3) continue;
         if (r.trip === train.trip || r.route === train.route || r.endpoint === train.id) continue;
         const same = edge.stop.id === train.id;
         const seconds = Math.max((walk?.minutes ?? 0) * 60, Math.ceil(gap * (pace === 'slow' ? 1.5 : 1)));
@@ -1209,11 +1273,29 @@ export async function itineraries(
   const regular = async () => {
     if (railOnly) return [];
     const exact = from.current || to.current ? [] : await plan(db, meta, from.id, to.id, time, !direct);
-    if (exact.length) return exact.map((r) => asItinerary(from, to, r));
+    const base = exact.map((r) => asItinerary(from, to, r));
     const nearby = await nearbyDirect(db, meta, from, to, time, pace);
-    if (nearby.length || direct) return nearby.map((s) => asItinerary(from, to, s.ride, s));
+    const alternatives = nearby.map((s) => asItinerary(from, to, s.ride, s));
+    const fast = [
+      ...base,
+      ...alternatives.filter((t) => !base.some((b) => b.legs[0].ride.trip === t.legs[0].ride.trip)),
+    ];
+    if (direct || pace === 'none') return fast;
     const connections = await nearbyChanges(db, meta, from, to, time, pace);
-    return connections.map((c) => asItinerary(from, to, c.ride, c, c));
+    return [
+      ...fast,
+      ...connections
+        .map((c) => asItinerary(from, to, c.ride, c, c))
+        .filter(
+          (t) =>
+            !fast.some(
+              (b) =>
+                (b.depart >= t.depart && b.arrive <= t.arrive && b.walking <= t.walking) ||
+                (b.legs[0].ride.trip === t.legs[0].ride.trip &&
+                  b.legs[b.legs.length - 1]?.ride.trip === t.legs[1].ride.trip),
+            ),
+        ),
+    ];
   };
   const [standard, rail] = await Promise.allSettled([
     regular(),
@@ -1235,4 +1317,273 @@ export async function itineraries(
           ? 'חלק מהנסיעות לא נטענו. אפשר לנסות שוב.'
           : '',
   };
+}
+
+// An endpoint may be a stop, address, or one-time GPS fix. Keep scheduled
+// board/alight times intact; add the approach, transfer and egress separately.
+export type Choices = {
+  arriveBy?: boolean;
+  direct?: boolean;
+  pace?: Pace;
+  railOnly?: boolean;
+  kind?: RailKind;
+  minBuffer?: number;
+  maxWalk?: number;
+  extended?: boolean;
+  avoidStairs?: boolean;
+};
+export type PlannedTrip = Itinerary & {
+  leave: number;
+  reach: number;
+  buffer?: number;
+  estimated: boolean;
+  walkingTime: number;
+  beforeMinutes: number;
+  afterMinutes: number;
+};
+export function completeTrip(row: Itinerary, from: Stop, to: Stop, pace: Pace): PlannedTrip {
+  let estimated = false,
+    walkingTime = 0,
+    beforeMinutes = 0,
+    buffer: number | undefined;
+  const walk = (a: Platform, b: Platform, w?: Walk) => {
+    if (a.id === b.id) return 0;
+    if (!w) estimated = true;
+    const minutes =
+      w?.minutes ?? Math.max(1, Math.ceil((1.35 * metersBetween(a, b)) / (pace === 'slow' ? 50 : 70)));
+    walkingTime += minutes;
+    return minutes;
+  };
+  row.legs.forEach((leg, i) => {
+    const prev = row.legs[i - 1];
+    const minutes = walk(prev?.alight ?? from, leg.board, leg.before);
+    if (!prev) beforeMinutes = minutes ? minutes + 2 + (leg.ride.mode === 2 ? 10 : 0) : 0;
+    else {
+      const transfer = Math.floor((leg.ride.depart - prev.arrive) / 60) - minutes;
+      buffer = Math.min(buffer ?? Infinity, transfer);
+    }
+  });
+  const last = row.legs[row.legs.length - 1];
+  const afterMinutes = walk(last.alight, to, row.finish);
+  return {
+    ...row,
+    leave: row.depart - 60 * beforeMinutes,
+    reach: row.arrive + 60 * afterMinutes,
+    buffer,
+    beforeMinutes,
+    afterMinutes,
+    walkingTime,
+    estimated,
+  };
+}
+export type PlanOrder = TripOrder | 'slack' | 'latest';
+export const planOrders: Record<PlanOrder, string> = {
+  ...orders,
+  latest: 'יציאה מאוחרת',
+  slack: 'מרווח להחלפה',
+};
+export function rankPlans(rows: PlannedTrip[], order: PlanOrder) {
+  const value = (p: PlannedTrip) =>
+    order === 'slack'
+      ? -(p.buffer ?? Infinity)
+      : order === 'latest'
+        ? -p.leave
+        : order === 'duration'
+          ? p.reach - p.leave
+          : order === 'arrive'
+            ? p.reach
+            : order === 'depart'
+              ? p.leave
+              : p[order];
+  return [...rows].sort(
+    (a, b) =>
+      value(a) - value(b) ||
+      a.reach - b.reach ||
+      a.changes - b.changes ||
+      a.walking - b.walking ||
+      b.leave - a.leave,
+  );
+}
+export function searchStart(meta: Schedule, at: number, arriveBy = false) {
+  if (!inRange(meta, at)) throw RangeError('Out of schedule range');
+  if (!arriveBy) return at;
+  const boundary = anchor(midnightUTC(meta.firstDay));
+  return Math.max(boundary, at - departureWindow);
+}
+export async function searchTrips(
+  db: Reader,
+  meta: Schedule,
+  from: Stop,
+  to: Stop,
+  at: number,
+  choices: Choices = {},
+) {
+  const { pace = 'normal', direct = false, railOnly = false, kind = 'all', arriveBy = false } = choices;
+  const start = searchStart(meta, at, arriveBy);
+  const base = await itineraries(db, meta, from, to, start, direct, pace, railOnly, kind);
+  const allowed = (p: PlannedTrip) =>
+    p.leave >= start &&
+    (!arriveBy || p.reach <= at) &&
+    (p.buffer ?? Infinity) >= (choices.minBuffer ?? 0) &&
+    (!choices.maxWalk || p.walkingTime <= choices.maxWalk) &&
+    (!choices.avoidStairs || (!p.finish?.stairs && !p.legs.some((l) => l.before?.stairs)));
+  const ready = (rows: Itinerary[]) => rows.map((r) => completeTrip(r, from, to, pace)).filter(allowed);
+  const rows = ready(base.rows);
+  let warning = base.warning;
+  if (!direct && !railOnly && (!rows.length || choices.extended)) {
+    try {
+      const more = await railPlans(db, meta, from, to, start, false, pace, 'all', true);
+      const best = new Map<string, PlannedTrip>();
+      for (const p of ready(more.map((o) => itinerary(from, to, o.legs, o.finish)))) {
+        if (p.legs.length !== 3 || p.depart >= start + departureWindow) continue;
+        if (
+          rows.some(
+            (r) =>
+              r.key === p.key ||
+              (r.leave >= p.leave &&
+                r.reach <= p.reach &&
+                r.walking <= p.walking + 150 &&
+                r.changes <= p.changes),
+          )
+        )
+          continue;
+        const id = p.legs[0].ride.trip + '@' + p.depart;
+        const prev = best.get(id);
+        if (!prev || prev.reach > p.reach || (prev.reach === p.reach && prev.walking > p.walking))
+          best.set(id, p);
+      }
+      rows.push(...best.values());
+    } catch {
+      warning = 'חיפוש ההחלפה הנוספת נכשל. אפשר לנסות שוב.';
+    }
+  }
+  return { rows: rankPlans(rows, arriveBy ? 'latest' : 'depart'), warning, start };
+}
+
+// Parse local Hebrew commands deterministically. No coordinates or calendar
+// entries are transmitted. The user must choose the actual stop on each side.
+export function readRequest(raw: string, reference: number) {
+  const text = raw
+    .replace(/[,.?!]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const match = text
+    .replace(/(?:^| )(?:מחרתיים|מחר|היום)(?= |$)/g, ' ')
+    .trim()
+    .match(
+      /(?:^|\s)מ(?:־|-)?\s*(.+?)\s+(?:ל[־-]?\s*)(.+?)(?=\s+(?:היום|מחר|מחרתיים|עד |בשעה |ב[־-]?\d|עם רכבת|ישיר|בלי |ללא |כולל |\d{1,2}:)|$)/,
+    );
+  if (!match) return;
+  const hour = text.match(/(?:^|\s)(?:ב[־-]?)?(\d{1,2}):(\d\d)(?=\s|$)/);
+  if (!hour || Number(hour[1]) > 23 || Number(hour[2]) > 59) return;
+  const day =
+    midnightUTC(localDay(reference)) + (text.includes('מחרתיים') ? 2 : text.includes('מחר') ? 1 : 0) * 86400;
+  const at = anchor(day) + Number(hour[1]) * 3600 + Number(hour[2]) * 60;
+  if (clock(at) !== hour[1].padStart(2, '0') + ':' + hour[2]) return;
+  return {
+    origin: match[1].trim(),
+    destination: match[2].trim(),
+    at,
+    arriveBy: /(^| )עד |הגעה|להגיע/.test(text),
+    railOnly: /עם רכבת|כולל רכבת/.test(text),
+    direct: /ישיר|ללא החלפ|בלי החלפ/.test(text),
+    noWalk: /בלי הליכה|ללא הליכה/.test(text),
+  };
+}
+export function alertTimes(trip: PlannedTrip, nowAt: number) {
+  return [
+    {
+      at: trip.leave - 600,
+      title: 'בעוד 10 דקות יוצאים',
+      body: 'יציאה מתוכננת ב־' + clock(trip.leave) + ' · ' + trip.legs[0].board.name,
+    },
+    ...trip.legs.map((l, i) => ({
+      at: Math.max(l.ride.depart, l.arrive - 180),
+      title: 'לקראת ירידה · ' + l.alight.name,
+      body:
+        'לפי הלוח, ירידה ב־' +
+        clock(l.arrive) +
+        (trip.legs[i + 1] ? ' · המשך לקו ' + trip.legs[i + 1].ride.line : '') +
+        ' · בדקו את התחנה בפועל',
+    })),
+  ].filter((x) => x.at > nowAt + 5);
+}
+export function mappedLeg(stops: Call[], leg: RailLeg) {
+  const index = stops.findIndex((s) => s.id === leg.board.id && s.seq === leg.ride.seq);
+  if (index < 0) return [];
+  const start = leg.ride.depart - stops[index].dep;
+  const end = stops.findIndex((s, i) => i > index && s.id === leg.alight.id && s.arr + start === leg.arrive);
+  return end > index ? stops.slice(index, end + 1).map((s) => ({ ...s, at: start + s.arr })) : [];
+}
+
+// Export only scheduled public stops, never the device fix or typed address.
+export function calendarEntry(p: PlannedTrip, created: number) {
+  const stamp = (t: number) =>
+    new Date(t * 1000)
+      .toISOString()
+      .replace(/[-:]/g, '')
+      .replace(/\.\d+Z$/, 'Z');
+  const esc = (s: string) =>
+    s
+      .replace(/\\/g, '\\\\')
+      .replace(/\r?\n|\r/g, '\\n')
+      .replace(/[,;]/g, (v) => '\\' + v);
+  const fold = (s: string) => {
+    let bytes = 0,
+      out = '';
+    for (const c of s) {
+      const n = c.codePointAt(0)!;
+      const size = n < 128 ? 1 : n < 2048 ? 2 : n < 65536 ? 3 : 4;
+      if (bytes + size > 75) {
+        out += '\r\n ';
+        bytes = 1;
+      }
+      out += c;
+      bytes += size;
+    }
+    return out;
+  };
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Personal Board//Transit preview//HE',
+    'BEGIN:VEVENT',
+    'UID:' +
+      p.depart +
+      '-' +
+      p.legs.map((l) => encodeURIComponent(l.ride.trip)).join('-') +
+      '@personalboard.invalid',
+    'DTSTAMP:' + stamp(created),
+    'DTSTART:' + stamp(p.leave),
+    'DTEND:' + stamp(p.reach),
+    'SUMMARY:' +
+      esc(
+        'נסיעה אל ' +
+          p.legs[p.legs.length - 1].alight.name +
+          ' · ' +
+          p.legs.map((l) => l.ride.line).join(' / '),
+      ),
+    'LOCATION:' + esc(p.legs[0].board.name),
+    'DESCRIPTION:' +
+      esc(
+        'לוח מתוכנן בלבד. יש לבדוק שינויים לפני היציאה.\n' +
+          p.legs
+            .map(
+              (l) =>
+                clock(l.ride.depart) +
+                ' · ' +
+                l.ride.line +
+                ' · ' +
+                l.board.name +
+                ' עד ' +
+                l.alight.name +
+                ' ' +
+                clock(l.arrive),
+            )
+            .join('\n'),
+      ),
+    'END:VEVENT',
+    'END:VCALENDAR',
+  ];
+  return lines.map(fold).join('\r\n') + '\r\n';
 }

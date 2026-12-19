@@ -9,6 +9,8 @@ import * as q from './queries';
 type Point = q.Platform & { current?: boolean };
 type Props = {
   trip: q.Itinerary;
+  planned?: q.PlannedTrip;
+  tools?: React.ReactNode;
   from: q.Stop;
   to: q.Stop;
   time: number;
@@ -199,7 +201,7 @@ function RideRow({ leg, open, time }: { leg: q.RailLeg; open: (r: q.Ride) => voi
   );
 }
 
-export function ItineraryCard({ trip, from, to, time, open, useStops }: Props) {
+export function ItineraryCard({ trip, from, to, time, open, useStops, planned, tools }: Props) {
   const s = useThemedStyles(styles),
     c = useTheme();
   const [expanded, set] = useState(false);
@@ -211,6 +213,8 @@ export function ItineraryCard({ trip, from, to, time, open, useStops }: Props) {
     useStops && !trip.changes && (startWalk || endWalk) && 'city' in first.board && 'city' in last.alight;
   const depart = q.clock(trip.depart, time),
     arrival = q.clock(trip.arrive, time);
+  const leave = q.clock(planned?.leave ?? trip.depart, time),
+    reach = q.clock(planned?.reach ?? trip.arrive, time);
   const names = trip.legs.map((l) => mode(l.ride, c.dark).name + ' ' + l.ride.line);
   const walks = !trip.walkCount
     ? ''
@@ -232,19 +236,21 @@ export function ItineraryCard({ trip, from, to, time, open, useStops }: Props) {
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded }}
-        accessibilityLabel={['יציאה ' + depart, 'הגעה ' + arrival, ...names, extra].join(', ')}
+        accessibilityLabel={['יציאה ' + leave, 'הגעה ' + reach, ...names, extra].join(', ')}
         accessibilityHint={expanded ? 'סגירת פרטי הנסיעה' : 'פתיחת פרטי הנסיעה'}
         onPress={() => set(!expanded)}
         style={({ pressed }) => [s.journeyToggle, pressed && s.pressed]}
       >
         <View style={s.between}>
           <View style={s.times}>
-            <Text style={s.tripClock}>{depart}</Text>
+            <Text style={s.tripClock}>{leave}</Text>
             <Feather name="arrow-left" size={17} color={c.muted} />
-            <Text style={s.tripClock}>{arrival}</Text>
+            <Text style={s.tripClock}>{reach}</Text>
           </View>
           <View style={s.strip}>
-            <Text style={s.duration}>{duration(elapsedMinutes(trip.depart, trip.arrive))}</Text>
+            <Text style={s.duration}>
+              {duration(elapsedMinutes(planned?.leave ?? trip.depart, planned?.reach ?? trip.arrive))}
+            </Text>
             <Feather
               name={expanded ? 'chevron-up' : 'chevron-down'}
               size={19}
@@ -275,12 +281,30 @@ export function ItineraryCard({ trip, from, to, time, open, useStops }: Props) {
           {endWalk && <Icon name="walk" color={c.muted} size={16} />}
         </View>
         <Text style={s.metaLine}>{extra}</Text>
+        {planned && (startWalk || endWalk) && (
+          <Text style={s.small}>
+            כולל הליכה משוערת{startWalk ? ' · עלייה ב־' + depart : ''}
+            {endWalk ? ' · ירידה ב־' + arrival : ''}
+          </Text>
+        )}
       </Pressable>
       {expanded && (
         <View style={s.timeline}>
           {(startWalk || endWalk) && (
             <Text style={[s.small, { marginBottom: 8 }]}>
-              השעות בכרטיס הן מהעלייה הראשונה עד הירידה האחרונה.
+              {planned
+                ? 'כ־' +
+                  planned.walkingTime +
+                  ' דק׳ הליכה בסך הכול' +
+                  (startWalk ? ' · יציאה עד ' + leave + ' כולל זמן לעלייה' : '') +
+                  (planned.estimated ? ' · חלק מהמרחקים בקו אווירי' : '')
+                : 'השעות בכרטיס הן מהעלייה הראשונה עד הירידה האחרונה.'}
+            </Text>
+          )}
+          {planned && planned.buffer !== undefined && (
+            <Text style={[planned.buffer < 10 ? s.warning : s.detail, { marginBottom: 10 }]}>
+              בהחלפה הקצרה יישארו כ־{planned.buffer} דק׳ אחרי הליכה לפי האומדן. עיכובים ומעבר בתוך התחנה
+              עשויים לקצר את הזמן.
             </Text>
           )}
           {startWalk && (
@@ -328,6 +352,8 @@ export function ItineraryCard({ trip, from, to, time, open, useStops }: Props) {
           {endWalk && (
             <WalkRow role="end" a={last.alight} b={to} walk={trip.finish} rail={last.ride.mode === 2} />
           )}
+          {endWalk && planned && <Text style={s.highlight}>הגעה משוערת ליעד · {reach}</Text>}
+          {tools}
           {canAdopt && (
             <Pressable
               accessibilityRole="button"

@@ -19,7 +19,23 @@ let pendingFix;
 let picker;
 const opened = [];
 let mapFailure = false;
+const reminders = new Map();
 const stubs = {
+  'expo-file-system': {},
+  'expo-sharing': {},
+  'react-native-webview': { WebView: 'WebView' },
+  'expo-notifications': {
+    AndroidImportance: { HIGH: 4 },
+    SchedulableTriggerInputTypes: { DATE: 'date' },
+    setNotificationChannelAsync: async () => {},
+    requestPermissionsAsync: async () => ({ granted: true }),
+    scheduleNotificationAsync: async (x) => {
+      reminders.set(x.identifier, x);
+      return x.identifier;
+    },
+    getAllScheduledNotificationsAsync: async () => [...reminders.values()],
+    cancelScheduledNotificationAsync: async (id) => reminders.delete(id),
+  },
   'react-native': {
     Linking: {
       openURL: async (url) => {
@@ -52,6 +68,12 @@ const stubs = {
     setItem: async (k, v) => storage.set(k, v),
   },
   'expo-location': {
+    geocodeAsync: async () => [fix],
+    reverseGeocodeAsync: async () => [{ street: 'יפו', streetNumber: '1', city: 'ירושלים' }],
+    watchPositionAsync: async (_, cb) => {
+      cb({ coords: fix, timestamp: Date.now() });
+      return { remove() {} };
+    },
     Accuracy: { High: 4, Balanced: 3 },
     hasServicesEnabledAsync: async () => gpsEnabled,
     requestForegroundPermissionsAsync: async () => {
@@ -451,4 +473,49 @@ test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
   await edit();
   assert.ok(contains('דיוק כ־9 מ׳') && !contains('דיוק כ־77 מ׳'));
   assert.equal(JSON.stringify([...storage]), before);
+  act(() => tree.unmount());
+  mount();
+  await press('מסלול');
+  await press('תכנון במשפט אחד');
+  await type('מ63542 ל57919 עד 11:00');
+  await press('איתור תחנות');
+  await press('ארץ חמדה');
+  await press('מסעף מחנה עמוס · 57919');
+  await waitFor('מסלולים · הגעה עד 11:00');
+  assert.ok(cards().length > 0 && cards().every((card) => card.split('הגעה ')[1].slice(0, 5) <= '11:00'));
+  await tapLabel('סינון מסלולים');
+  await press('10 דק׳ לפחות');
+  await press('עד 10 דק׳');
+  await press('סיום');
+  await waitFor('מרווח 10 דק׳');
+  await tapLabel('יציאה ');
+  await press('תזכורות יציאה וירידה');
+  await waitFor('תזכורות לפי הלוח');
+  assert.ok(reminders.size > 0);
+  await press('מפה וליווי נסיעה');
+  await waitFor('תחנות בדרך');
+  await waitFor('הצגת רחובות ברשת');
+  const html = tree.root.findByType('WebView').props.source.html;
+  assert.ok(html.includes('if(false)L.tileLayer') && html.includes('L.polyline'));
+  await press('הפעלת מיקום');
+  await waitFor('מסלול חדש מכאן ועכשיו');
+  await press('הפסקת מיקום');
+  await press('חזרה למסלולים');
+  await edit();
+  await waitFor('מתי מגיעים?');
+  await press('ביטול כל תזכורות הנסיעה');
+  assert.equal(reminders.size, 0);
+  await press('שמירת מוצא ויעד');
+  await waitFor('נסיעות שמורות · 1');
+  await submit();
+  await tapLabel('יציאה ');
+  await press('תכנון חזרה');
+  await waitFor('מתי יוצאים?');
+  await tapLabel('בחירת תחנת מוצא', '57919');
+  await type('יפו 1 ירושלים');
+  await press('איתור ככתובת או מקום');
+  await press('בחירת כתובת');
+  await edit();
+  await waitFor('כתובת משוערת');
+  assert.ok(!JSON.stringify([...storage]).includes('יפו 1'));
 });

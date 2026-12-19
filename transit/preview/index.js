@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import * as Notifications from 'expo-notifications';
 import { registerRootComponent } from 'expo';
 import { I18nManager, SafeAreaView, StatusBar, Text, useColorScheme } from 'react-native';
 import { SQLiteProvider, useSQLiteContext } from 'expo-sqlite';
@@ -14,6 +15,13 @@ import { DARK, LIGHT, ThemeContext } from './src/theme';
 import TransitPane from './transit/src/TransitPane';
 import databaseName from './db-name';
 
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldShowAlert: true,
+    shouldPlaySound: true,
+    shouldSetBadge: false,
+  }),
+});
 I18nManager.allowRTL(true);
 I18nManager.forceRTL(true);
 const source = { assetId: require('./israel.db') };

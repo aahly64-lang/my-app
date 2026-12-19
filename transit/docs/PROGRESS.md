@@ -48,3 +48,11 @@
 תוצאת החיפוש יכולה לכלול רכבות שונות שמשתמשות באותם קווי הזנה. ברירת המחדל היא
 מיון לפי שעת העלייה הראשונה. ניתן לשנות את המיון, לסנן ולערוך את המסלול המקוצר.
 חלון שש השעות חל על היציאה הראשונה בלבד ומאפשר הגעה מאוחרת יותר.
+
+## 0.8.0 · 19.12.2026
+
+Added arrive-by planning, endpoint walking estimates, scheduled buffers, opt-in extended bus searches,
+direct plus nearby comparisons, and access-time-aware sorting. Preview-only tools include address lookup
+on explicit request, locally parsed Hebrew searches, favorite stop pairs, return planning, an offline
+interactive stop diagram with optional street layer, foreground GPS, local timetable notifications and
+manual calendar export. No parent app changes. No operator live data. Physical QA still required.

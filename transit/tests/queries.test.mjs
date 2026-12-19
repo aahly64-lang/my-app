@@ -377,3 +377,108 @@ test('Current location is a point and considers multiple reachable boarding stop
   assert.deepEqual(await q.nearbyDirect(tiny, m, missing, b, tue), []);
   assert.equal(await q.laterRail(tiny, m, missing, b, tue, false, 'normal', 'all', () => false), null);
 });
+
+test('Arrive-by respects deadlines, day changes, buffers and boundaries', async () => {
+  const [a] = await q.getStops(tiny, ['1']),
+    [b] = await q.getStops(tiny, ['4']);
+  const arrive = wed + 900;
+  const search = (at, opts = {}) =>
+    q.searchTrips(tiny, m, a, b, at, { arriveBy: true, pace: 'none', ...opts });
+  const found = await search(arrive);
+  assert.equal(found.warning, '');
+  assert.equal(found.rows[0].reach, arrive);
+  assert.equal(found.rows[0].buffer, 7);
+  assert.equal((await search(arrive - 1)).rows.length, 0);
+  assert.equal((await search(arrive, { minBuffer: 10 })).rows.length, 0);
+  assert.equal((await search(arrive, { direct: true })).rows.length, 0);
+  assert.equal(
+    q.searchStart(m, epoch(m.firstDay + 'T00:01:00+02:00'), true),
+    epoch(m.firstDay + 'T00:00:00+02:00'),
+  );
+  assert.throws(() => q.searchStart(m, arrive + 86400 * 5, true));
+  const [c] = await q.getStops(tiny, ['3']);
+  const endpoint = { ...c, id: '@exit', lat: c.lat + 0.0005 };
+  const early = await q.searchTrips(tiny, m, a, endpoint, wed + 300, { arriveBy: true, direct: true });
+  assert.ok(!early.rows.some((r) => r.arrive === wed + 300));
+  const later = await q.searchTrips(tiny, m, a, endpoint, wed + 600, { arriveBy: true, direct: true });
+  assert.ok(later.rows.some((r) => r.estimated && r.reach > r.arrive && r.reach <= wed + 600));
+  const r = found.rows[0];
+  assert.ok(q.alertTimes(r, r.leave - 3600).length === 3);
+  assert.deepEqual(q.alertTimes(r, r.reach), []);
+  assert.equal(q.mappedLeg(await q.calls(tiny, r.legs[0].ride.pattern), r.legs[0]).length, 2);
+  const ics = q.calendarEntry(r, tue);
+  assert.ok(ics.includes('DTEND:20270105T222000Z'));
+  assert.ok(ics.split('\r\n').every((line) => Buffer.byteLength(line) <= 75));
+  assert.ok(!ics.includes('@device'));
+});
+test('Hebrew trip prompts require a clock and preserve place names', () => {
+  const v = q.readRequest('מבית אל למחנה עמוס מחר עד 11:00 עם רכבת', tue);
+  assert.equal(v.origin, 'בית אל');
+  assert.equal(v.destination, 'מחנה עמוס');
+  assert.equal(v.arriveBy, true);
+  assert.equal(v.railOnly, true);
+  assert.equal(q.clock(v.at), '11:00');
+  assert.equal(q.localDay(v.at), '2027-01-06');
+  assert.equal(q.readRequest('מבית אל לירושלים ב־25:77', tue), undefined);
+  assert.equal(q.readRequest('מבית אל לירושלים', tue), undefined);
+  assert.throws(() => q.addressPoint('bad', NaN, 0));
+});
+test('Three buses with two same-stop changes work overnight and obey restrictions', async () => {
+  const sql = new DatabaseSync(':memory:');
+  try {
+    sql.exec(
+      "ATTACH DATABASE '" +
+        new URL('../.cache/tiny.db', import.meta.url).pathname.replaceAll("'", "''") +
+        "' AS f",
+    );
+    for (const name of ['stops', 'routes', 'patterns', 'visits', 'runs'])
+      sql.exec('CREATE TABLE ' + name + ' AS SELECT * FROM f.' + name);
+    sql.exec(
+      "INSERT INTO stops SELECT '6','016','Middle',city,32.03,lon,search FROM stops WHERE id='2'; INSERT INTO routes VALUES ('mid','91','Bus','Bus',3,'91'); UPDATE routes SET mode=3; INSERT INTO patterns VALUES (3,'mid','Middle'); INSERT INTO visits VALUES (3,1,'2',0,0,0,1),(3,2,'6',600,600,1,0); INSERT INTO runs VALUES (3,87600,2,'night-bus'); UPDATE visits SET stop='6' WHERE pattern=2 AND seq=1;UPDATE runs SET start=88800 WHERE trip='t3'",
+    );
+    const db = { getAllAsync: async (s, ...v) => sql.prepare(s).all(...v) };
+    const [a] = await q.getStops(db, ['1']),
+      [b] = await q.getStops(db, ['4']);
+    const search = (opts = {}) => q.searchTrips(db, m, a, b, tue, { pace: 'none', ...opts });
+    const journey = await search();
+    assert.equal(journey.warning, '');
+    assert.deepEqual(
+      journey.rows[0].legs.map((l) => l.ride.trip),
+      ['t2', 'night-bus', 't3'],
+    );
+    assert.equal((await search({ direct: true })).rows.length, 0);
+    assert.equal((await search({ railOnly: true })).rows.length, 0);
+    sql.exec('UPDATE visits SET board=1 WHERE pattern=3 AND seq=1');
+    assert.equal((await search()).rows.length, 0);
+  } finally {
+    sql.close();
+  }
+});
+if (process.env.CHECK_MOT) {
+  const base = connect('israel.db');
+  test('National arrive-by and departure results have working transfers and leg maps', async () => {
+    const meta = await q.metadata(base);
+    let morning = epoch(meta.firstDay + 'T06:00:00Z');
+    while (new Date(morning * 1000).getUTCDay() !== 0) morning += 86400;
+    const [from] = await q.findStops(base, '63542'),
+      [to] = await q.findStops(base, '57919');
+    for (const arriveBy of [true, false]) {
+      const at = morning + (arriveBy ? 10800 : 0);
+      const { rows, warning } = await q.searchTrips(base, meta, from, to, at, { arriveBy, extended: true });
+      assert.equal(warning, '');
+      assert.ok(rows.some((t) => t.legs.some((l) => l.ride.mode === 2)));
+      assert.ok(rows.some((t) => t.legs.every((l) => l.ride.mode === 3)));
+      assert.ok(
+        rows.every((t, i) =>
+          arriveBy
+            ? t.reach <= at && (!i || t.leave <= rows[i - 1].leave)
+            : t.leave >= at && (!i || t.leave >= rows[i - 1].leave),
+        ),
+      );
+      for (const row of rows) {
+        for (const leg of row.legs)
+          assert.ok(q.mappedLeg(await q.calls(base, leg.ride.pattern), leg).length >= 2);
+      }
+    }
+  });
+}

@@ -10,6 +10,8 @@ type Props = {
   meta: Schedule;
   at: number;
   live: boolean;
+  arrive?: boolean;
+  setArrive?: (v: boolean) => void;
   change: (seconds?: number) => void;
 };
 
@@ -20,7 +22,7 @@ const dayLabel = new Intl.DateTimeFormat('he-IL', {
 const dateText = (day: string) => day.split('-').reverse().join('/');
 
 // Android combines the selected part with the other fields of value in the named zone.
-export function DeparturePicker({ meta, at, live, change }: Props) {
+export function DeparturePicker({ meta, at, live, change, arrive, setArrive }: Props) {
   const c = useTheme(),
     s = useThemedStyles(styles);
   const [warning, setWarning] = useState('');
@@ -65,7 +67,7 @@ export function DeparturePicker({ meta, at, live, change }: Props) {
   return (
     <View style={s.departure}>
       <View style={s.between}>
-        <Text style={s.heading}>מתי יוצאים?</Text>
+        <Text style={s.heading}>{arrive ? 'מתי מגיעים?' : 'מתי יוצאים?'}</Text>
         <Pressable
           accessibilityRole="button"
           accessibilityState={{ selected: live }}
@@ -80,9 +82,27 @@ export function DeparturePicker({ meta, at, live, change }: Props) {
           <Text style={[s.actionLabel, live && s.activeLabel]}>עכשיו</Text>
         </Pressable>
       </View>
+      {setArrive && (
+        <View style={s.tabs}>
+          {['יציאה מ־', 'הגעה עד'].map((label, i) => (
+            <Pressable
+              key={label}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: !!arrive === !!i }}
+              onPress={() => {
+                setWarning('');
+                setArrive(!!i);
+              }}
+              style={[s.tab, !!arrive === !!i && s.active]}
+            >
+              <Text style={[s.tabLabel, !!arrive === !!i && s.activeLabel]}>{label}</Text>
+            </Pressable>
+          ))}
+        </View>
+      )}
       <View style={s.departureRow}>
         <Pressable
-          accessibilityLabel="בחירת תאריך יציאה"
+          accessibilityLabel={arrive ? 'בחירת תאריך הגעה' : 'בחירת תאריך יציאה'}
           accessibilityRole="button"
           accessibilityValue={{ text: dateText(day) }}
           onPress={() => edit('date')}
@@ -98,7 +118,7 @@ export function DeparturePicker({ meta, at, live, change }: Props) {
           <Feather name="chevron-down" size={16} color={c.text2} />
         </Pressable>
         <Pressable
-          accessibilityLabel="בחירת שעת יציאה"
+          accessibilityLabel={arrive ? 'בחירת שעת הגעה' : 'בחירת שעת יציאה'}
           accessibilityRole="button"
           accessibilityValue={{ text: clock(at) }}
           onPress={() => edit('time')}
@@ -106,7 +126,7 @@ export function DeparturePicker({ meta, at, live, change }: Props) {
         >
           <Feather name="clock" size={19} color={c.accentText} />
           <View style={s.grow}>
-            <Text style={s.small}>שעת יציאה</Text>
+            <Text style={s.small}>{arrive ? 'שעת הגעה' : 'שעת יציאה'}</Text>
             <Text style={s.time}>{clock(at)}</Text>
           </View>
           <Feather name="chevron-down" size={16} color={c.text2} />

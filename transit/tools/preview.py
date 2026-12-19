@@ -15,6 +15,8 @@ for name in ['app.json','index.js','metro.config.js','package.json']:
 shutil.copyfile(root.parent/'tsconfig.json',dest/'tsconfig.json')
 shutil.copyfile(root/'tests/screen.test.cjs',dest/'screen.test.cjs')
 (dest/'src').mkdir()
+(dest/'scripts').mkdir()
+shutil.copyfile(root.parent/'scripts/gen-leaflet.js',dest/'scripts/gen-leaflet.js')
 for name in ['theme.ts','colorUtil.ts']:
     shutil.copyfile(root.parent/'src'/name, dest/'src'/name)
 shutil.copytree(root/'src', dest/'transit/src')
