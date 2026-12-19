@@ -344,6 +344,26 @@ object AlarmNotifier {
   }
 
   /**
+   * 1.64.0: while the phone is unlocked and in use Android shows a full-screen alarm only as a notification
+   * at the top. With "display over other apps" the app may open the alarm screen itself – alarm clocks only.
+   */
+  fun openScreenIfInUse(context: Context, ring: JSONObject) {
+    try {
+      if (ring.optString("kind") != "alarm") return
+      if (Build.VERSION.SDK_INT >= 23 && !android.provider.Settings.canDrawOverlays(context)) return
+      val pm = context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+      val km = context.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
+      if (!pm.isInteractive || km.isKeyguardLocked) return // locked / screen off: the full-screen notice opens it
+      context.startActivity(Intent(context, AlarmActivity::class.java).apply {
+        putExtra(EXTRA_RING, ring.toString())
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
+      })
+    } catch (e: Exception) {
+      RingScheduler.log(context, "⚠️ לא הצלחתי לפתוח את המסך הגדול (" + e.javaClass.simpleName + ")")
+    }
+  }
+
+  /**
    * The ring's notification: full screen, stop / snooze / "✓ בוצע הפעם". Every ring has its own id and
    * request codes, so the buttons of one ring never act on another.
    */

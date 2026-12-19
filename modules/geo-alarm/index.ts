@@ -437,6 +437,8 @@ type GeoAlarmNative = {
   stopAlarm(): void;
   canUseFullScreenIntent(): boolean;
   openFullScreenIntentSettings(): void;
+  canDrawOverlays(): boolean;
+  openOverlaySettings(): void;
   isIgnoringBatteryOptimizations(): boolean;
   requestIgnoreBatteryOptimizations(): void;
   openAutoStartSettings(): boolean;
@@ -991,6 +993,9 @@ export const GeoAlarm = {
   stopAlarm: () => safe(() => native!.stopAlarm(), undefined),
   canUseFullScreenIntent: () => safe(() => native!.canUseFullScreenIntent(), false),
   openFullScreenIntentSettings: () => safe(() => native!.openFullScreenIntentSettings(), undefined),
+  // 1.64.0: "display over other apps" – the alarm screen opens even while the phone is in use
+  canDrawOverlays: () => safe(() => native!.canDrawOverlays(), false),
+  openOverlaySettings: () => safe(() => native!.openOverlaySettings(), undefined),
   isIgnoringBatteryOptimizations: () => safe(() => native!.isIgnoringBatteryOptimizations(), false),
   requestIgnoreBatteryOptimizations: () => safe(() => native!.requestIgnoreBatteryOptimizations(), undefined),
   openAutoStartSettings: () => safe(() => native!.openAutoStartSettings(), false),

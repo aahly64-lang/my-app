@@ -978,6 +978,17 @@ class GeoAlarmModule : Module() {
       AlarmNotifier.canUseFullScreenIntent(context)
     }
 
+    // 1.64.0: "display over other apps" – lets the alarm screen open while the phone is in use
+    Function("canDrawOverlays") {
+      Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(context)
+    }
+
+    Function("openOverlaySettings") {
+      val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + context.packageName))
+      if (!startSettingsIntent(intent)) startSettingsIntent(appDetailsIntent())
+      Unit
+    }
+
     Function("openFullScreenIntentSettings") {
       if (Build.VERSION.SDK_INT >= 34) {
         val intent = Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:" + context.packageName))

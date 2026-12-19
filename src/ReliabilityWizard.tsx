@@ -55,14 +55,14 @@ export async function wizardOnStart(hasAlarms: boolean): Promise<'update' | 'tes
   return null;
 }
 
-type Status = { notif: boolean; exact: boolean; full: boolean; battery: boolean; registered: boolean };
+type Status = { notif: boolean; exact: boolean; full: boolean; overlay: boolean; battery: boolean; registered: boolean };
 
 export default function ReliabilityWizard({ visible, reason, onClose }: { visible: boolean; reason: 'update' | 'test' | 'manual'; onClose: () => void }) {
   const c = useTheme();
   const st = useMemo(() => makeStyles(c), [c]);
   const frame = useScreenFrame();
   const [saved, setSaved] = useState<Saved>({});
-  const [status, setStatus] = useState<Status>({ notif: false, exact: false, full: false, battery: false, registered: true });
+  const [status, setStatus] = useState<Status>({ notif: false, exact: false, full: false, overlay: false, battery: false, registered: true });
 
   const refresh = useCallback(async () => {
     let s = await loadSaved();
@@ -90,6 +90,7 @@ export default function ReliabilityWizard({ visible, reason, onClose }: { visibl
       notif,
       exact: rs?.exact ?? true,
       full: GeoAlarm.canUseFullScreenIntent(),
+      overlay: GeoAlarm.canDrawOverlays(),
       battery: GeoAlarm.isIgnoringBatteryOptimizations(),
       registered: !rs || !rs.exact || !rs.nextAt || (rs.systemNextAt > 0 && rs.systemNextAt <= rs.nextAt),
     });
@@ -135,9 +136,17 @@ export default function ReliabilityWizard({ visible, reason, onClose }: { visibl
     },
     { n: 2, title: '⏰ שעון מדויק', text: '"שעונים ותזכורות" – כדי שהשעון יצלצל בדיוק בזמן.', ok: status.exact, btn: 'פתח הגדרה', onPress: () => GeoAlarm.openExactAlarmSettings() },
     { n: 3, title: '📺 מסך מלא', text: 'כדי שהשעון יופיע על כל המסך גם כשהטלפון נעול.', ok: status.full, btn: 'פתח הגדרה', onPress: () => GeoAlarm.openFullScreenIntentSettings() },
-    { n: 4, title: '🔋 סוללה', text: 'האפליקציה לא תוגבל בחיסכון בסוללה ("אל תאפשר" אופטימיזציה).', ok: status.battery, btn: 'אשר', onPress: () => GeoAlarm.requestIgnoreBatteryOptimizations() },
     {
-      n: 5,
+      n: 4,
+      title: '🪟 מסך גדול גם כשהטלפון בשימוש',
+      text: 'הצגה מעל אפליקציות אחרות. בלי זה, כשאתה משתמש בטלפון השעון מופיע רק כהתראה למעלה. במסך שייפתח: מצא את "יומן ושולחן עבודה" והדלק.',
+      ok: status.overlay,
+      btn: 'פתח הגדרה',
+      onPress: () => GeoAlarm.openOverlaySettings(),
+    },
+    { n: 5, title: '🔋 סוללה', text: 'האפליקציה לא תוגבל בחיסכון בסוללה ("אל תאפשר" אופטימיזציה).', ok: status.battery, btn: 'אשר', onPress: () => GeoAlarm.requestIgnoreBatteryOptimizations() },
+    {
+      n: 6,
       title: '🚀 הפעלת אפליקציות (HONOR)',
       text: 'הכי חשוב. במסך שייפתח: מצא את "יומן ושולחן עבודה", כבה "נהל אוטומטית", ובחלון שנפתח השאר דולקים את שלושת המתגים: הפעלה אוטומטית, הפעלה משנית, הפעלה ברקע.',
       ok: !!saved.autostart,
@@ -147,7 +156,7 @@ export default function ReliabilityWizard({ visible, reason, onClose }: { visibl
       confirm: () => mark('autostart', true),
     },
     {
-      n: 6,
+      n: 7,
       title: '🔒 נעילה ב"אחרונים"',
       text: 'פתח את מסך האפליקציות האחרונות, והחלק את הכרטיס של האפליקציה כלפי מטה (או לחץ על המנעול) עד שמופיע מנעול קטן. כך "נקה הכול" לא סוגר אותה.',
       ok: !!saved.recents,
@@ -157,7 +166,7 @@ export default function ReliabilityWizard({ visible, reason, onClose }: { visibl
       confirm: () => mark('recents', true),
     },
     {
-      n: 7,
+      n: 8,
       title: '🔄 היפוך משתיק שעונים',
       text: 'בהגדרות הטלפון ← "תכונות נגישות"/"תנועות" ← "היפוך": אם "השתקת טיימרים ושעונים" דלוק, הפיכת הטלפון משתיקה את השעון. מומלץ לכבות.',
       ok: !!saved.flip,
@@ -205,7 +214,7 @@ export default function ReliabilityWizard({ visible, reason, onClose }: { visibl
                   </TouchableOpacity>
                 ) : null}
                 {i.confirm ? (
-                  <TouchableOpacity style={[st.btn, i.ok ? st.btnDone : st.btnGray]} onPress={() => (i.ok ? mark(i.n === 5 ? 'autostart' : i.n === 6 ? 'recents' : 'flip', false) : i.confirm!())}>
+                  <TouchableOpacity style={[st.btn, i.ok ? st.btnDone : st.btnGray]} onPress={() => (i.ok ? mark(i.n === 6 ? 'autostart' : i.n === 7 ? 'recents' : 'flip', false) : i.confirm!())}>
                     <Text style={[st.btnText, !i.ok && { color: c.text }]}>{i.ok ? '✓ עשיתי' : 'עשיתי'}</Text>
                   </TouchableOpacity>
                 ) : null}

@@ -136,6 +136,7 @@ class AlarmRingService : Service() {
     startSound(r)
     AlarmNotifier.startVibration(this, longArrayOf(800, 600), durationMs)
     AlarmActivity.onRingsChanged()
+    AlarmNotifier.openScreenIfInUse(this, r)
     return START_NOT_STICKY
   }
 
