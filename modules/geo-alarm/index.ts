@@ -26,6 +26,8 @@ export interface RingSpec {
   id: string;
   /** who set it, for the ring log (1.54.0) */
   src?: string;
+  /** 🛡️ the backup's label in the phone's clock – dismissed when this alarm is stopped (1.62.0) */
+  backupLabel?: string;
   at: number;
   title: string;
   body: string;
@@ -338,6 +340,12 @@ type GeoAlarmNative = {
   cancelRingFrom?(id: string, src: string, keepSnooze: boolean): void;
   testRing?(seconds: number, sound: string): void;
   appKills?(): string;
+  setSystemClockBackup?(json: string): string;
+  showSystemAlarms?(): boolean;
+  systemClockName?(): string;
+  nightCheckNow?(): string;
+  appExitsSince?(since: number): string;
+  systemBuild?(): string;
   ackAppKills?(): void;
   takeDoneTasks(): string;
   getScheduledRingIds(): string[];
@@ -545,6 +553,20 @@ export const GeoAlarm = {
   appKills: (): { at: number; why: string }[] =>
     safe(() => (native!.appKills ? (JSON.parse(native!.appKills()) as { at: number; why: string }[]) : []), [] as { at: number; why: string }[]),
   ackAppKills: () => safe(() => native!.ackAppKills?.(), undefined),
+  /** 🛡️ 1.62.0: adds an alarm in the phone's own clock app; '' = sent, otherwise why not. */
+  setSystemClockBackup: (spec: { hour: number; minute: number; days: number[]; label: string }): string =>
+    safe(() => (native!.setSystemClockBackup ? native!.setSystemClockBackup(JSON.stringify(spec)) : 'old-app'), 'error'),
+  /** Opens the phone's clock on its alarms (to delete a backup by hand). */
+  showSystemAlarms: (): boolean => safe(() => !!native!.showSystemAlarms?.(), false),
+  /** Package of the phone's own clock app ('' = none found). */
+  systemClockName: (): string => safe(() => native!.systemClockName?.() ?? '', ''),
+  /** 🌙 1.62.0: runs the night check now; the problems it found. */
+  nightCheckNow: (): string[] => safe(() => (native!.nightCheckNow ? (JSON.parse(native!.nightCheckNow()) as string[]) : []), [] as string[]),
+  /** 🩺 1.62.0: how the app's process ended since [since]. */
+  appExitsSince: (since: number): { at: number; force: boolean; why: string }[] =>
+    safe(() => (native!.appExitsSince ? JSON.parse(native!.appExitsSince(since)) : []), [] as { at: number; force: boolean; why: string }[]),
+  /** The phone's system build (changes after a system update). */
+  systemBuild: (): string => safe(() => native!.systemBuild?.() ?? '', ''),
   /** Recurring tasks marked "✓ בוצע הפעם" from a reminder outside the app (the list is cleared). */
   takeDoneTasks: (): { taskId: string; due: string }[] =>
     safe(() => JSON.parse(native!.takeDoneTasks() || '[]'), [] as { taskId: string; due: string }[]),

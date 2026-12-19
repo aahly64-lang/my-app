@@ -162,6 +162,34 @@ class GeoAlarmModule : Module() {
       Unit
     }
 
+    // 🛡️ 1.62.0: backup of an alarm in the phone's own clock app
+    Function("setSystemClockBackup") { json: String ->
+      PhoneClock.setBackup(context, appContext.currentActivity, json)
+    }
+
+    Function("showSystemAlarms") {
+      PhoneClock.showAlarms(context, appContext.currentActivity)
+    }
+
+    Function("systemClockName") {
+      PhoneClock.clockName(context)
+    }
+
+    // 🌙 1.62.0: the night check now (problems found, as a JSON array of texts)
+    Function("nightCheckNow") {
+      org.json.JSONArray(NightCheck.run(context, true)).toString()
+    }
+
+    // 🩺 1.62.0: how the app's process ended since [since] (wizard's "clear recents" test)
+    Function("appExitsSince") { since: Double ->
+      AppKills.exitsSince(context, since.toLong()).toString()
+    }
+
+    // the phone's system build – changes after a system update (the wizard comes back)
+    Function("systemBuild") {
+      android.os.Build.FINGERPRINT ?: ""
+    }
+
     // 1.54.0: force stops by the phone since the last look ([{at, why}]); ack = the user saw the warning
     Function("appKills") {
       AppKills.pending(context).toString()

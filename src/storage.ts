@@ -262,6 +262,11 @@ export interface AlarmClock {
   speak?: boolean;
   /** a quick nap alarm; removed after it rings */
   nap?: boolean;
+  /** 🛡️ also a backup alarm in the phone's own clock app, a few minutes later (1.62.0) */
+  backup?: boolean;
+  /** what was last set in the phone's clock ("HH:MM|days|label") and its label – to know when it's out of date */
+  backupSig?: string;
+  backupLabel?: string;
 }
 
 export type SoundKind = 'alarm' | 'timer' | 'reminder' | 'geo';

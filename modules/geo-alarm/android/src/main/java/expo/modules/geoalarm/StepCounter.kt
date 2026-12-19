@@ -323,6 +323,7 @@ class StepReceiver : BroadcastReceiver() {
         StepsExtras.checkMove(context)
         StepsExtras.checkEvening(context)
         try { RingScheduler.ensureRegistered(context, "steps") } catch (e: Exception) {} // 1.54.0
+        try { NightCheck.maybeRun(context) } catch (e: Exception) {} // 🌙 1.62.0
         pending.finish()
       }
     } catch (_: Exception) {

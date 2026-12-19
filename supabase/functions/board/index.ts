@@ -73,7 +73,7 @@ interface SyncBody {
   results?: Array<{ id: number; result: string }>;
   reset?: boolean; // "🔄 החלף מפתח": forget everything of this key
 }
-const KINDS = ['task', 'list', 'note', 'alarm', 'exercise', 'workout', 'plan', 'doc', 'step', 'walk', 'coach', 'activity', 'clean', 'cleanitem', 'cleanthumb', 'cleanlog', 'cleanrule', 'cleanpending']; // cleaner from 1.61.0 // activity profile from 1.49.0 // AI coach sets from 1.45.0 // steps from 1.40.0 // fitness from 1.34.0, documents from 1.35.0
+const KINDS = ['task', 'list', 'note', 'alarm', 'exercise', 'workout', 'plan', 'doc', 'step', 'walk', 'coach', 'activity', 'clean', 'cleanitem', 'cleanthumb', 'cleanlog', 'cleanrule', 'cleanpending', 'ringlog']; // ring log from 1.62.0 // cleaner from 1.61.0 // activity profile from 1.49.0 // AI coach sets from 1.45.0 // steps from 1.40.0 // fitness from 1.34.0, documents from 1.35.0
 
 async function appSync(req: Request): Promise<Response> {
   const key = req.headers.get('x-board-key');
@@ -242,6 +242,13 @@ const TOOLS = [
     description: 'Alarm clocks: id, label, time HH:MM, days (0=Sunday..6=Saturday; empty = one time), date for a one-time alarm, enabled, next ring.',
     inputSchema: { type: 'object', properties: {} },
     annotations: { readOnlyHint: true, title: 'שעונים מעוררים' },
+  },
+  {
+    name: 'get_ring_log',
+    description:
+      'Alarm-clock health and the phone\'s ring log (app 1.62.0+): whether the next ring is registered with Android, permissions (exact alarm, full screen, battery), force stops of the app by the phone, and the log, newest first – every ring (🔔), missed ring (⚠️), auto-snooze (😴), unanswered (🔕), alarm set/cancelled (📝/🗑 with who), re-registration after restart/update (🔄/🩹), night check (🌙), phone-clock backup (🛡️). Times are the phone\'s local time as dd/MM HH:mm. Use for "why didn\'t my alarm ring", "did my alarm ring this morning".',
+    inputSchema: { type: 'object', properties: {} },
+    annotations: { readOnlyHint: true, title: 'יומן צלצולים' },
   },
   {
     name: 'create_task',
@@ -835,6 +842,11 @@ async function callTool(dev: Device, name: string, a: Args, source: string) {
     }
     case 'list_alarms':
       return text({ now, alarms: await items(dev.owner, 'alarm') });
+    case 'get_ring_log': {
+      const st = (await items(dev.owner, 'ringlog')).find((x) => x.id === 'status');
+      if (!st) return text('No ring log yet: needs app version 1.62.0+ with "✨ חיבור ל-Claude ו-ChatGPT" on; it is sent at each sync.');
+      return text({ now, ...st });
+    }
     case 'get_clean_overview': {
       const c = await items(dev.owner, 'clean');
       const sum = c.find((x) => x.id === 'summary');
@@ -1311,7 +1323,7 @@ async function mcp(req: Request, key: string): Promise<Response> {
         return ok({
           protocolVersion: v,
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: 'yoman-shulchan-avoda', title: 'יומן ושולחן עבודה', version: '1.61.0' },
+          serverInfo: { name: 'yoman-shulchan-avoda', title: 'יומן ושולחן עבודה', version: '1.62.0' },
           instructions:
             "Personal Hebrew Android app 'יומן ושולחן עבודה' (tasks, notes, alarm clocks, fitness: exercises, workout journal, workout plan, steps and activity history/summary/goals/trends; documents: details and scanned text, if shared; cleaner: phone storage, Gmail and Drive cleaning with an app trash and fixed rules, if shared). Call get_overview first for today's date in the user's time zone. Answer in Hebrew. Changes are queued to the phone and can be undone there.",
         });

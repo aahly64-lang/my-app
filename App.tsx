@@ -34,6 +34,8 @@ import { applyRemindersDone, upgradeRepeatReminders } from './src/repeat';
 import TasksTab, { countDueToday } from './src/TasksTab';
 import { AlarmWhen, NextAlarmLine } from './src/AlarmBits';
 import AlarmHealthBanner from './src/AlarmHealth';
+import { backupCaveats, pendingBackups, syncBackup } from './src/alarmBackup';
+import ReliabilityWizard, { wizardOnStart } from './src/ReliabilityWizard';
 import OffDaysCalendar from './src/OffDaysCalendar';
 import SearchScreen from './src/SearchScreen';
 import { openDoc } from './src/docLinks';
@@ -473,6 +475,7 @@ function AppInner({
   const noteSaver = useSaveDocs();
   const [loaded, setLoaded] = useState(false);
   const [setupVisible, setSetupVisible] = useState(false);
+  const [wizard, setWizard] = useState<null | 'update' | 'test' | 'manual'>(null);
   const [permissionsOk, setPermissionsOk] = useState(true);
   const [bgLocationOk, setBgLocationOk] = useState(true);
   const [geoLog, setGeoLog] = useState<GeoLogEntry[] | null>(null);
@@ -604,9 +607,17 @@ function AppInner({
 
       // 1.49.2: re-register every ring first (HONOR can drop them silently); missed ones get a notification.
       GeoAlarm.rescheduleRings();
-      const storedAlarms = await reconcileAlarms(await loadAlarmClocks());
+      let storedAlarms = await reconcileAlarms(await loadAlarmClocks());
+      // 🛡️ 1.62.0: one-time alarms whose phone-clock backup waited for the day before
+      const withBackups = pendingBackups(storedAlarms);
+      if (withBackups) {
+        storedAlarms = withBackups;
+        await saveAlarmClocks(storedAlarms);
+      }
       setAlarms(storedAlarms);
       for (const a of storedAlarms) if (a.enabled) await scheduleAlarmClock(a);
+      // 🩺 1.62.0: after a system update / a "clear recents" test the reliability wizard opens by itself
+      wizardOnStart(storedAlarms.some((a) => a.enabled)).then((r) => r && setWizard(r)).catch(() => {});
 
       loadTimers().then(applyTimerShortcut); // ⏱️ the app-icon shortcut, also before the alarms tab is opened
 
@@ -641,7 +652,16 @@ function AppInner({
       if (s === 'active') {
         GeoAlarm.rescheduleRings();
         setAreas(await loadAreas());
-        setAlarms(await reconcileAlarms(await loadAlarmClocks()));
+        {
+          let al = await reconcileAlarms(await loadAlarmClocks());
+          const wb = pendingBackups(al);
+          if (wb) {
+            al = wb;
+            await saveAlarmClocks(al);
+            for (const a of al) if (a.enabled && a.backupSig) await scheduleAlarmClock(a);
+          }
+          setAlarms(al);
+        }
         // "✓ בוצע הפעם" pressed on a task reminder while away (1.29.3)
         if (await applyRemindersDone()) setDataVersion((v) => v + 1);
         setTasksBadge(countDueToday(await loadTasks()));
@@ -1090,12 +1110,16 @@ function AppInner({
 
   const saveAlarmForm = async () => {
     if (!alarmForm) return;
-    const a = normalizeAlarm(alarmForm);
+    let a = normalizeAlarm(alarmForm);
     const at = await scheduleAlarmClock(a);
     if (!at) {
       Alert.alert('השעה כבר עברה', 'התאריך והשעה שבחרת כבר עברו. בחר מועד עתידי.');
       return;
     }
+    // 🛡️ 1.62.0: the backup in the phone's clock follows the alarm
+    const b = syncBackup(alarmFormIsNew ? undefined : alarms.find((x) => x.id === a.id), a);
+    if (b.backupLabel !== a.backupLabel) await scheduleAlarmClock(b);
+    a = b;
     const next = sortAlarms(alarmFormIsNew ? [...alarms, a] : alarms.map((x) => (x.id === a.id ? a : x)));
     await persistAlarms(next);
     setAlarmForm(null);
@@ -1109,7 +1133,9 @@ function AppInner({
       return;
     }
     if (!updated.enabled) await scheduleAlarmClock(updated);
-    await persistAlarms(alarms.map((x) => (x.id === a.id ? updated : x)));
+    const b = syncBackup(a, updated);
+    if (b.enabled && b.backupLabel !== updated.backupLabel) await scheduleAlarmClock(b);
+    await persistAlarms(alarms.map((x) => (x.id === a.id ? b : x)));
   };
 
   /** Skip only the next ring of a repeating alarm (or undo the skip). Takes effect at once. */
@@ -1119,11 +1145,15 @@ function AppInner({
     const at = await scheduleAlarmClock(updated);
     await persistAlarms(alarms.map((x) => (x.id === a.id ? updated : x)));
     setAlarmForm(null);
-    Alert.alert(skipping ? 'הדילוג בוטל' : 'מדלג פעם אחת', `השעון יצלצל ${ringDayText(at)}, ${untilText(at)}.`);
+    Alert.alert(
+      skipping ? 'הדילוג בוטל' : 'מדלג פעם אחת',
+      `השעון יצלצל ${ringDayText(at)}, ${untilText(at)}.` +
+        (!skipping && a.backupSig ? '\n\n🛡️ הגיבוי בשעון של הטלפון לא יודע על הדילוג – כבה אותו שם לפעם הזאת.' : '')
+    );
   };
 
   const duplicateAlarm = (a: AlarmClock) => {
-    setAlarmForm({ ...a, id: newId(), skipNext: undefined, nap: undefined, label: a.label ? `${a.label} (עותק)` : '' });
+    setAlarmForm({ ...a, id: newId(), skipNext: undefined, nap: undefined, backupSig: undefined, backupLabel: undefined, label: a.label ? `${a.label} (עותק)` : '' });
     setAlarmFormIsNew(true);
   };
 
@@ -1158,7 +1188,7 @@ function AppInner({
     const what = ch === 'math' ? 'לפתור תרגיל חשבון קצר (חיבור)' : 'לנער את הטלפון חזק 15 פעמים';
     confirm(
       ch === 'math' ? 'תרגיל חשבון לכיבוי' : 'ניעור לכיבוי',
-      `כדי לעצור את השעון יהיה צריך ${what}. אי אפשר יהיה לעצור אותו מההתראה, רק מהמסך שלו.\nהנודניק נשאר זמין כרגיל. אם לא עושים כלום, השעון נעצר לבד אחרי 10 דקות.`,
+      `כדי לעצור את השעון יהיה צריך ${what}. אי אפשר יהיה לעצור אותו מההתראה, רק מהמסך שלו.\nהנודניק נשאר זמין כרגיל. אם לא עושים כלום, השעון חוזר אחרי 5 דקות (עד 3 פעמים).`,
       'הפעל',
       () => setAlarmForm((f) => (f ? { ...f, challenge: ch } : f))
     );
@@ -1167,6 +1197,7 @@ function AppInner({
   const deleteAlarm = (a: AlarmClock) => {
     confirm('מחיקת שעון', `למחוק את השעון ${hhmm(a.hour, a.minute)}?`, 'מחק', async () => {
       cancelRing(alarmRingId(a.id));
+      syncBackup(a, null);
       await persistAlarms(alarms.filter((x) => x.id !== a.id));
       setAlarmForm(null);
     });
@@ -1681,7 +1712,7 @@ function AppInner({
             <AlarmHealthBanner
               active={activeTab === 'alarms'}
               hasAlarms={alarms.some((a) => a.enabled)}
-              onFix={() => setSetupVisible(true)}
+              onFix={() => setWizard('manual')}
             />
             <View style={styles.card}>
               <View style={styles.cardHeaderRow}>
@@ -2296,7 +2327,25 @@ function AppInner({
               </Text>
             ) : null}
 
-            <Text style={styles.hintText}>אם לא לוחצים כלום, השעון נעצר אחרי 10 דקות.</Text>
+            <View style={styles.switchRowPlain}>
+              <Text style={styles.label}>🛡️ גיבוי בשעון של הטלפון</Text>
+              <Switch
+                trackColor={{ false: c.switchOff, true: c.accent }}
+                thumbColor="#FFFFFF"
+                value={!!alarmForm.backup}
+                onValueChange={(v) => setAlarmForm({ ...alarmForm, backup: v })}
+              />
+            </View>
+            {alarmForm.backup ? (
+              <Text style={styles.hintText}>
+                {[
+                  'השעון יירשם גם בשעון המובנה של הטלפון, 3 דקות אחרי – את השעון הזה הטלפון אף פעם לא עוצר. כשעוצרים את השעון שלנו, האפליקציה מבקשת מהשעון של הטלפון לדלג על הגיבוי. שינוי או מחיקה של הגיבוי – רק בשעון של הטלפון (האפליקציה תזכיר).',
+                  ...backupCaveats(alarmForm).map((t) => `⚠️ ${t}`),
+                ].join('\n')}
+              </Text>
+            ) : null}
+
+            <Text style={styles.hintText}>אם לא לוחצים כלום, השעון חוזר אחרי 5 דקות (עד 3 פעמים).</Text>
 
             {!alarmFormIsNew && alarmForm.days.length > 0 && alarmForm.enabled ? (
               <TouchableOpacity style={[styles.grayBtn, { marginTop: 10 }]} onPress={() => toggleSkipNext(alarmForm)}>
@@ -2388,7 +2437,14 @@ function AppInner({
       </WhenOpen>
 
       <WhenOpen open={setupVisible}>
+      <WhenOpen open={!!wizard}>
+        <ReliabilityWizard visible={!!wizard} reason={wizard ?? 'manual'} onClose={() => setWizard(null)} />
+      </WhenOpen>
       <SetupScreen
+        onWizard={() => {
+          setSetupVisible(false);
+          setWizard('manual');
+        }}
         visible={setupVisible}
         onClose={() => {
           setSetupVisible(false);

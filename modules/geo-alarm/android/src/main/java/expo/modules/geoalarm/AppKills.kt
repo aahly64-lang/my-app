@@ -43,6 +43,24 @@ object AppKills {
     return list
   }
 
+  /**
+   * 🩺 1.62.0 (reliability wizard): every way the app's process ended after [since] – a force stop deletes the
+   * alarms, an ordinary close doesn't. [{at, force, why}]
+   */
+  fun exitsSince(ctx: Context, since: Long): JSONArray {
+    val out = JSONArray()
+    if (android.os.Build.VERSION.SDK_INT < 30) return out
+    try {
+      val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+      for (e in am.getHistoricalProcessExitReasons(ctx.packageName, 0, 20)) {
+        if (e.timestamp <= since) continue
+        out.put(JSONObject().put("at", e.timestamp).put("force", isForceStop(e.reason, e.description)).put("why", e.description ?: ""))
+      }
+    } catch (e: Exception) {
+    }
+    return out
+  }
+
   fun ack(ctx: Context) {
     ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("pending", "[]").apply()
   }

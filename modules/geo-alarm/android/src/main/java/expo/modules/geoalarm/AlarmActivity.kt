@@ -458,8 +458,15 @@ class AlarmActivity : Activity() {
     if (ring.optString("kind") == "alarm" && ring.optBoolean("speak", false)) speakThenClose() else stopAndClose()
   }
 
+  /** 🛡️ 1.62.0: the alarm was stopped here – ask the phone's clock to skip its backup of it. */
+  private fun dismissBackup() {
+    val label = ring.optString("backupLabel", "")
+    if (label.isNotEmpty() && ring.optString("kind") == "alarm") PhoneClock.dismissBackup(this, this, label)
+  }
+
   private fun speakThenClose() {
     speaking = true
+    dismissBackup()
     AlarmNotifier.stopOne(this, ring)
     handler.removeCallbacksAndMessages(null)
     val text = WakeSpeech.text(this)
@@ -509,7 +516,10 @@ class AlarmActivity : Activity() {
     finish()
   }
 
+  private var snoozing = false
+
   private fun snoozeAndClose() {
+    snoozing = true
     try { RingScheduler.snooze(this, ring) } catch (e: Exception) {}
     stopAndClose()
   }
@@ -520,6 +530,8 @@ class AlarmActivity : Activity() {
       finish()
       return
     }
+    if (!snoozing) dismissBackup()
+    snoozing = false
     AlarmNotifier.stopOne(this, ring)
     // another ring still sounding: show it rather than close
     val next = AlarmRingService.newest()

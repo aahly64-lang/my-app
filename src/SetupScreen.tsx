@@ -87,6 +87,8 @@ interface Props {
   onAccent: (k: string) => void;
   bg: string;
   onBg: (k: string) => void;
+  /** 🩺 opens the alarm reliability wizard (1.62.0) */
+  onWizard?: () => void;
 }
 
 /** A tiny sample of the app (button, task card, note) drawn with a given palette. */
@@ -290,6 +292,7 @@ export default function SetupScreen({
   onAccent,
   bg,
   onBg,
+  onWizard,
 }: Props) {
   const [picker, setPicker] = useState<null | 'accent' | 'bg'>(null);
   const [page, setPage] = useState<Page | null>(null);
@@ -578,6 +581,11 @@ export default function SetupScreen({
 
           {page === 'alarms' ? (
             <>
+          {onWizard ? (
+            <TouchableOpacity style={[styles.stepBtn, { marginBottom: 12 }]} onPress={onWizard}>
+              <Text style={styles.stepBtnText}>🩺 אשף אמינות לשעון (HONOR + בדיקת עמידות)</Text>
+            </TouchableOpacity>
+          ) : null}
           <Text style={styles.section}>הרשאות לשעון המעורר לפי מיקום</Text>
           <Text style={styles.intro}>
             כדי שהשעון יצלצל גם כשהאפליקציה סגורה, צריך לאשר את כל השלבים. מספיק לעשות את זה פעם אחת.

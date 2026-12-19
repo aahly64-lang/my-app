@@ -48,6 +48,12 @@ class AlarmStopReceiver : BroadcastReceiver() {
     // 1.54.0: stops only this ring (others ringing at the same time go on)
     val ring = try { intent.getStringExtra(AlarmNotifier.EXTRA_RING)?.let { JSONObject(it) } } catch (e: Exception) { null }
     if (ring != null) AlarmNotifier.cancelMissed(context, ring)
+    // 🛡️ 1.62.0: stopped from the notification – ask the phone's clock to skip the backup (may be refused
+    // from the background; then the backup rings a few minutes later)
+    if (ring != null && intent.action == AlarmNotifier.ACTION_STOP && ring.optString("kind") == "alarm") {
+      val label = ring.optString("backupLabel", "")
+      if (label.isNotEmpty()) PhoneClock.dismissBackup(context, null, label)
+    }
     AlarmNotifier.stopOne(context, ring)
     if (ring == null || ring.optString("kind") == "timer") AlarmActivity.finishIfShowing() else AlarmActivity.onRingsChanged()
   }

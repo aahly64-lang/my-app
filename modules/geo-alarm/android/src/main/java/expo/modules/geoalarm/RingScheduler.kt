@@ -465,6 +465,7 @@ object RingScheduler {
     for (id in toRemove) all.remove(id)
     store(ctx, all)
     for ((id, at) in toSet) setAlarm(ctx, id, at)
+    if (source != "android.intent.action.LOCKED_BOOT_COMPLETED") NightCheck.schedule(ctx) // 🌙 1.62.0
     if (source != "app") log(ctx, "🔄 נרשמו מחדש " + toSet.size + " (" + sourceText(source) + ")")
     for (ring in missed) {
       try { AlarmNotifier.showMissed(ctx, ring) } catch (e: Exception) {}
@@ -480,6 +481,7 @@ object RingScheduler {
     "steps" -> "בדיקה ברקע – מד צעדים"
     "ride" -> "בדיקה ברקע – נסיעה"
     "ring" -> "בדיקה אחרי צלצול"
+    "night" -> "בדיקת לילה"
     else -> source
   }
 
@@ -573,6 +575,24 @@ object RingScheduler {
     } catch (e: Exception) {
       0
     }
+  }
+
+  /** 🌙 The next alarm clock ring (not a timer / task / test) before [until], or null. */
+  @Synchronized
+  fun nextAlarmClock(ctx: Context, until: Long): JSONObject? {
+    val all = load(ctx)
+    val now = System.currentTimeMillis()
+    var best: JSONObject? = null
+    val it = all.keys()
+    while (it.hasNext()) {
+      val id = it.next()
+      if (!isAlarmId(id) || id.contains("__test")) continue
+      val r = all.getJSONObject(id)
+      val at = r.optLong("at", 0L)
+      if (at <= now || at > until) continue
+      if (best == null || at < best.optLong("at")) best = r
+    }
+    return best
   }
 
   /** Can the app set exact alarms (Android 12+ "alarms & reminders")? */

@@ -191,6 +191,7 @@ export async function scheduleAlarmClock(a: AlarmClock): Promise<number> {
     onDays: a.days.length ? a.onDays ?? [] : [],
     challenge: a.challenge ?? 'none',
     speak: !!a.speak,
+    ...(a.backupLabel ? { backupLabel: a.backupLabel } : {}),
   });
   return at;
 }

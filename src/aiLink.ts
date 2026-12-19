@@ -200,8 +200,28 @@ async function snapshot() {
       everyOtherWeek: a.everyOtherWeek || undefined,
       nap: a.nap || undefined,
       nextRing: at ? localStamp(at) : undefined,
+      phoneClockBackup: a.backupLabel || undefined,
     };
   });
+  // 📡 1.62.0: the ring log and alarm health, so Claude / ChatGPT can see what happened at night
+  const rs = GeoAlarm.ringStatus();
+  const ringlog = rs
+    ? [
+        {
+          id: 'status',
+          read_at: localStamp(Date.now()),
+          exact_alarm_permission: rs.exact,
+          rings_stored: rs.count,
+          next_ring: rs.nextAt ? `${rs.nextLabel} – ${localStamp(rs.nextAt)}` : null,
+          android_next_alarm: rs.systemNextAt ? localStamp(rs.systemNextAt) : null,
+          next_registered_with_android: !rs.exact || !rs.nextAt || (rs.systemNextAt > 0 && rs.systemNextAt <= rs.nextAt),
+          full_screen_permission: GeoAlarm.canUseFullScreenIntent(),
+          battery_unrestricted: GeoAlarm.isIgnoringBatteryOptimizations(),
+          force_stops_not_seen: GeoAlarm.appKills().map((k) => localStamp(k.at)),
+          log_newest_first: rs.log.slice(0, 120),
+        },
+      ]
+    : [];
   // fitness (1.33.0): exercises, the workout journal (newest 3000 entries) and the workout plan
   const exList = await loadExercises();
   const exById = new Map(exList.map((e) => [e.id, e]));
@@ -311,7 +331,7 @@ async function snapshot() {
     weight: x.weight,
     saved_in_log: !!x.entryId,
   }));
-  return { task: tasks, list: lists.map((l) => ({ id: l.id, name: l.name })), note: notes, alarm: alarms, exercise, workout, plan, step, walk, coach, activity };
+  return { task: tasks, list: lists.map((l) => ({ id: l.id, name: l.name })), note: notes, alarm: alarms, exercise, workout, plan, step, walk, coach, activity, ringlog };
 }
 
 // ------------------------------------------------------------------ documents (1.35.0)

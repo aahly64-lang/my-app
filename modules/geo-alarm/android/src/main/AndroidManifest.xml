@@ -1,5 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
   <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+  <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
   <uses-permission android:name="android.permission.VIBRATE" />
   <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -23,6 +24,15 @@
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
   <uses-permission android:name="android.permission.health.READ_STEPS" />
   <queries>
+    <intent>
+      <action android:name="android.intent.action.SET_ALARM" />
+    </intent>
+    <intent>
+      <action android:name="android.intent.action.DISMISS_ALARM" />
+    </intent>
+    <intent>
+      <action android:name="android.intent.action.SHOW_ALARMS" />
+    </intent>
     <package android:name="com.google.android.apps.healthdata" />
   </queries>
 
@@ -46,6 +56,9 @@
       android:name="expo.modules.geoalarm.RingReceiver"
       android:exported="false"
       android:directBootAware="true" />
+    <receiver
+      android:name="expo.modules.geoalarm.NightCheckReceiver"
+      android:exported="false" />
     <receiver
       android:name="expo.modules.geoalarm.RestReceiver"
       android:exported="false" />
