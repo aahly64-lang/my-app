@@ -396,12 +396,14 @@ function Departures({
   meta,
   from,
   time,
+  now,
   open,
 }: {
   db: Reader;
   meta: Schedule;
   from: Stop;
   time: number;
+  now?: boolean;
   open: (r: Ride) => void;
 }) {
   const s = useThemedStyles(styles);
@@ -409,31 +411,47 @@ function Departures({
   return (
     <View style={s.section}>
       <Text style={s.heading}>יציאות מתוכננות</Text>
-      <Text style={s.detail}>בשש השעות הקרובות</Text>
+      <Text style={s.detail}>זמני הגעה לתחנה בשש השעות שנבחרו · לפי הלוח בלבד</Text>
       <Message
         error={result.error}
         busy={!result.value}
-        empty={result.value?.length === 0 ? 'אין יציאות מהתחנה בשש השעות הקרובות. אפשר לבחור שעה אחרת.' : ''}
+        empty={result.value?.length === 0 ? 'אין יציאות מהתחנה זמני הגעה לתחנה בשש השעות שנבחרו · לפי הלוח בלבד. אפשר לבחור שעה אחרת.' : ''}
       />
       {!!result.value?.length && (
         <View style={s.card}>
-          {result.value.map((r, i) => (
-            <Row
-              key={i}
-              title={towards(r)}
-              sub={agencyName(r)}
-              badge={serviceName(r)}
-              trail={q.clock(r.depart, time)}
-              onPress={() => open(r)}
-            />
-          ))}
+          {result.value.map((r) => {
+            const minutes = Math.ceil((r.atStop - time) / 60);
+            const wait = !now || minutes < 0 ? '' : minutes === 0 ? 'כעת לפי הלוח' : 'בעוד ' + minutes + ' דק׳';
+            const departure = q.clock(r.depart, time);
+            const arrival = q.clock(r.atStop, time);
+            return (
+              <Row
+                key={r.trip + '/' + r.seq + '/' + r.depart}
+                title={towards(r)}
+                sub={[agencyName(r), wait, arrival !== departure && 'יציאה ' + departure].filter(Boolean).join(' · ')}
+                badge={serviceName(r)}
+                trail={arrival}
+                onPress={() => open(r)}
+              />
+            );
+          })}
         </View>
       )}
     </View>
   );
 }
 
+type TripMenu = 'order' | 'filter' | null;
+const filters: [q.RailKind | null, string][] = [
+  [null, 'כל המסלולים'],
+  ['all', 'עם רכבת'],
+  ['national', 'רכבת ישראל'],
+  ['urban', 'רכבת עירונית'],
+];
+
 function TripResults({
+  menu,
+  setMenu,
   namedFrom,
   namedTo,
   db,
@@ -458,9 +476,9 @@ function TripResults({
   update,
   startTrip,
   returnTrip,
-  newTrip,
 }: {
-  newTrip: () => void;
+  menu: TripMenu;
+  setMenu: (next: TripMenu) => void;
   namedFrom: Stop;
   namedTo: Stop;
   prefs: q.Choices;
@@ -488,11 +506,9 @@ function TripResults({
 }) {
   const s = useThemedStyles(styles),
     c = useTheme();
-  const [menu, setMenu] = useState<'order' | 'filter' | null>(null);
   const [limit, setLimit] = useState(12);
   useEffect(() => {
     setLimit(12);
-    setMenu(null);
   }, [order, chosen, from, to, direct, pace, kind, railOnly]);
   useEffect(() => setLimit(12), [prefs]);
   const result = useRead(
@@ -510,54 +526,10 @@ function TripResults({
       ),
     [result.value, time, order, prefs, selections],
   );
-  const filters: [q.RailKind | null, string][] = [
-    [null, 'כל המסלולים'],
-    ['all', 'עם רכבת'],
-    ['national', 'רכבת ישראל'],
-    ['urban', 'רכבת עירונית'],
-  ];
-  const currentFilter = filters.find(([key]) => key === (railOnly ? kind : null))![1];
   const hasRail = rows.some(({ trip }) => trip.legs.some((l) => q.isTrain(l.ride)));
   const end = q.clock(time + q.departureWindow, time);
   return (
     <View style={s.section}>
-      <View style={s.toolbar}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="סינון מסלולים"
-          accessibilityState={{ expanded: menu === 'filter' }}
-          onPress={() => setMenu(menu === 'filter' ? null : 'filter')}
-          style={[s.tool, (railOnly || direct || menu === 'filter') && s.selected]}
-        >
-          <Feather name="sliders" size={15} color={c.text} />
-          <Text style={s.toolText}>
-            {currentFilter}
-            {direct ? ' · ישיר' : ''}
-          </Text>
-          <Feather name="chevron-down" size={14} color={c.muted} />
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="מיון מסלולים"
-          accessibilityState={{ expanded: menu === 'order' }}
-          onPress={() => setMenu(menu === 'order' ? null : 'order')}
-          style={[s.tool, menu === 'order' && s.selected]}
-        >
-          <Feather name="bar-chart-2" size={15} color={c.text} />
-          <Text style={s.toolText}>{q.planOrders[order]}</Text>
-          <Feather name="chevron-down" size={14} color={c.muted} />
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="נסיעה חדשה"
-          accessibilityHint="מנקה את המסלול והשעה, ושומר על הנסיעות השמורות"
-          onPress={newTrip}
-          style={({ pressed }) => [s.tool, { backgroundColor: c.accent, borderColor: c.accent, paddingHorizontal: 8 }, pressed && s.pressed]}
-        >
-          <Feather name="plus" size={15} color={c.onAccent} />
-          <Text style={[s.toolText, { color: c.onAccent, fontSize: 13 }]}>נסיעה חדשה</Text>
-        </Pressable>
-      </View>
       {menu === 'order' && (
         <View style={s.card}>
           <Text style={s.title}>מיון מסלולים</Text>
@@ -588,7 +560,7 @@ function TripResults({
               <Action
                 key={label}
                 label={label}
-                on={currentFilter === label}
+                on={k === (railOnly ? kind : null)}
                 onPress={() => {
                   filter(k);
                   setMenu(null);
@@ -660,6 +632,7 @@ function TripResults({
             : 'יציאות מ־' + q.clock(time) + ' עד ' + end}
         </Text>
       )}
+      {!!rows.length && <Text style={s.small}>מתחת לכל קו מוצגת שעת העלייה לפי הלוח</Text>}
       {!!(prefs.minBuffer || prefs.maxWalk || prefs.avoidStairs || prefs.extended) && (
         <Text style={s.small}>
           {[
@@ -815,6 +788,8 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
   const [local, setLocal] = useState<Station[]>();
   const [warning, notify] = useState('');
   const scroll = useRef<ScrollView>(null);
+  const headerEnd = useRef(0);
+  const [menu, setMenu] = useState<TripMenu>(null);
   const request = useRef(0);
   const { value: meta, error: bad } = useRead(() => q.metadata(db), [db]);
   const at = fixed ?? time;
@@ -848,6 +823,18 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
   ) : null;
   const editing = plan && target !== 'station';
   const compact = !!(plan && from && to && !editing && !form && !line);
+  const canSearch = compact && valid && !((from?.current || to?.current) && pace === 'none');
+  const partial = !!(from || to || input || locating || warning || fixed !== undefined || withRail ||
+    direct || pace !== 'normal' || prefs.arriveBy || optionsOpen);
+  const filterText = filters.find(([key]) => key === (withRail ? railKind : null))![1] +
+    (direct ? ' · ישיר' : '');
+  useEffect(() => {
+    setMenu(null);
+  }, [compact, order, fixed, from, to, direct, pace, railKind, withRail, positionVersion]);
+  useEffect(() => {
+    // Reveal options after they are mounted, even when the controls are pinned far down the list.
+    if (menu) scroll.current?.scrollTo({ y: headerEnd.current, animated: false });
+  }, [menu]);
   const pick = editing || (view === 'station' && !station);
   const search = useRead(
     async () => {
@@ -916,6 +903,10 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
       guide(undefined);
       return true;
     }
+    if (menu) {
+      setMenu(null);
+      return true;
+    }
     if (line) {
       setLine(undefined);
       return true;
@@ -947,6 +938,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
     return false;
   }, [
     guided,
+    menu,
     line,
     editing,
     cancelEdit,
@@ -988,6 +980,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
     setPace('normal');
     setOptionsOpen(false);
     setVisible(32);
+    setMenu(null);
     nextTripSession((n) => n + 1);
   }
   function change(next: typeof view) {
@@ -1548,13 +1541,8 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
         }}
       />
     );
-  const body = (
-    <ScrollView
-      ref={scroll}
-      style={s.page}
-      contentContainerStyle={[s.content, compact && s.compactContent]}
-      keyboardShouldPersistTaps="handled"
-    >
+  const header = (
+    <>
       {manual && (
         <EndpointPicker
           db={db}
@@ -1635,6 +1623,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
           {plan && !editing && !compact && (
             <RequestBox
               key={tripSession}
+              reset={partial ? undefined : newTrip}
               db={db}
               apply={(a, b, v) => {
                 clear();
@@ -1661,6 +1650,11 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
               {!editing && notice}
               {endpoint('to', to)}
               {locationTools('to', to)}
+              {partial && (
+                <View style={s.wrap}>
+                  <Action label="נסיעה חדשה" icon="plus" on onPress={newTrip} />
+                </View>
+              )}
               {to?.current && !usesDeviceAddress(to) && !editing && (
                 <NearbySummary db={db} point={to} role="alight" pace={pace} />
               )}
@@ -1792,71 +1786,131 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
                   meta={meta}
                   from={station}
                   time={at}
+                  now={fixed === undefined}
                   open={(ride) => showLine({ ride })}
                 />
               )}
-              {valid &&
-                meta &&
-                compact &&
-                from &&
-                to &&
-                ((from.current || to.current) && pace === 'none' ? (
-                  <View style={s.section}>
-                    <Text style={s.detail}>
-                      כדי לתכנן מכתובת או ממיקום יש לאפשר הליכה לתחנה או לבחור תחנה ידנית.
-                    </Text>
-                    <Action label="אפשר הליכה" icon="navigation" onPress={() => setPace('normal')} />
-                  </View>
-                ) : (
-                  <TripResults
-                    newTrip={newTrip}
-                    key={positionVersion}
-                    chosen={fixed}
-                    prefs={prefs}
-                    update={update}
-                    namedFrom={namedFrom ?? from}
-                    namedTo={namedTo ?? to}
-                    startTrip={(trip) => guide({ trip, from: namedFrom ?? from, to: namedTo ?? to })}
-                    returnTrip={(trip, selectedReturn) => {
-                      clear();
-                      setFrom(to);
-                      setTo(from);
-                      setForm(!selectedReturn);
-                      fix(selectedReturn?.leave ?? Math.ceil(trip.reach / 60) * 60 + 3600);
-                      update({ ...prefs, arriveBy: false, extended: selectedReturn ? true : prefs.extended });
-                      setOrder('depart');
-                      scroll.current?.scrollTo({ y: 0, animated: false });
-                    }}
-                    db={db}
-                    meta={meta}
-                    from={from}
-                    to={to}
-                    time={at}
-                    direct={direct}
-                    pace={pace}
-                    railOnly={withRail}
-                    kind={railKind}
-                    filter={(kind) => {
-                      setWithRail(kind !== null);
-                      setRailKind(kind ?? 'all');
-                    }}
-                    changeDirect={() => setDirect(!direct)}
-                    order={order}
-                    changeOrder={setOrder}
-                    selections={selections}
-                    selectSchedule={(key, choice) => setSelections((old) => new Map(old).set(key, choice))}
-                    useStops={(a, b) => {
-                      clear();
-                      setFrom(a);
-                      setTo(b);
-                    }}
-                    open={(ride) => showLine({ ride })}
-                  />
-                ))}
             </>
           )}
         </>
       )}
+    </>
+  );
+  return (
+    <ScrollView
+      ref={scroll}
+      style={s.page}
+      contentContainerStyle={[s.content, compact && s.compactContent]}
+      stickyHeaderIndices={compact ? [1] : undefined}
+      keyboardShouldPersistTaps="handled"
+    >
+      <View
+        style={{ gap: compact ? 9 : 15 }}
+        onLayout={({ nativeEvent: { layout } }) => { headerEnd.current = layout.y + layout.height; }}
+      >
+        {header}
+      </View>
+      {compact && (
+        <View testID="trip-toolbar">
+          <View style={s.toolbar}>
+            {canSearch && (
+              <>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="סינון מסלולים"
+                  accessibilityValue={{ text: filterText }}
+                  accessibilityState={{ expanded: menu === 'filter' }}
+                  onPress={() => setMenu(menu === 'filter' ? null : 'filter')}
+                  style={[s.tool, (withRail || direct || menu === 'filter') && s.selected]}
+                >
+                  <Text style={s.toolText}>{filterText}</Text>
+                  <Feather name="chevron-down" size={13} color={c.muted} />
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="מיון מסלולים"
+                  accessibilityValue={{ text: q.planOrders[order] }}
+                  accessibilityState={{ expanded: menu === 'order' }}
+                  onPress={() => setMenu(menu === 'order' ? null : 'order')}
+                  style={[s.tool, menu === 'order' && s.selected]}
+                >
+                  <Text style={s.toolText}>{q.planOrders[order]}</Text>
+                  <Feather name="chevron-down" size={13} color={c.muted} />
+                </Pressable>
+              </>
+            )}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="נסיעה חדשה"
+              accessibilityHint="מנקה את המסלול והשעה, ושומר על הנסיעות השמורות"
+              onPress={newTrip}
+              style={({ pressed }) => [s.tool, s.newTripButton, pressed && s.pressed]}
+            >
+              <Feather name="plus" size={15} color={c.onAccent} />
+              <Text style={[s.toolText, s.newTripLabel]}>נסיעה חדשה</Text>
+            </Pressable>
+          </View>
+        </View>
+      )}
+      {valid &&
+        meta &&
+        compact &&
+        from &&
+        to &&
+        ((from.current || to.current) && pace === 'none' ? (
+          <View style={s.section}>
+            <Text style={s.detail}>
+              כדי לתכנן מכתובת או ממיקום יש לאפשר הליכה לתחנה או לבחור תחנה ידנית.
+            </Text>
+            <Action label="אפשר הליכה" icon="navigation" onPress={() => setPace('normal')} />
+          </View>
+        ) : (
+          <TripResults
+            key={positionVersion}
+            menu={menu}
+            setMenu={setMenu}
+            chosen={fixed}
+            prefs={prefs}
+            update={update}
+            namedFrom={namedFrom ?? from}
+            namedTo={namedTo ?? to}
+            startTrip={(trip) => guide({ trip, from: namedFrom ?? from, to: namedTo ?? to })}
+            returnTrip={(trip, selectedReturn) => {
+              clear();
+              setFrom(to);
+              setTo(from);
+              setForm(!selectedReturn);
+              fix(selectedReturn?.leave ?? Math.ceil(trip.reach / 60) * 60 + 3600);
+              update({ ...prefs, arriveBy: false, extended: selectedReturn ? true : prefs.extended });
+              setOrder('depart');
+              scroll.current?.scrollTo({ y: 0, animated: false });
+            }}
+            db={db}
+            meta={meta}
+            from={from}
+            to={to}
+            time={at}
+            direct={direct}
+            pace={pace}
+            railOnly={withRail}
+            kind={railKind}
+            filter={(kind) => {
+              setWithRail(kind !== null);
+              setRailKind(kind ?? 'all');
+            }}
+            changeDirect={() => setDirect(!direct)}
+            order={order}
+            changeOrder={setOrder}
+            selections={selections}
+            selectSchedule={(key, choice) => setSelections((old) => new Map(old).set(key, choice))}
+            useStops={(a, b) => {
+              clear();
+              setFrom(a);
+              setTo(b);
+            }}
+            open={(ride) => showLine({ ride })}
+          />
+        ))}
       {plan && !editing && !line && from && to && pace !== 'none' && (
         <Text style={s.footer}>
           אומדני הליכה לפי © OpenStreetMap contributors · ODbL 1.0{'\n'}openstreetmap.org/copyright
@@ -1865,16 +1919,11 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
       {meta && (
         <Text style={s.footer}>
           משרד התחבורה · שעון ישראל · עד {displayDate(meta.lastDay)}
-          {'\n'}הלוח אינו כולל עיכובים או ביטולים בזמן אמת.{'\n'}גרסת בדיקה 0.16.0
+          {'\n'}הלוח אינו כולל עיכובים או ביטולים בזמן אמת.{'\n'}גרסת בדיקה 0.17.0
         </Text>
       )}
       <LocationDiagnostics link />
       <Notices />
     </ScrollView>
-  );
-  return (
-    <View style={s.page}>
-      {body}
-    </View>
   );
 }

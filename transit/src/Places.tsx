@@ -190,8 +190,10 @@ type Intent = NonNullable<ReturnType<typeof q.readRequest>>;
 export function RequestBox({
   db,
   apply,
+  reset,
 }: {
   db: q.Reader;
+  reset?: () => void;
   apply: (a: q.Stop, b: q.Stop, v: Intent) => void;
 }) {
   const s = useThemedStyles(styles),
@@ -228,6 +230,7 @@ export function RequestBox({
     <View style={s.section}>
       <View style={s.wrap}>
         <Button action={() => toggle(!open)} icon="message-circle" label="תכנון במשפט אחד" on={open} />
+        {!!text && reset && <Button action={reset} icon="plus" label="נסיעה חדשה" on />}
       </View>
       {open && (
         <View style={s.card}>

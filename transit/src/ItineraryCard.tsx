@@ -295,10 +295,10 @@ export function ItineraryCard({
       : trip.walkCount === 1
         ? 'קטע הליכה'
         : trip.walkCount + ' קטעי הליכה';
-  const laterTrain = trip.legs.slice(1).find((l) => q.isTrain(l.ride));
+  const boardTimes = trip.legs.map((leg) => q.clock(leg.ride.depart, time));
+  const schedule = trip.legs.map((_, i) => names[i] + ' ב־' + boardTimes[i]).join(', ');
   const extra = [
     changeText[trip.changes],
-    laterTrain ? 'רכבת ב־' + q.clock(laterTrain.ride.depart, time) : '',
     walks,
   ]
     .filter(Boolean)
@@ -308,7 +308,7 @@ export function ItineraryCard({
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded }}
-        accessibilityLabel={['יציאה ' + leave, 'הגעה ' + reach, ...names, extra, choices?.title]
+        accessibilityLabel={['יציאה ' + leave, 'הגעה ' + reach, ...names, extra, 'עלייה לפי הלוח ' + schedule, choices?.title]
           .filter(Boolean)
           .join(', ')}
         accessibilityHint={expanded ? 'סגירת פרטי הנסיעה' : 'פתיחת פרטי הנסיעה'}
@@ -345,9 +345,12 @@ export function ItineraryCard({
                   ) : (
                     <Icon name="walk" size={16} color={c.muted} />
                   ))}
-                <View style={[s.routePill, { backgroundColor: m.bg }]}>
-                  <Icon name={m.icon} size={16} color={m.color} />
-                  <Text style={[s.routeNumber, { color: m.color }]}>{leg.ride.line || m.name}</Text>
+                <View style={s.routeStep}>
+                  <View style={[s.routePill, { backgroundColor: m.bg }]}>
+                    <Icon name={m.icon} size={16} color={m.color} />
+                    <Text style={[s.routeNumber, { color: m.color }]}>{leg.ride.line || m.name}</Text>
+                  </View>
+                  <Text testID="boarding-time" style={s.boardTime}>{boardTimes[i]}</Text>
                 </View>
               </React.Fragment>
             );

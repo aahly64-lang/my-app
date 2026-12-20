@@ -349,6 +349,8 @@ test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
   await type('סבידור');
   await press('תחנה 17038');
   await waitFor('יציאות מתוכננות');
+  await waitFor('זמני הגעה לתחנה');
+  await waitFor('בעוד ');
   await press('תחנות');
   await press('רכבת קלה');
   await type('יפו מרכז');
@@ -1189,7 +1191,7 @@ test('Origin displays the address in both layouts, supports correcting a pin and
   );
 });
 
-test('New trip remains above the scroll area and clears the whole search without deleting saved data', async (t) => {
+test('New trip stays pinned with sort and filter and clears the whole search without deleting saved data', async (t) => {
   const d = new DatabaseSync('israel.db', { readOnly: true });
   const db = { getAllAsync: async (sql, ...args) => d.prepare(sql).all(...args) };
   const Pane = load(path.resolve('transit/src/TransitPane.tsx')).default;
@@ -1253,15 +1255,21 @@ test('New trip remains above the scroll area and clears the whole search without
   await press('נינוחה');
   await press('עם רכבת');
   await press('הצגת מסלולים');
-  // The action is a sibling of the main scroll area, not a row inside results.
-  let el = button('נסיעה חדשה');
-  assert.ok(el);
-  for (let p = el.parent; p; p = p.parent) assert.notEqual(p.type, 'ScrollView');
+  const toolbar = tree.root.findByProps({ testID: 'trip-toolbar' });
+  const scroller = toolbar.parent;
+  assert.equal(scroller.type, 'ScrollView');
+  assert.deepEqual(scroller.props.stickyHeaderIndices, [1]);
+  assert.equal(React.Children.toArray(scroller.props.children)[1].props.testID, 'trip-toolbar');
+  assert.deepEqual(toolbar.findAllByType('Pressable').map((e) => e.props.accessibilityLabel),
+    ['סינון מסלולים', 'מיון מסלולים', 'נסיעה חדשה']);
+  assert.equal(buttons().filter((e) => content(e) === 'נסיעה חדשה').length, 1);
+  assert.ok(!has('תכנון מסלול'));
   time += 5 * 60000;
   await press('נסיעה חדשה');
   await until('חיפוש תחנת מוצא');
   await until('חיפוש תחנת יעד');
   await until('נסיעות שמורות · 1');
+  assert.ok(!button('נסיעה חדשה'));
   assert.equal(tripCards().length, 0);
   assert.equal(tree.root.findAllByType('TextInput').length, 0);
   assert.ok(has('מתי יוצאים?') && !has('מתי מגיעים?'));
@@ -1361,6 +1369,11 @@ test('GPS origin: chronological door times, one card for three tram departures, 
   assert.equal(labels().filter((v) => v.startsWith('יציאה 08:38, הגעה 12:12')).length, 1);
   const count = Number(content(tree.root).match(/(\d+) מסלולים · יציאות/)[1]);
   assert.equal(count, 33);
+  const times = () => cards()[0].findAllByProps({ testID: 'boarding-time' }).map(content);
+  assert.equal(times().length, 3);
+  assert.equal(times()[1], '09:32');
+  assert.ok(times()[0] > '08:38');
+  assert.ok(times()[2] > '09:32');
   while (cards().length < count) await tap('עוד מסלולים');
   assert.equal(cards().length, count);
   assert.ok(labels().every((v, i, all) => !i || v.slice(6, 11) >= all[i - 1].slice(6, 11)));
@@ -1368,14 +1381,15 @@ test('GPS origin: chronological door times, one card for three tram departures, 
   assert.deepEqual(buttons().map((e) => e.props.accessibilityLabel).filter((v) => v?.startsWith('בחירת חלופה')),
     ['בחירת חלופה · 09:32', 'בחירת חלופה · 09:38', 'בחירת חלופה · 09:44']);
   await tap('בחירת חלופה · 09:44');
-  assert.ok(labels()[0].includes('רכבת ב־09:44'));
+  assert.equal(times()[1], '09:44');
+  assert.ok(labels()[0].includes('רכבת קלה 1 ב־09:44'));
   assert.ok(content(tree.root).includes('כ־19 דק׳ אחרי הליכה'));
   await tap('תזכורות יציאה וירידה');
   assert.ok([...reminders.values()].some((n) => n.content?.body.includes('ירידה ב־10:19')));
   await tap('זמני נסיעה · רכבת קלה 1');
   await until(() => content(tree.root).includes('10:19'), 'chosen train timetable');
   await tap('חזרה');
-  await until(() => labels()[0]?.includes('רכבת ב־09:44'), 'chosen departure retained');
+  await until(() => labels()[0]?.includes('רכבת קלה 1 ב־09:44'), 'chosen departure retained');
   await tap('מיון מסלולים');
   await tap('הגעה מוקדמת');
   assert.match(labels()[0], /^יציאה 09:08, הגעה 12:12/);
@@ -1384,6 +1398,6 @@ test('GPS origin: chronological door times, one card for three tram departures, 
   assert.match(labels()[0], /^יציאה 08:38, הגעה 12:12/);
   await tap('סינון מסלולים');
   await tap('20 דק׳ לפחות');
-  await until(() => labels()[0]?.includes('רכבת ב־09:38'), 'only feasible connection');
+  await until(() => labels()[0]?.includes('רכבת קלה 1 ב־09:38'), 'only feasible connection');
   assert.ok(!labels()[0].includes('אפשרויות לרכבת'));
 });

@@ -49,6 +49,7 @@ test('Yesterday after midnight, departure distinct from arrival, route filter', 
     result.map((r) => r.depart),
     [wed + 60, wed + 660],
   );
+  assert.deepEqual(result.map((r) => r.atStop), [wed, wed + 600]);
   assert.deepEqual(await q.departures(tiny, m, '3', wed), []);
   assert.equal((await q.departures(tiny, m, '1', wed))[0].trip, 't2');
 });

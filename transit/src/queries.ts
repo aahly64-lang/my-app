@@ -360,9 +360,9 @@ const boarding =
 export async function departures(db: Reader, meta: Schedule, stop: string, time: number, route?: string) {
   const dates = span(meta, time, 6);
   if (!dates.values.length) return [];
-  return db.getAllAsync<Ride>(
+  return db.getAllAsync<Ride & { atStop: number }>(
     dates.sql +
-      'SELECT ' +
+      'SELECT d.base+u.start+a.arr atStop,' +
       rideFields +
       boarding +
       'WHERE a.stop=? AND a.board=0 AND d.base+u.start+a.dep BETWEEN ? AND ? ' +
