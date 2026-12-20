@@ -420,8 +420,7 @@ function Departures({
       {!!result.value?.length && (
         <View style={s.card}>
           {result.value.map((r) => {
-            const minutes = Math.ceil((r.atStop - time) / 60);
-            const wait = !now || minutes < 0 ? '' : minutes === 0 ? 'כעת לפי הלוח' : 'בעוד ' + minutes + ' דק׳';
+            const wait = now ? q.scheduledWait(r.atStop, time) : '';
             const departure = q.clock(r.depart, time);
             const arrival = q.clock(r.atStop, time);
             return (
@@ -681,6 +680,7 @@ function TripResults({
           key={key}
           trip={trip}
           alternatives={options}
+          showWait={chosen === undefined && !prefs.arriveBy}
           selectSchedule={(choice) => selectSchedule(key, choice.key)}
           from={namedFrom}
           to={namedTo}

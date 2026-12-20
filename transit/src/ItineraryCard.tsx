@@ -10,6 +10,7 @@ type Point = q.Platform & { current?: boolean };
 type Props = {
   trip: q.Itinerary;
   planned?: q.PlannedTrip;
+  showWait?: boolean;
   alternatives?: q.PlannedTrip[];
   selectSchedule?: (p: q.PlannedTrip) => void;
   tools?: React.ReactNode;
@@ -260,6 +261,7 @@ export function ItineraryCard({
   open,
   useStops,
   planned,
+  showWait,
   tools,
   alternatives,
   selectSchedule,
@@ -297,9 +299,11 @@ export function ItineraryCard({
         : trip.walkCount + ' קטעי הליכה';
   const boardTimes = trip.legs.map((leg) => q.clock(leg.ride.depart, time));
   const schedule = trip.legs.map((_, i) => names[i] + ' ב־' + boardTimes[i]).join(', ');
+  const wait = showWait && trip.depart - time <= 3600 ? q.scheduledWait(trip.depart, time) : '';
   const extra = [
     changeText[trip.changes],
     walks,
+    wait && 'עלייה ' + wait,
   ]
     .filter(Boolean)
     .join(' · ');

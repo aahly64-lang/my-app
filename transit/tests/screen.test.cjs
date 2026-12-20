@@ -351,6 +351,11 @@ test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
   await waitFor('יציאות מתוכננות');
   await waitFor('זמני הגעה לתחנה');
   await waitFor('בעוד ');
+  await pickDateTime('time', new Date(start + 3600000));
+  await waitFor('לכיוון');
+  assert.ok(!contains('בעוד '), 'a fixed search has no countdown from an arbitrary hour');
+  await press('עכשיו');
+  await waitFor('בעוד ');
   await press('תחנות');
   await press('רכבת קלה');
   await type('יפו מרכז');
@@ -1372,7 +1377,8 @@ test('GPS origin: chronological door times, one card for three tram departures, 
   const times = () => cards()[0].findAllByProps({ testID: 'boarding-time' }).map(content);
   assert.equal(times().length, 3);
   assert.equal(times()[1], '09:32');
-  assert.ok(times()[0] > '08:38');
+  assert.equal(times()[0], '08:42');
+  assert.ok(content(cards()[0]).includes('עלייה בעוד 16 דק׳'));
   assert.ok(times()[2] > '09:32');
   while (cards().length < count) await tap('עוד מסלולים');
   assert.equal(cards().length, count);

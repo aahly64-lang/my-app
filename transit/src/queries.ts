@@ -78,6 +78,14 @@ export function localDay(t: number) {
   const p = parts(t);
   return p.year + '-' + p.month + '-' + p.day;
 }
+// Match the displayed timetable minutes. A stop at 08:42:13 is shown as 08:42.
+export function scheduledWait(atStop: number, now: number) {
+  if (atStop < now) return '';
+  const minutes = Math.floor(atStop / 60) - Math.floor(now / 60);
+  if (!minutes) return 'בדקה זו';
+  if (atStop - now < 60) return 'בעוד פחות מדקה';
+  return minutes === 1 ? 'בעוד דקה' : 'בעוד ' + minutes + ' דק׳';
+}
 export function clock(t: number, relativeTo = t) {
   const p = parts(t);
   return (

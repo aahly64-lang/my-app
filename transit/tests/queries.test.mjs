@@ -19,6 +19,13 @@ test('Gregorian dates, Israel summer and winter clocks', () => {
   assert.equal(q.clock(wed, tue), '00:05 · 06/01');
   assert.equal(q.clock(epoch('2027-07-01T04:30Z')), '07:30');
 });
+test('Scheduled waits use visible clock minutes, including across midnight', () => {
+  assert.equal(q.scheduledWait(tue + 973, tue), 'בעוד 16 דק׳');
+  assert.equal(q.scheduledWait(tue + 73, tue), 'בעוד דקה');
+  assert.equal(q.scheduledWait(tue + 73, tue + 55), 'בעוד פחות מדקה');
+  assert.equal(q.scheduledWait(tue + 13, tue), 'בדקה זו');
+  assert.equal(q.scheduledWait(tue - 10, tue), '');
+});
 test('Hebrew normalization, exact codes, ordered stop list and location', async () => {
   assert.equal(q.normalize('ת״א / בֵּית-אל'), 'תא בית אל');
   assert.equal((await q.findStops(tiny, 'ת"א צפון'))[0].code, '010');
