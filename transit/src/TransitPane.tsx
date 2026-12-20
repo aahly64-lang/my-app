@@ -450,6 +450,8 @@ function TripResults({
   useStops,
   order,
   changeOrder,
+  selections,
+  selectSchedule,
   filter,
   changeDirect,
   prefs,
@@ -477,6 +479,8 @@ function TripResults({
   useStops: (a: Stop, b: Stop) => void;
   order: q.PlanOrder;
   changeOrder: (v: q.PlanOrder) => void;
+  selections: ReadonlyMap<string, string>;
+  selectSchedule: (group: string, trip: string) => void;
   filter: (v: q.RailKind | null) => void;
   changeDirect: () => void;
 }) {
@@ -497,11 +501,12 @@ function TripResults({
   );
   const rows = React.useMemo(
     () =>
-      q.rankPlans(
+      q.groupPlans(
         (result.value?.rows ?? []).filter((t) => prefs.arriveBy || t.leave >= time),
         order,
+        selections,
       ),
-    [result.value, time, order, prefs],
+    [result.value, time, order, prefs, selections],
   );
   const filters: [q.RailKind | null, string][] = [
     [null, 'כל המסלולים'],
@@ -510,7 +515,7 @@ function TripResults({
     ['urban', 'רכבת עירונית'],
   ];
   const currentFilter = filters.find(([key]) => key === (railOnly ? kind : null))![1];
-  const hasRail = rows.some((t) => t.legs.some((l) => q.isTrain(l.ride)));
+  const hasRail = rows.some(({ trip }) => trip.legs.some((l) => q.isTrain(l.ride)));
   const end = q.clock(time + q.departureWindow, time);
   return (
     <View style={s.section}>
@@ -686,10 +691,12 @@ function TripResults({
                   : 'לא נמצאה נסיעה שיוצאת בשש השעות שבחרת. נסו מועד אחר.'}
         </Text>
       )}
-      {rows.slice(0, limit).map((trip) => (
+      {rows.slice(0, limit).map(({ key, trip, options }) => (
         <ItineraryCard
-          key={trip.key}
+          key={key}
           trip={trip}
+          alternatives={options}
+          selectSchedule={(choice) => selectSchedule(key, choice.key)}
           from={namedFrom}
           to={namedTo}
           time={time}
@@ -697,7 +704,7 @@ function TripResults({
           useStops={useStops}
           planned={trip}
           tools={
-            <TripTools trip={trip} start={() => startTrip(trip)} back={() => returnTrip(trip)}>
+            <TripTools key={trip.key} trip={trip} start={() => startTrip(trip)} back={() => returnTrip(trip)}>
               <ReturnCheck
                 db={db}
                 meta={meta}
@@ -778,6 +785,9 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [time, setTime] = useState(q.now);
   const [fixed, fix] = useState<number>();
+  // Keep the chosen departure when inspecting a line or opening the trip map.
+  const [selections, setSelections] = useState<ReadonlyMap<string, string>>(() => new Map());
+  useEffect(() => setSelections(new Map()), [from, to, fixed, tripSession]);
   const [favorites, save] = useState<Stop[]>([]);
   const [ready, loaded] = useState(false);
   const [busy, saving] = useState(false);
@@ -809,7 +819,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
         plan
           ? (arriveBy) => {
               if (arriveBy && fixed === undefined) fix(Math.ceil((time + 7200) / 60) * 60);
-              setOrder(arriveBy ? 'latest' : 'depart');
+              setOrder('depart');
               update({ ...prefs, arriveBy });
             }
           : undefined
@@ -990,7 +1000,6 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
       setView('station');
       setStation(stop);
     } else {
-      if (stop.current && !prefs.arriveBy) setOrder('arrive');
       if (key === 'from') setFrom(stop);
       else setTo(stop);
       setForm(false);
@@ -1090,7 +1099,6 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
       setTime(q.now());
       setFrom(point);
       setForm(false);
-      if (!prefs.arriveBy) setOrder('arrive');
       changePosition((v) => v + 1);
       if (target !== 'to') {
         clear(!to);
@@ -1622,7 +1630,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
                 setTo(b);
                 update({ arriveBy: v.arriveBy });
                 fix(v.at);
-                setOrder(v.arriveBy ? 'latest' : 'depart');
+                setOrder('depart');
                 setDirect(v.direct);
                 setPace(v.noWalk ? 'none' : 'normal');
                 setWithRail(v.railOnly);
@@ -1822,6 +1830,8 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
                     changeDirect={() => setDirect(!direct)}
                     order={order}
                     changeOrder={setOrder}
+                    selections={selections}
+                    selectSchedule={(key, choice) => setSelections((old) => new Map(old).set(key, choice))}
                     useStops={(a, b) => {
                       clear();
                       setFrom(a);
@@ -1842,7 +1852,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
       {meta && (
         <Text style={s.footer}>
           משרד התחבורה · שעון ישראל · עד {displayDate(meta.lastDay)}
-          {'\n'}הלוח אינו כולל עיכובים או ביטולים בזמן אמת.{'\n'}גרסת בדיקה 0.15.0
+          {'\n'}הלוח אינו כולל עיכובים או ביטולים בזמן אמת.{'\n'}גרסת בדיקה 0.16.0
         </Text>
       )}
       <LocationDiagnostics link />

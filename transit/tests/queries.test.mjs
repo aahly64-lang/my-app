@@ -501,3 +501,42 @@ if (process.env.CHECK_MOT) {
     assert.equal(cancel.latest, undefined);
   });
 }
+
+test('Group transfer schedules by actual route and door times without dropping usable choices', async () => {
+  const [a, b] = await q.getStops(tiny, ['1', '4']);
+  const [via] = await q.plan(tiny, m, a.id, b.id, tue);
+  const one = q.completeTrip(q.asItinerary(a, b, via), a, b, 'normal');
+  const change = (fields, platform = one.legs[1].board) => {
+    const second = one.legs[1];
+    const legs = [one.legs[0], { ...second, board: platform, ride: { ...second.ride, ...fields } }];
+    return q.completeTrip(q.itinerary(a, b, legs), a, b, 'normal');
+  };
+  const duplicate = change({ trip: 'different-id' });
+  const later = change({ trip: 'later', depart: one.legs[1].ride.depart + 60 });
+  const groups = q.groupPlans([later, one, one, duplicate], 'depart');
+  assert.equal(groups.length, 1);
+  assert.deepEqual(groups[0].options, [one, later]);
+  assert.equal(q.groupPlans([one, later], 'slack')[0].trip, later);
+  const selected = new Map([[groups[0].key, later.key]]);
+  assert.equal(q.groupPlans([one, later], 'depart', selected)[0].trip, later);
+  assert.equal(q.groupPlans([one], 'depart', selected)[0].trip, one);
+  assert.equal(q.groupPlans([], 'depart').length, 0);
+  for (const other of [
+    change({ line: 'other' }),
+    change({ mode: 2 }),
+    change({ head: 'opposite' }),
+    change({ agency: 'other' }),
+    change({}, { ...one.legs[1].board, id: 'other' }),
+    { ...one, reach: one.reach + 60 },
+    { ...one, leave: one.leave + 60 },
+    { ...one, leave: one.leave + 86400, reach: one.reach + 86400 },
+  ])
+    assert.equal(q.groupPlans([one, other], 'depart').length, 2);
+  const quick = { ...one, reach: one.reach - 60 },
+    late = { ...one, leave: one.leave + 60 };
+  assert.deepEqual(
+    q.groupPlans([late, one, quick], 'depart').map((g) => g.trip),
+    [quick, one, late],
+  );
+  assert.equal(q.groupPlans([late, one, quick], 'latest')[0].trip, late);
+});

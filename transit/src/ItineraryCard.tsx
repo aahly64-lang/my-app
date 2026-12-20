@@ -10,6 +10,8 @@ type Point = q.Platform & { current?: boolean };
 type Props = {
   trip: q.Itinerary;
   planned?: q.PlannedTrip;
+  alternatives?: q.PlannedTrip[];
+  selectSchedule?: (p: q.PlannedTrip) => void;
   tools?: React.ReactNode;
   from: q.Stop;
   to: q.Stop;
@@ -209,10 +211,66 @@ function RideRow({ leg, open, time }: { leg: q.RailLeg; open: (r: q.Ride) => voi
   );
 }
 
-export function ItineraryCard({ trip, from, to, time, open, useStops, planned, tools }: Props) {
+function timeChoices(options: q.PlannedTrip[], time: number, dark: boolean) {
+  const first = options[0];
+  const changed = first.legs.flatMap((leg, index) => {
+    const departs = options.some((p) => p.legs[index].ride.depart !== leg.ride.depart);
+    const arrives = options.some((p) => p.legs[index].arrive !== leg.arrive);
+    return departs || arrives ? [{ index, departs, arrives }] : [];
+  });
+  const single = changed.length === 1 ? changed[0] : undefined;
+  const ride = single && first.legs[single.index].ride;
+  const modeName = ride && mode(ride, dark).name;
+  const title =
+    modeName === 'רכבת קלה'
+      ? 'לרכבת הקלה'
+      : modeName === 'רכבת'
+        ? 'לרכבת'
+        : ride
+          ? 'לקו ' + ride.line
+          : 'להחלפה';
+  const primary = (p: q.PlannedTrip) =>
+    changed.map(({ index, departs }) => {
+      const leg = p.legs[index];
+      return q.clock(departs ? leg.ride.depart : leg.arrive, time);
+    });
+  const labels = options.map(primary);
+  const full = new Set(labels.map((v) => v.join('|'))).size < options.length;
+  return {
+    title: options.length + ' אפשרויות ' + title,
+    items: options.map((p, i) => ({
+      trip: p,
+      label: changed
+        .map(({ index, departs, arrives }, j) => {
+          const leg = p.legs[index];
+          const prefix = single ? '' : 'קו ' + leg.ride.line + ' · ';
+          const suffix = full && departs && arrives ? ' עד ' + q.clock(leg.arrive, time) : '';
+          return prefix + (departs ? '' : 'ירידה ') + labels[i][j] + suffix;
+        })
+        .join('  /  '),
+    })),
+  };
+}
+
+export function ItineraryCard({
+  trip,
+  from,
+  to,
+  time,
+  open,
+  useStops,
+  planned,
+  tools,
+  alternatives,
+  selectSchedule,
+}: Props) {
   const s = useThemedStyles(styles),
     c = useTheme();
   const [expanded, set] = useState(false);
+  const choices =
+    alternatives && alternatives.length > 1 && selectSchedule
+      ? timeChoices(alternatives, time, c.dark)
+      : undefined;
   const first = trip.legs[0],
     last = trip.legs[trip.legs.length - 1];
   const startWalk = first.board.id !== from.id,
@@ -250,7 +308,9 @@ export function ItineraryCard({ trip, from, to, time, open, useStops, planned, t
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded }}
-        accessibilityLabel={['יציאה ' + leave, 'הגעה ' + reach, ...names, extra].join(', ')}
+        accessibilityLabel={['יציאה ' + leave, 'הגעה ' + reach, ...names, extra, choices?.title]
+          .filter(Boolean)
+          .join(', ')}
         accessibilityHint={expanded ? 'סגירת פרטי הנסיעה' : 'פתיחת פרטי הנסיעה'}
         onPress={() => set(!expanded)}
         style={({ pressed }) => [s.journeyToggle, pressed && s.pressed]}
@@ -310,9 +370,35 @@ export function ItineraryCard({ trip, from, to, time, open, useStops, planned, t
                 : ''}
           </Text>
         )}
+        {choices && (
+          <View style={s.strip}>
+            <Feather name="clock" size={14} color={c.accentText} />
+            <Text style={s.highlight}>{choices.title}</Text>
+          </View>
+        )}
       </Pressable>
       {expanded && (
         <View style={s.timeline}>
+          {choices && selectSchedule && (
+            <View style={[s.wrap, { marginBottom: 12 }]}>
+              {choices.items.map(({ trip: choice, label }) => {
+                const selected = choice.key === trip.key;
+                return (
+                  <Pressable
+                    key={choice.key}
+                    accessibilityRole="button"
+                    accessibilityLabel={'בחירת חלופה · ' + label}
+                    accessibilityState={{ selected }}
+                    style={({ pressed }) => [s.timingChoice, selected && s.active, pressed && s.pressed]}
+                    onPress={() => selectSchedule(choice)}
+                  >
+                    {selected && <Feather name="check" size={15} color={c.onAccent} />}
+                    <Text style={[s.timingLabel, selected && s.activeLabel]}>{label}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          )}
           {(startWalk || endWalk) && (
             <Text style={[s.small, { marginBottom: 8 }]}>
               {planned

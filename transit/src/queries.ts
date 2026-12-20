@@ -1428,6 +1428,54 @@ export function rankPlans(rows: PlannedTrip[], order: PlanOrder) {
       b.leave - a.leave,
   );
 }
+// A card represents the same door times and route. Keep concrete, valid trips
+// inside it: never construct a connection by mixing legs from different runs.
+export type PlanGroup = { key: string; trip: PlannedTrip; options: PlannedTrip[] };
+export function groupPlans(
+  rows: PlannedTrip[],
+  order: PlanOrder,
+  selections?: ReadonlyMap<string, string>,
+): PlanGroup[] {
+  const groups = new Map<string, Map<string, PlannedTrip>>();
+  for (const p of rows) {
+    const key = JSON.stringify([
+      p.leave,
+      p.reach,
+      p.depart,
+      p.arrive,
+      p.legs.map(({ ride: r, board, alight }) => [r.mode, r.agency, r.line, r.head, board.id, alight.id]),
+      p.walkParts,
+      p.estimated,
+      [...p.legs.map((l) => l.before), p.finish].map(
+        (w) => w && [w.meters, w.minutes, w.stairs, w.offset, w.plaza],
+      ),
+    ]);
+    let times = groups.get(key);
+    if (!times) {
+      times = new Map();
+      groups.set(key, times);
+    }
+    // Importers can supply several IDs for the same scheduled service.
+    const schedule = JSON.stringify(p.legs.map((l) => [l.ride.depart, l.arrive]));
+    if (!times.has(schedule)) times.set(schedule, p);
+  }
+  const cards = new Map<PlannedTrip, PlanGroup>();
+  for (const [key, times] of groups) {
+    const options = [...times.values()].sort((a, b) =>
+      a.legs.reduce(
+        (diff, l, i) => diff || l.ride.depart - b.legs[i].ride.depart || l.arrive - b.legs[i].arrive,
+        0,
+      ),
+    );
+    const selected = selections?.get(key);
+    const trip =
+      options.find((p) => p.key === selected) ??
+      (order === 'slack' ? rankPlans(options, order)[0] : options[0]);
+    cards.set(trip, { key, trip, options });
+  }
+  return rankPlans([...cards.keys()], order).map((p) => cards.get(p)!);
+}
+
 export function searchStart(meta: Schedule, at: number, arriveBy = false) {
   if (!inRange(meta, at)) throw RangeError('Out of schedule range');
   if (!arriveBy) return at;

@@ -1303,3 +1303,87 @@ test('New trip remains above the scroll area and clears the whole search without
   await until('נסיעה ישירה');
   assert.ok(tripCards().length > 0);
 });
+
+test('GPS origin: chronological door times, one card for three tram departures, correct active leg and reminders', async (t) => {
+  const d = new DatabaseSync('israel.db', { readOnly: true });
+  const db = { getAllAsync: async (sql, ...args) => d.prepare(sql).all(...args) };
+  const previous = Date.now;
+  Date.now = () => Date.parse('2026-12-20T08:26:00+02:00');
+  const geo = stubs['expo-location'], saved = { ...geo };
+  const priorAllowed = gpsAllowed;
+  gpsAllowed = true;
+  const stop = d.prepare("SELECT lat,lon FROM stops WHERE code='61467' LIMIT 1").get();
+  geo.getForegroundPermissionsAsync = async () => ({ granted: true });
+  geo.getCurrentPositionAsync = async () => ({
+    coords: { latitude: stop.lat + 0.0008, longitude: stop.lon, accuracy: 8 },
+    timestamp: Date.now(),
+  });
+  geo.reverseGeocodeAsync = async () => [];
+  const Pane = load(path.resolve('transit/src/TransitPane.tsx')).default;
+  const savedReminders = new Map(reminders);
+  let tree;
+  t.after(() => {
+    if (tree) act(() => tree.unmount());
+    Date.now = previous;
+    gpsAllowed = priorAllowed;
+    Object.assign(geo, saved);
+    if (!saved.getForegroundPermissionsAsync) delete geo.getForegroundPermissionsAsync;
+    reminders.clear();
+    savedReminders.forEach((v, k) => reminders.set(k, v));
+    d.close();
+  });
+  const content = (e) => typeof e === 'string' ? e : e.children.map(content).join('');
+  const buttons = () => tree.root.findAllByType('Pressable');
+  const cards = () => buttons().filter((e) => e.props.accessibilityLabel?.startsWith('יציאה '));
+  const until = async (fn, msg) => {
+    for (let i = 0; i < 100; i++) {
+      if (fn()) return;
+      await act(async () => delay(25));
+    }
+    assert.fail(msg + ': ' + content(tree.root).slice(0, 700));
+  };
+  const tap = async (label) => {
+    const el = () => buttons().find((e) => e.props.accessibilityLabel === label || content(e) === label)
+      ?? buttons().find((e) => content(e).includes(label));
+    await until(el, label);
+    await act(async () => { await el().props.onPress(); });
+  };
+  await act(async () => { tree = create(React.createElement(Pane, { db })); });
+  await tap('מסלול');
+  await tap('המיקום שלי');
+  await act(async () => tree.root.findByType('TextInput').props.onChangeText('57919'));
+  await tap('תחנה 57919');
+  await until(() => cards().length, 'results');
+  const labels = () => cards().map((e) => e.props.accessibilityLabel);
+  assert.match(labels()[0], /^יציאה 08:38, הגעה 12:12, קו 141, רכבת קלה 1, קו 953/);
+  assert.match(labels()[1], /^יציאה 08:38, הגעה 12:33, קו 141, רכבת 728/);
+  assert.match(labels()[2], /^יציאה 09:08, הגעה 12:12, קו 140/);
+  assert.equal(labels().filter((v) => v.startsWith('יציאה 08:38, הגעה 12:12')).length, 1);
+  const count = Number(content(tree.root).match(/(\d+) מסלולים · יציאות/)[1]);
+  assert.equal(count, 33);
+  while (cards().length < count) await tap('עוד מסלולים');
+  assert.equal(cards().length, count);
+  assert.ok(labels().every((v, i, all) => !i || v.slice(6, 11) >= all[i - 1].slice(6, 11)));
+  await tap('3 אפשרויות לרכבת הקלה');
+  assert.deepEqual(buttons().map((e) => e.props.accessibilityLabel).filter((v) => v?.startsWith('בחירת חלופה')),
+    ['בחירת חלופה · 09:32', 'בחירת חלופה · 09:38', 'בחירת חלופה · 09:44']);
+  await tap('בחירת חלופה · 09:44');
+  assert.ok(labels()[0].includes('רכבת ב־09:44'));
+  assert.ok(content(tree.root).includes('כ־19 דק׳ אחרי הליכה'));
+  await tap('תזכורות יציאה וירידה');
+  assert.ok([...reminders.values()].some((n) => n.content?.body.includes('ירידה ב־10:19')));
+  await tap('זמני נסיעה · רכבת קלה 1');
+  await until(() => content(tree.root).includes('10:19'), 'chosen train timetable');
+  await tap('חזרה');
+  await until(() => labels()[0]?.includes('רכבת ב־09:44'), 'chosen departure retained');
+  await tap('מיון מסלולים');
+  await tap('הגעה מוקדמת');
+  assert.match(labels()[0], /^יציאה 09:08, הגעה 12:12/);
+  await tap('מיון מסלולים');
+  await tap('שעת יציאה');
+  assert.match(labels()[0], /^יציאה 08:38, הגעה 12:12/);
+  await tap('סינון מסלולים');
+  await tap('20 דק׳ לפחות');
+  await until(() => labels()[0]?.includes('רכבת ב־09:38'), 'only feasible connection');
+  assert.ok(!labels()[0].includes('אפשרויות לרכבת'));
+});
