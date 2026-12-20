@@ -458,7 +458,9 @@ function TripResults({
   update,
   startTrip,
   returnTrip,
+  newTrip,
 }: {
+  newTrip: () => void;
   namedFrom: Stop;
   namedTo: Stop;
   prefs: q.Choices;
@@ -544,6 +546,16 @@ function TripResults({
           <Feather name="bar-chart-2" size={15} color={c.text} />
           <Text style={s.toolText}>{q.planOrders[order]}</Text>
           <Feather name="chevron-down" size={14} color={c.muted} />
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="נסיעה חדשה"
+          accessibilityHint="מנקה את המסלול והשעה, ושומר על הנסיעות השמורות"
+          onPress={newTrip}
+          style={({ pressed }) => [s.tool, { backgroundColor: c.accent, borderColor: c.accent, paddingHorizontal: 8 }, pressed && s.pressed]}
+        >
+          <Feather name="plus" size={15} color={c.onAccent} />
+          <Text style={[s.toolText, { color: c.onAccent, fontSize: 13 }]}>נסיעה חדשה</Text>
         </Pressable>
       </View>
       {menu === 'order' && (
@@ -1797,6 +1809,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
                   </View>
                 ) : (
                   <TripResults
+                    newTrip={newTrip}
                     key={positionVersion}
                     chosen={fixed}
                     prefs={prefs}
@@ -1861,21 +1874,6 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
   );
   return (
     <View style={s.page}>
-      {plan && (
-        <View style={s.newTripBar}>
-          <Text style={[s.title, { flex: 1 }]}>תכנון מסלול</Text>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="נסיעה חדשה"
-            accessibilityHint="מנקה את המסלול והשעה, ושומר על הנסיעות השמורות"
-            onPress={newTrip}
-            style={({ pressed }) => [s.newTripButton, pressed && s.pressed]}
-          >
-            <Feather name="plus" size={21} color={c.onAccent} />
-            <Text style={s.newTripLabel}>נסיעה חדשה</Text>
-          </Pressable>
-        </View>
-      )}
       {body}
     </View>
   );
