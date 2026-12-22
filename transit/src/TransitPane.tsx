@@ -35,9 +35,12 @@ import {
   liveWindow,
   matchRides,
   maxLate,
+  missingRides,
+  missingText,
   nextDepartures,
   rideRoutes,
   stationRows,
+  type StationRow,
   stopsText,
 } from './Live';
 
@@ -139,6 +142,7 @@ function Row({
   icon,
   trail,
   live,
+  notice,
 }: {
   title: string;
   sub: string;
@@ -147,6 +151,7 @@ function Row({
   icon?: Icon;
   trail?: string;
   live?: string;
+  notice?: string;
 }) {
   const s = useThemedStyles(styles),
     c = useTheme();
@@ -167,6 +172,7 @@ function Row({
         <Text style={s.title}>{title}</Text>
         {!!live && <Text style={s.live}>{live}</Text>}
         <Text style={s.detail}>{sub}</Text>
+        {!!notice && <Text style={s.notice}>{notice}</Text>}
       </View>
       {!!trail && <Text style={[s.time, !!live && s.liveTime]}>{trail}</Text>}
       <Feather name="chevron-left" size={18} color={c.muted} />
@@ -448,7 +454,7 @@ function Departures({
     0,
     true,
   );
-  const rows = merged.value ?? result.value?.map((ride) => ({ ride, live: undefined }));
+  const rows = merged.value ?? result.value?.map((ride): StationRow => ({ ride }));
   return (
     <View style={s.section}>
       <Text style={s.heading}>{now ? 'הגעות לתחנה' : 'יציאות מתוכננות'}</Text>
@@ -463,7 +469,7 @@ function Departures({
       />
       {!!rows?.length && (
         <View style={s.card}>
-          {rows.map(({ ride: r, live }) => {
+          {rows.map(({ ride: r, live, missing }) => {
             if (live) {
               const wait = q.scheduledWait(live.eta, time) || 'בדקה זו';
               return (
@@ -494,6 +500,7 @@ function Departures({
                 sub={[agencyName(r), wait, arrival !== departure && 'יציאה ' + departure].filter(Boolean).join(' · ')}
                 badge={serviceName(r)}
                 trail={arrival}
+                notice={missing === undefined ? undefined : missingText(missing, time)}
                 onPress={() => open(r)}
               />
             );
@@ -630,12 +637,19 @@ function TripResults({
   const { board, error: liveError } = useLive(lines?.routes ?? [], nowSearch && active);
   const liveVersion = React.useMemo(() => ({}), [board, lines]);
   const matched = useRead(
-    async () => (board && lines ? matchRides(db, board, lines.rides, q.now()) : undefined),
+    async () => {
+      if (!board || !lines) return;
+      const now = q.now();
+      return {
+        calls: await matchRides(db, board, lines.rides, now),
+        missing: await missingRides(db, board, lines.rides, now),
+      };
+    },
     [db, nowSearch, liveVersion],
     0,
     true,
   ).value;
-  const live = nowSearch ? matched : undefined;
+  const live = nowSearch ? matched?.calls : undefined;
   const hasRail = rows.some(({ trip }) => trip.legs.some((l) => q.isTrain(l.ride)));
   const end = q.clock(time + q.departureWindow, time);
   return (
@@ -801,6 +815,7 @@ function TripResults({
           useStops={useStops}
           planned={trip}
           live={live}
+          missing={nowSearch ? matched?.missing : undefined}
           departures={nextDepartures(
             lines?.byCard.get(key) ?? [],
             live,

@@ -1498,6 +1498,40 @@ test('Estimated arrival: delay, pace, early, passed, waiting and unusable report
   ]);
   assert.deepEqual(live.nextDepartures(rides, known, now, now + 60).map((d) => [d.at - now, d.live]), [[120, true], [600, false], [1200, false]]);
   assert.equal(live.nextDepartures(rides, known, now, now + 180)[0].at, now + 60 + 540, 'a live bus that cannot be reached');
+  // A bus that should have left and is not reported.
+  const absent = async (started, rows, mode = 3) =>
+    [...(await live.missingRides({ getAllAsync: async (sql) => (/visits/.test(sql) ? calls : [{ route: '9', mode }]) },
+      live.parseBuses(['1', ...rows].join(';')), [{ trip: 't', seq: 8, depart: now - started + 1260, pattern: 1 }], now)).values()];
+  const report = (origin) => ['9', origin, now, 3, 32.02, 34.8].join();
+  assert.deepEqual(await absent(600, []), [now - 600], 'nothing reported');
+  assert.deepEqual(await absent(300, []), [], 'too early to tell');
+  assert.deepEqual(await absent(600, [report(now - 600)]), [], 'reported');
+  assert.deepEqual(await absent(600, [report(now - 300)]), [], 'left five minutes late under another time');
+  assert.deepEqual(await absent(600, [report(now - 2400)]), [now - 600], 'only an earlier trip');
+  assert.deepEqual(await absent(600, [], 0), [], 'trams do not report');
+  assert.deepEqual(await absent(1700, []), [], 'the trip is over');
+  assert.match(live.missingText(now - 600, now), /^עוד לא רואים אוטובוס בדרך/);
+  assert.match(live.missingText(now - 2400, now), /^לא מתקבל מיקום/);
+
+  const { tripFare, fareText } = load(path.resolve('transit/src/Fares.ts'));
+  // One degree of latitude is about 111 km.
+  const leg = (mode, from, to, depart = now) => ({ ride: { mode, depart }, board: { lat: from, lon: 35 }, alight: { lat: to, lon: 35 } });
+  const cost = (...legs) => tripFare(legs)?.price;
+  assert.equal(cost(leg(3, 32, 32.1)), 8);
+  assert.equal(cost(leg(3, 32, 32.2)), 14.5);
+  assert.equal(cost(leg(3, 32, 32.9)), 19);
+  assert.equal(cost(leg(3, 32, 29.6)), 74, 'Eilat');
+  assert.equal(cost(leg(2, 32, 32.1)), 11.5);
+  assert.equal(cost(leg(2, 32, 32.2), leg(2, 32.2, 32.5)), 27, 'a change of trains is one ride');
+  assert.equal(cost(leg(3, 32, 32.1), leg(0, 32.1, 32.2, now + 5400)), 8, 'free transfer');
+  assert.equal(cost(leg(3, 32, 32.1), leg(3, 32.1, 32.2, now + 5401)), 16, 'after ninety minutes');
+  assert.equal(cost(leg(3, 32, 32.1), leg(2, 32.1, 32.2), leg(3, 32.2, 32.3, now + 3600)), 19.5, 'a train between two buses');
+  assert.equal(cost(leg(3, 32, 32.1), leg(3, 32.1, 32.4)), 22.5, 'a long ride is paid by itself');
+  assert.equal(cost(leg(5, 32, 32.1)), undefined, 'cable car');
+  assert.equal(cost(leg(3, 32, 32.1), leg(715, 32.1, 32.2)), undefined);
+  assert.equal(fareText({ price: 14.5 }), '₪14.5');
+  assert.equal(tripFare([leg(3, 32, 32.1, Date.parse('2027-01-24T12:00:00+02:00') / 1000)]).dated, false);
+  assert.equal(tripFare([leg(3, 32, 32.1, Date.parse('2027-01-25T06:00:00+02:00') / 1000)]).dated, true);
   assert.equal(live.delayText(now + 240, now), 'איחור 4 דק׳');
   assert.equal(live.delayText(now - 120, now), 'מקדים ב־2 דק׳');
   assert.equal(live.delayText(now + 20, now), 'בזמן');
@@ -1582,6 +1616,14 @@ test('Search opens at the top; live times, late and passed buses on the stop boa
   assert.ok(!stationRows.some((r) => r.ride.trip === passed.trip && r.ride.seq === passed.seq), 'a bus that already passed is not offered');
   assert.equal(stationRows.length, upcoming.length, 'one late bus is added and one passed bus removed');
 
+  // The bus that was on its way stops reporting.
+  assert.ok(!content(tree.root).includes('עוד לא רואים אוטובוס'));
+  buses = [missed, ahead];
+  await tap('חיפוש');
+  await type('61467');
+  await tap('תחנה 61467');
+  await until(() => buttons().some((e) => /עוד לא רואים אוטובוס בדרך\. היה אמור לצאת מתחנת המוצא ב־\d\d:\d\d/.test(content(e))), 'missing bus');
+
   // The destination editor is the first visible thing on the page.
   await tap('מסלול מכאן');
   const hidden = (e) => {
@@ -1610,7 +1652,9 @@ test('Search opens at the top; live times, late and passed buses on the stop boa
   const board = content(card().findByProps({ testID: 'next-departures' }));
   assert.match(board, /^יוצא בעוד \d+ דק׳, \d\d:\d\d, \d\d:\d\d מתחנת /);
   assert.ok(Math.abs(Number(board.match(/בעוד (\d+)/)[1]) - (eta - at) / 60) <= 1.1, board);
+  assert.match(content(card().findByProps({ testID: 'fare' })), /^₪(8|14\.5|19)$/);
   await act(async () => card().props.onPress());
+  assert.ok(content(tree.root).includes('נסיעה בודדת לפי מרחק, לפני הנחות'));
   const chips = () => buttons().filter((e) => e.props.accessibilityLabel?.startsWith('בחירת חלופה')).length;
   assert.equal(chips(), 6);
   await act(async () => buttons().find((e) => /^כל \d+ המועדים$/.test(content(e))).props.onPress());

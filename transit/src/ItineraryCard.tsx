@@ -5,13 +5,15 @@ import Icon from '@expo/vector-icons/MaterialCommunityIcons';
 import { useTheme, useThemedStyles } from '../../src/theme';
 import { styles } from './styles';
 import * as q from './queries';
-import { delayText, liveKey, stopsText, type Departure, type LiveCall } from './Live';
+import { fareText, faresUntil, tripFare } from './Fares';
+import { delayText, liveKey, missingText, stopsText, type Departure, type LiveCall } from './Live';
 
 type Point = q.Platform & { current?: boolean };
 type Props = {
   trip: q.Itinerary;
   planned?: q.PlannedTrip;
   live?: ReadonlyMap<string, LiveCall>;
+  missing?: ReadonlyMap<string, number>;
   departures?: Departure[];
   showWait?: boolean;
   alternatives?: q.PlannedTrip[];
@@ -284,6 +286,7 @@ export function ItineraryCard({
   useStops,
   planned,
   live,
+  missing,
   departures,
   showWait,
   tools,
@@ -329,6 +332,14 @@ export function ItineraryCard({
   const boardTimes = trip.legs.map((leg) => q.clock(leg.ride.depart, time));
   const calls = trip.legs.map((leg) => live?.get(liveKey(leg.ride)));
   const firstCall = calls[0];
+  const fare = tripFare(trip.legs);
+  const price = fare && (fare.dated ? 'מ־' : '') + fareText(fare);
+  const absent = trip.legs.flatMap((leg) => {
+    const origin = missing?.get(liveKey(leg.ride));
+    return origin === undefined
+      ? []
+      : [(trip.legs.length > 1 ? 'קו ' + leg.ride.line + ': ' : '') + missingText(origin, time)];
+  });
   const liveSummary = calls
     .map((call, i) =>
       call
@@ -356,7 +367,7 @@ export function ItineraryCard({
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded }}
-        accessibilityLabel={['יציאה ' + leave, 'הגעה ' + reach, ...names, nextText, extra, 'עלייה לפי הלוח ' + schedule, liveSummary, choices?.title]
+        accessibilityLabel={['יציאה ' + leave, 'הגעה ' + reach, ...names, nextText, extra, 'עלייה לפי הלוח ' + schedule, liveSummary, ...absent, price && 'מחיר ' + price, choices?.title]
           .filter(Boolean)
           .join(', ')}
         accessibilityHint={expanded ? 'סגירת פרטי הנסיעה' : 'פתיחת פרטי הנסיעה'}
@@ -419,7 +430,19 @@ export function ItineraryCard({
             מתחנת {first.board.name}
           </Text>
         )}
-        <Text style={s.metaLine}>{extra}</Text>
+        {absent.map((text) => (
+          <Text key={text} testID="missing-bus" style={s.notice}>
+            {text}
+          </Text>
+        ))}
+        <View style={s.between}>
+          <Text style={[s.metaLine, { flexShrink: 1 }]}>{extra}</Text>
+          {!!price && (
+            <Text testID="fare" style={s.fare}>
+              {price}
+            </Text>
+          )}
+        </View>
         {planned && (startWalk || endWalk) && (
           <Text style={s.small}>
             {from.current && startWalk
@@ -551,6 +574,16 @@ export function ItineraryCard({
             />
           )}
           {endWalk && planned && <Text style={s.highlight}>הגעה משוערת ליעד · {reach}</Text>}
+          {fare ? (
+            <Text style={s.small}>
+              מחיר משוער {price} · נסיעה בודדת לפי מרחק, לפני הנחות ובלי חופשי יומי או חודשי.
+              {fare.dated
+                ? ' המחירים היו אמורים להתעדכן ב־' + faresUntil.split('-').reverse().join('/') + ', ייתכן שהמחיר גבוה יותר.'
+                : ''}
+            </Text>
+          ) : (
+            <Text style={s.small}>אין לי מחיר לאחת הנסיעות במסלול הזה.</Text>
+          )}
           {tools}
           {canAdopt && (
             <Pressable

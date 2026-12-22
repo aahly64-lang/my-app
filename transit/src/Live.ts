@@ -147,7 +147,38 @@ export async function matchRides(db: q.Reader, board: Board, rides: q.Ride[], no
   }
   return found;
 }
-export type StationRow = { ride: q.Ride & { atStop: number }; live?: LiveCall };
+const missingAfter = 6 * 60; // In six minutes nearly every bus that left has reported.
+/**
+ * Rides whose bus should have left the first stop already but is not reported at all, with the
+ * planned departure from that stop. Reports also drop out in the middle of a trip, so a missing
+ * report means less the longer the trip should have been running. See missingText.
+ */
+export async function missingRides(db: q.Reader, board: Board, rides: q.Ride[], now: number) {
+  const found = new Map<string, number>();
+  const known = await Promise.all(rides.map((r) => profile(db, r.pattern)));
+  const origins = rides.map((ride, i) => ride.depart - (known[i].calls.find((c) => c.seq === ride.seq)?.dep ?? NaN));
+  const isPlanned = (bus: Bus) =>
+    rides.some((_, i) => known[i].route === bus.route && Math.abs(bus.origin - origins[i]) <= sameTrip);
+  rides.forEach((ride, i) => {
+    const { route, mode, calls } = known[i],
+      origin = origins[i];
+    // Trams, trains and service taxis do not report reliably.
+    if (mode !== 3 || !(now - origin >= missingAfter) || now >= origin + calls[calls.length - 1].arr) return;
+    // A bus that left at another time than planned may be this one.
+    const other = (board.get(route) ?? []).some((bus) => {
+      const gap = Math.abs(bus.origin - origin);
+      return gap <= sameTrip || (gap <= 600 && !isPlanned(bus));
+    });
+    if (!other) found.set(liveKey(ride), origin);
+  });
+  return found;
+}
+export const missingText = (origin: number, now: number) =>
+  now - origin <= 30 * 60
+    ? 'עוד לא רואים אוטובוס בדרך. היה אמור לצאת מתחנת המוצא ב־' + q.clock(origin, now)
+    : 'לא מתקבל מיקום מהאוטובוס הזה. ייתכן שלא יצא.';
+
+export type StationRow = { ride: q.Ride & { atStop: number }; live?: LiveCall; missing?: number };
 // Late buses are no longer among the upcoming timetable rows, so each active route is also read
 // ninety minutes back.
 export async function stationRows(
@@ -165,10 +196,11 @@ export async function stationRows(
   ).flat();
   const rides = new Map([...active, ...scheduled].map((r) => [liveKey(r), r]));
   const calls = await matchRides(db, board, [...rides.values()], now);
+  const missing = await missingRides(db, board, [...rides.values()], now);
   const planned = new Set(scheduled.map(liveKey));
   const at = (r: StationRow) => r.live?.eta ?? r.ride.atStop;
   return [...rides]
-    .map(([key, ride]) => ({ ride, live: calls.get(key), planned: planned.has(key) }))
+    .map(([key, ride]) => ({ ride, live: calls.get(key), missing: missing.get(key), planned: planned.has(key) }))
     .filter((r) => (r.live ? !r.live.gone : r.planned))
     .sort((a, b) => at(a) - at(b));
 }

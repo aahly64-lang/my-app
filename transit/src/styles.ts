@@ -324,6 +324,16 @@ export const styles = (c: Palette) =>
     nextTime: { fontWeight: '700', color: c.text },
     liveTime: { color: c.success },
     warning: { color: c.warnText, backgroundColor: c.warnBg, fontSize: 14, padding: 12, borderRadius: 14 },
+    notice: {
+      color: c.warnText,
+      backgroundColor: c.warnBg,
+      fontSize: 13,
+      lineHeight: 19,
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      borderRadius: 10,
+    },
+    fare: { fontSize: 14, fontWeight: '700', color: c.text },
     loader: { paddingVertical: 14 },
     footer: { color: c.muted, fontSize: 12, lineHeight: 18, textAlign: 'center', marginTop: 10 },
   });
