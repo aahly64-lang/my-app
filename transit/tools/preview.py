@@ -1,20 +1,13 @@
 """Create a standalone, disposable Expo project without modifying the parent app."""
-import hashlib
-from address_index import create as create_addresses, SHA256 as ADDRESS_TAG
+from data import build
 import json
 import os
-from enrich import enrich
-from geometry import enrich_geometry, enrich_walk_geometry, enrich_rail_geometry
-import sqlite3
 from mobile_schema import write_java
 import shutil
 from pathlib import Path
 from tempfile import mkdtemp
 
 root = Path(__file__).resolve().parents[1]
-db = root/'.cache/israel.db'
-if not db.is_file():
-    raise SystemExit('Run python3 transit/tools/build.py first')
 dest = Path(mkdtemp(prefix='board-transit-'))
 for name in ['app.json','index.js','metro.config.js','package.json','withUpdates.js']:
     shutil.copyfile(root/'preview'/name, dest/name)
@@ -32,18 +25,10 @@ write_java(dest/'native/Schema.java')
 shutil.copyfile(root.parent/'tsconfig.json',dest/'tsconfig.json')
 shutil.copyfile(root/'tests/screen.test.cjs',dest/'screen.test.cjs')
 (dest/'src').mkdir()
-for name in ['theme.ts','colorUtil.ts']:
+for name in ['theme.ts','colorUtil.ts','perf.tsx']:
     shutil.copyfile(root.parent/'src'/name, dest/'src'/name)
 shutil.copytree(root/'src', dest/'transit/src')
-shutil.copyfile(db,dest/'israel.db')
-enrich(dest/'israel.db')
-with sqlite3.connect(dest/'israel.db') as d:
-    enrich_geometry(d, root/'tests/fixtures/geometry-20261217.tsv.xz')
-    enrich_walk_geometry(d,root/'tests/fixtures/walk-geometry-20261217.tsv.xz')
-    enrich_rail_geometry(d,root/'tests/fixtures/rail-geometry-20261217.tsv.xz')
-with (dest/'israel.db').open('rb') as f:
-    tag = hashlib.file_digest(f,'sha256').hexdigest()[:16]
+tag, address_tag = build(dest)
 (dest/'db-name.js').write_text(f"export default 'schedule-{tag}.db';\n")
-create_addresses(dest/'addresses.db')
-(dest/'address-name.js').write_text(f"export default 'addresses-{ADDRESS_TAG[:16]}.db';\n")
+(dest/'address-name.js').write_text(f"export default 'addresses-{address_tag}.db';\n")
 print(dest)

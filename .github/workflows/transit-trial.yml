@@ -1,0 +1,108 @@
+name: Trial copy with transit
+# A separate app (com.avi.personalboard.trial) from the feature branch. It never touches the real app's releases.
+on:
+  push:
+    branches: ['feature/transit-in-app']
+    paths: ['.github/workflows/transit-trial.yml', 'app.json']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: transit-trial
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Transit importer, search and screens
+        run: |
+          python3 transit/tests/test_import.py
+          python3 transit/tests/test_import.py --fixture
+          PREVIEW=$(python3 transit/tools/preview.py)
+          CHECK_MOT=1 node --test transit/tests/queries.test.mjs
+          cd "$PREVIEW"
+          npm install --ignore-scripts --no-fund --no-audit
+          npm run check
+          npm test
+
+  build:
+    needs: tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      TAG: app-trial-${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Icons, timetable and trial identity
+        run: |
+          pip install pillow
+          python scripts/gen-icons.py
+          python transit/tools/bundle.py
+          python scripts/trial-config.py
+      - run: npm install --no-audit --no-fund
+      - run: npx tsc --noEmit
+      - name: Generate Android project
+        run: npx expo prebuild --platform android --no-install
+        env:
+          CI: 1
+      - name: Build APK
+        working-directory: android
+        run: |
+          sed -i '/^org.gradle.jvmargs/d' gradle.properties
+          printf '\norg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8\n' >> gradle.properties
+          ./gradlew assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a,armeabi-v7a
+          cp app/build/outputs/apk/release/app-release.apk ../personal-board-trial.apk
+      - name: Check the package
+        run: |
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$tools/apksigner" verify --print-certs personal-board-trial.apk
+          "$tools/aapt" dump badging personal-board-trial.apk > badging.txt
+          grep -E "^package: name='com.avi.personalboard.trial' " badging.txt
+          "$tools/aapt" dump xmltree personal-board-trial.apk AndroidManifest.xml > manifest.txt
+          grep -q 'il.board.transit.TripService' manifest.txt
+          grep -q 'expo.modules.geoalarm.AlarmRingService' manifest.txt
+          python3 - <<'PY'
+          import sqlite3, zipfile
+          with zipfile.ZipFile('personal-board-trial.apk') as z:
+              assert z.testzip() is None
+              dbs = [n for n in z.namelist() if n.endswith('.db')]
+              assert len(dbs) == 2, dbs
+              for i, n in enumerate(dbs):
+                  open(f'{i}.db', 'wb').write(z.read(n))
+                  assert sqlite3.connect(f'{i}.db').execute('pragma quick_check').fetchone() == ('ok',)
+              dex = [z.read(n) for n in z.namelist() if n.endswith('.dex')]
+              for name in [b'il/board/transit/LiveFeed', b'il/board/transit/TripService', b'org/brotli/dec/BrotliInputStream']:
+                  assert any(name in d for d in dex), name
+              bundle = z.read('assets/index.android.bundle')
+              for phrase in ['🚌 תחבורה', '🧹 ניקוי', 'לאן נוסעים?']:
+                  assert phrase.encode('utf-16-le') in bundle, phrase
+          PY
+      - name: Publish a prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$TAG" personal-board-trial.apk --repo "$GITHUB_REPOSITORY" --prerelease --latest=false \
+            --title "Trial copy with transit · $TAG" \
+            --notes "A separate trial copy from commit $GITHUB_SHA. It installs beside the main app, starts empty and does not update it."

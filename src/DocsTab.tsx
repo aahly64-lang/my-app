@@ -51,6 +51,7 @@ import { OcrSuggestion, suggestFromText } from './ocrSuggest';
 import { AI_SETUP_MSG, AiDocSummary, aiAvailable, aiDocAsk, aiDocName, aiDocSummary, aiTranslate } from './aiTools';
 import DocPreview from './DocPreview';
 import CleanPane from './clean/CleanPane';
+import ToolsBar, { type ToolsSide } from './ToolsBar';
 import {
   DATE_FILTERS,
   DateFilter,
@@ -268,9 +269,12 @@ interface Props {
   active?: boolean;
   /** 1.51.0: long-press on the app icon → scan / personal file / show the ID card */
   shortcut?: { id: string; at: number } | null;
+  /** which side of the tools tab is shown (kept in ToolsTab) */
+  side: ToolsSide;
+  setSide: (side: ToolsSide) => void;
 }
 
-function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone, active = true, shortcut }: Props) {
+function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone, active = true, shortcut, side, setSide }: Props) {
   const c = useTheme();
   const styles = useThemedStyles(makeStyles);
   const [folders, setFolders] = useState<DocFolder[]>([]);
@@ -281,8 +285,9 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
   const [broken, setBroken] = useState(false);
   const [search, setSearch] = useState('');
   // 1.56.0: "🧹 ניקוי" side of the tab (phone + Gmail). Mounted on first visit, then kept (scan results stay).
-  const [cleanMode, setCleanMode] = useState(false);
+  const cleanMode = side === 'clean';
   const [cleanSeen, setCleanSeen] = useState(false);
+  if (cleanMode && !cleanSeen) setCleanSeen(true);
   const [results, setResults] = useState<DocEntry[] | null>(null);
   const [searching, setSearching] = useState(false);
   const [sortBy, setSortBy] = useState<'name' | 'date' | 'size' | 'manual'>('name');
@@ -802,7 +807,7 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
       if (shortcut.id === 'scan') scan();
       else if (shortcut.id === 'clean') {
         // 🧹 1.60.0: the cleaning widget on the home screen
-        setCleanMode(true);
+        setSide('clean');
         setCleanSeen(true);
       } else if (shortcut.id === 'personal') {
         setWho(ME);
@@ -3464,25 +3469,7 @@ function DocsTab({ dataVersion, notes, onAttachToNote, incoming, onIncomingDone,
     const showingSearch = search.trim().length >= 2;
     return (
       <View style={styles.flex1} ref={rootRef} collapsable={false} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
-        <View style={styles.modeBar}>
-          {(
-            [
-              [false, '📁 מסמכים'],
-              [true, '🧹 ניקוי'],
-            ] as [boolean, string][]
-          ).map(([k, label]) => (
-            <TouchableOpacity
-              key={label}
-              style={[styles.modeBtn, cleanMode === k && styles.modeBtnOn]}
-              onPress={() => {
-                setCleanMode(k);
-                if (k) setCleanSeen(true);
-              }}
-            >
-              <Text style={[styles.modeText, cleanMode === k && styles.chipTextOn]}>{label}</Text>
-            </TouchableOpacity>
-          ))}
-        </View>
+        <ToolsBar side={side} setSide={setSide} />
         {cleanSeen ? (
           <View style={cleanMode ? styles.flex1 : styles.hidden}>
             <CleanPane
@@ -3935,10 +3922,6 @@ const makeStyles = (c: Palette) => ({
   chipOn: { backgroundColor: c.accent, borderColor: c.accent },
   chipText: { fontSize: 13.5, color: c.text, fontWeight: '600' as const },
   chipTextOn: { color: c.onAccent, fontWeight: '800' as const },
-  modeBar: { flexDirection: 'row' as const, backgroundColor: c.subtle, borderRadius: 12, padding: 3, marginHorizontal: 16, marginTop: 10 },
-  modeBtn: { flex: 1, height: 38, borderRadius: 10, alignItems: 'center' as const, justifyContent: 'center' as const },
-  modeBtnOn: { backgroundColor: c.accent },
-  modeText: { fontSize: 15, color: c.text, fontWeight: '700' as const },
   hidden: { display: 'none' as const },
   viewToggle: { flexDirection: 'row' as const, backgroundColor: c.subtle, borderRadius: 10, padding: 3 },
   viewBtn: { width: 38, height: 32, borderRadius: 8, alignItems: 'center' as const, justifyContent: 'center' as const },

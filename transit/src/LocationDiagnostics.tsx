@@ -1,7 +1,8 @@
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
-import { AppState, Linking, Modal, Pressable, ScrollView, Text, View } from 'react-native';
+import { AppState, Linking, Pressable, ScrollView, Text, View } from 'react-native';
 import Feather from '@expo/vector-icons/Feather';
 import { useTheme, useThemedStyles } from '../../src/theme';
+import { PaneModal as Modal } from '../../src/perf';
 import { styles } from './styles';
 import { readGrant, readServices, type Grant } from './Position';
 import { listen, snapshot, steps, originNames } from './PositionLog';

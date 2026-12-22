@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { View, Text, StyleSheet, Modal, useWindowDimensions, Linking, Pressable } from 'react-native';
+import { View, Text, StyleSheet, useWindowDimensions, Linking, Pressable } from 'react-native';
 import MapView, { PROVIDER_GOOGLE, Marker, Polyline, Circle, LatLng } from 'react-native-maps';
 import { useThemedStyles } from '../../src/theme';
+import { PaneModal as Modal } from '../../src/perf';
 import { styles } from './styles';
 import { Button } from './Places';
 import { Point, Segment } from './Geometry';

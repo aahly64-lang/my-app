@@ -43,7 +43,7 @@ import { Pane, WhenOpen, markTabPress } from './src/perf';
 import TimerCard from './src/TimerCard';
 import { applyTimerShortcut, loadTimers, saveTimers } from './src/timers';
 import { DurationWheels } from './src/Wheels';
-import DocsTab from './src/DocsTab';
+import ToolsTab from './src/ToolsTab';
 import { runRules as runMailRules } from './src/clean/gmail';
 import DragGrid from './src/DragGrid';
 import { syncGeofences, MIN_RADIUS_M, quietSetup } from './src/geoTask';
@@ -108,6 +108,7 @@ async function gatherBackup(): Promise<BackupData> {
     coachPrefs: await loadCoachPrefs(),
     coachPosing: await loadPosing(),
     coachRehab: await loadRehab(),
+    transit: await loadTransit(),
     timers: await (async () => {
       const t = await loadTimers();
       return { favorites: t.favorites, settings: t.settings, history: t.history };
@@ -117,6 +118,7 @@ async function gatherBackup(): Promise<BackupData> {
 import { loadCoachPrefs, loadCoachSets, saveCoachPrefs, saveCoachSets } from './src/coach/store';
 import { loadPosing, savePosing } from './src/coach/posingStore';
 import { loadRehab, saveRehab } from './src/coach/rehabStore';
+import { cancelAllButTrips, loadTransit, restoreTransit } from './src/transitStore';
 import { useAppStyles } from './src/appStyles';
 import { loadPlans, savePlans } from './src/workoutPlan';
 import { ThemeContext, ThemeMode, paletteFor, useTheme } from './src/theme';
@@ -220,7 +222,7 @@ const TABS: [MainTab, string, string][] = [
   ['notes', 'file-text', 'פתקים'],
   ['workouts', 'dumbbell', 'כושר'],
   ['alarms', 'clock', 'שעונים'],
-  ['docs', 'folder', 'מסמכים'],
+  ['docs', 'tool', 'כלים'], // 1.65.0: documents, cleaning and transit
 ];
 
 /** The tab bar lights up the pressed tab at once; the page itself follows right after. */
@@ -1453,7 +1455,7 @@ function AppInner({
       `הגיבוי כולל ${data.notes.length} פתקים, ${data.tasks.length} משימות, ${groups.length} קבוצות שרירים, ${data.alarms.length} שעונים מעוררים ו-${data.areas.length} אזורים.\nהשחזור יחליף את כל המידע הנוכחי באפליקציה.`,
       'שחזר',
       async () => {
-        await Notifications.cancelAllScheduledNotificationsAsync().catch(() => {});
+        await cancelAllButTrips().catch(() => {});
         for (const id of scheduledRingIds()) cancelRing(id);
         const restoredNotes: StickyNote[] = [];
         for (const n of data.notes) {
@@ -1496,6 +1498,7 @@ function AppInner({
         if (data.coachPrefs) await saveCoachPrefs({ ...(await loadCoachPrefs()), ...data.coachPrefs });
         if (data.coachPosing) await savePosing({ ...(await loadPosing()), ...data.coachPosing });
         if (data.coachRehab) await saveRehab({ ...(await loadRehab()), ...data.coachRehab });
+        if (data.transit) await restoreTransit(data.transit).catch(() => {});
         await persistAreas(data.areas, data.areas.map((a) => a.id));
         setDataVersion((v) => v + 1);
         setSetupVisible(false);
@@ -1592,7 +1595,7 @@ function AppInner({
       ) : null}
       {visited.has('docs') ? (
         <Pane name="docs" active={activeTab === 'docs'}>
-          <DocsTab
+          <ToolsTab
             dataVersion={dataVersion}
             notes={docNotes}
             incoming={incomingFiles}

@@ -937,6 +937,15 @@ AI Studio נותן מאמצע 2026 מפתחות שמתחילים ב-"AQ." – 1.
 - 🛡️ תיקיות מוגנות (37, @avi_clean_protect_v1): לא מוצעות בשום מקום.
 - הקבצים נטענים אוטומטית בסוף הסריקה אם יש גישה לכל הקבצים.
 
+## גרסה 1.65.0 (22/12/2026) – 🚌 תחבורה בתוך האפליקציה – **עותק ניסיון בלבד, עוד לא ב-main** (אבי: "כן, להכין עותק ניסיון", "כן תכניס")
+ענף `feature/transit-in-app`. החיבור ל-main רק אחרי אישור נפרד של אבי.
+1. 🧰 הטאב "מסמכים" נקרא "כלים", ובו שלושה צדדים: 📁 מסמכים · 🧹 ניקוי · 🚌 תחבורה (src/ToolsTab.tsx, src/ToolsBar.tsx). התחבורה יושבת מחוץ ל-DocsTab כדי שנסיעה פעילה לא תיעלם כשפותחים תיקייה.
+2. src/TransitTab.tsx פותח את לוח הנסיעות ומציג את המסכים מ-transit/src (אותו קוד כמו גרסאות הבדיקה הנפרדות, 0.22.0). הסבר מלא: transit/docs/HANDOVER.md.
+3. 💾 הגיבוי כולל בית, עבודה, תחנות ומסלולים (src/transitStore.ts). שחזור לא מוחק תזכורות נסיעה (`board-travel-`).
+4. קבצים שנוצרים לפני בנייה ואינם במאגר: `python3 transit/tools/bundle.py` ← assets/transit, src/transitData.ts, Schema.java. צריך גם לפני tsc מקומי.
+5. `.github/workflows/transit-trial.yml` בונה עותק נפרד (`com.avi.personalboard.trial`, scripts/trial-config.py) ומפרסם prerelease `app-trial-N`. הוא לא נוגע ב-releases/latest.
+לא נבדק על טלפון.
+
 ## גרסה 1.64.0 (19/12/2026) – 🪟 מסך גדול גם כשהטלפון בשימוש (אבי: "תפתח כול מה שצריך")
 כוללת את 1.63.2 (ביטול הגיבוי מהמסך הגדול), שלא שוחררה לבד לאבי.
 - הרשאת "הצגה מעל אפליקציות אחרות" (SYSTEM_ALERT_WINDOW): שלב 4 חדש באשף האמינות (🪟, השלבים הידניים עכשיו 6–8), GeoAlarm.canDrawOverlays/openOverlaySettings.

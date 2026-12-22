@@ -152,7 +152,7 @@ export async function morningCleanLines(free: number, first: boolean, weekly: bo
   }
   if (weekly) {
     const st = await loadStats();
-    if ((st.junk ?? 0) > 300 * 1024 * 1024) out.push(`🧹 יש בערך ${(st.junk! / GB).toFixed(1)}GB לנקות בטלפון (📁 מסמכים ← 🧹 ניקוי)`);
+    if ((st.junk ?? 0) > 300 * 1024 * 1024) out.push(`🧹 יש בערך ${(st.junk! / GB).toFixed(1)}GB לנקות בטלפון (🧰 כלים ← 🧹 ניקוי)`);
   }
   return out;
 }

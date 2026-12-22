@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Modal,
   View,
   Text,
   ScrollView,
@@ -12,6 +11,7 @@ import {
 import MapView, { Circle, Marker, PROVIDER_GOOGLE, LatLng } from 'react-native-maps';
 import Feather from '@expo/vector-icons/Feather';
 import { useTheme, useThemedStyles } from '../../src/theme';
+import { PaneModal as Modal } from '../../src/perf';
 import { styles } from './styles';
 import { bounded } from './Position';
 import { usesDeviceAddress, useNamedPoint } from './PositionAddress';

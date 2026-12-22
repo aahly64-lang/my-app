@@ -4,4 +4,6 @@ ios/
 .expo/
 dist/
 src/leafletAssets.ts
+src/transitData.ts
+transit/preview/native/Schema.java
 assets/

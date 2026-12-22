@@ -49,7 +49,7 @@ import {
 } from './Live';
 
 type Icon = React.ComponentProps<typeof Feather>['name'];
-type Props = { db: Reader; addresses?: Reader; active?: boolean; source?: ScheduleSource };
+type Props = { db: Reader; addresses?: Reader; active?: boolean; source?: ScheduleSource; version?: string };
 type Pick = 'station' | 'from' | 'to';
 type Station = Stop & { meters?: number };
 const savedKey = 'transit.favoriteStops.v1';
@@ -916,7 +916,7 @@ function TripResults({
   );
 }
 
-export default function TransitPane({ db, addresses, active = true, source }: Props) {
+export default function TransitPane({ db, addresses, active = true, source, version = 'גרסת בדיקה 0.22.0' }: Props) {
   const s = useThemedStyles(styles),
     c = useTheme();
   const [prefs, update] = useState<q.Choices>({});
@@ -2210,7 +2210,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
       {meta && (
         <Text style={s.footer}>
           משרד התחבורה · שעון ישראל · עד {displayDate(meta.lastDay)}
-          {'\n'}שעות בלי סימון ״זמן אמת״ הן לפי הלוח, בלי עיכובים וביטולים.{'\n'}זמן אמת הוא אומדן שלנו לפי מיקום האוטובוסים מהסדנא לידע ציבורי. המיקום והחיפושים שלך לא נשלחים לשם.{'\n'}גרסת בדיקה 0.22.0
+          {'\n'}שעות בלי סימון ״זמן אמת״ הן לפי הלוח, בלי עיכובים וביטולים.{'\n'}זמן אמת הוא אומדן שלנו לפי מיקום האוטובוסים מהסדנא לידע ציבורי. המיקום והחיפושים שלך לא נשלחים לשם.{'\n'}{version}
         </Text>
       )}
       <LocationDiagnostics link />

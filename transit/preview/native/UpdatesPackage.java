@@ -92,7 +92,7 @@ public final class UpdatesPackage implements ReactPackage {
           File[] files=dir.listFiles();
           if(files!=null)for(File f:files){
             String n=f.getName();
-            if(n.startsWith("feed")&&legal(n)&&!n.equals(active)&&!n.equals(previous))f.delete();
+            if(legal(n)&&!n.equals(shipped)&&!n.equals(active)&&!n.equals(previous))f.delete();
           }
           new File(dir,"next.zip").delete();SQLiteDatabase.deleteDatabase(new File(dir,"next.tmp.db"));
         }

@@ -36,6 +36,9 @@ jobs:
           pip install pillow
           python scripts/gen-icons.py
 
+      - name: Prepare the transit timetable
+        run: python transit/tools/bundle.py
+
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
