@@ -1851,3 +1851,135 @@ test('Opening screen: add home and work, the next trip and price from here, stop
   await tap('סיום עריכה');
   assert.ok(!card('home') && card('work'));
 });
+
+test('Plan B after a missed change, the last trip of the day and the shaded side', async (t) => {
+  const d = new DatabaseSync('israel.db', { readOnly: true });
+  const db = { getAllAsync: async (sql, ...args) => d.prepare(sql).all(...args) };
+  const previous = Date.now;
+  const clockAt = (text) => { const v = Date.parse(text) / 1000; Date.now = () => v * 1000; return v; };
+  const q = load(path.resolve('transit/src/queries.ts'));
+  const { backupTrip, backupText, lastTrip, lastMatters, lastWhen, worstBackup } = load(path.resolve('transit/src/Plans.ts'));
+  const { sun, sunnySide } = load(path.resolve('transit/src/Shade.ts'));
+  let tree;
+  t.after(() => {
+    if (tree) act(() => tree.unmount());
+    Date.now = previous;
+    d.close();
+  });
+  const meta = await q.metadata(db);
+
+  // The sun over Jerusalem: noon on the shortest and the longest day, and a winter sunset.
+  const near = (got, want, by) => assert.ok(Math.abs(got - want) < by, got + ' is not ' + want);
+  const noon = sun(Date.parse('2026-12-22T11:37+02:00') / 1000, 31.78, 35.22);
+  near(noon.height, 34.8, 0.2);
+  near(noon.azimuth, 180, 1);
+  near(sun(Date.parse('2026-06-21T12:40+03:00') / 1000, 31.78, 35.22).height, 81.7, 0.2);
+  near(sun(Date.parse('2026-12-22T16:40+02:00') / 1000, 31.78, 35.22).height, -0.8, 0.5);
+  // Going north in the morning the sun is on the right. Going south it is on the left.
+  const north = [{ lat: 31.7, lon: 35.2 }, { lat: 31.8, lon: 35.2 }];
+  const morning = Date.parse('2026-12-22T08:30+02:00') / 1000, half = 1800;
+  assert.equal(sunnySide(north, morning, morning + half), 'right');
+  assert.equal(sunnySide([...north].reverse(), morning, morning + half), 'left');
+  assert.equal(sunnySide([north[0], north[1], north[0]], morning, morning + half), undefined, 'there and back');
+  assert.equal(sunnySide(north, morning, morning + 300), undefined, 'too short');
+  assert.equal(sunnySide(north, morning + 12 * 3600, morning + 12 * 3600 + half), undefined, 'night');
+  const midday = Date.parse('2026-12-22T11:25+02:00') / 1000;
+  assert.equal(sunnySide(north, midday, midday + half), undefined, 'the sun is behind');
+
+  // Service days end at four in the morning.
+  const day = (v) => q.serviceDay(Date.parse(v) / 1000);
+  assert.equal(day('2026-12-25T03:00+02:00').end, Date.parse('2026-12-25T04:00+02:00') / 1000);
+  assert.equal(day('2026-12-25T05:00+02:00').end, Date.parse('2026-12-26T04:00+02:00') / 1000);
+  assert.equal(day('2026-12-26T01:00+02:00').weekday, 5);
+
+  // Find a recommended trip with a change between two ordinary places.
+  const at = clockAt('2026-12-22T16:30:00+02:00');
+  const pool = d.prepare("SELECT s.id,s.name,s.lat,s.lon FROM stops s WHERE s.city='ירושלים' AND EXISTS(SELECT 1 FROM visits v WHERE v.stop=s.id) ORDER BY (s.id*7919)%100003 LIMIT 120").all();
+  let from, to, trip;
+  for (let i = 0; i < 60 && !trip; i += 4) {
+    const a = pool[i], b = pool.find((p, j) => j > i && q.metersBetween(a, p) > 6000);
+    if (!b) continue;
+    from = q.addressPoint('מוצא לבדיקה', a.lat, a.lon);
+    to = q.addressPoint('יעד לבדיקה', b.lat, b.lon);
+    const { rows } = await q.searchTrips(db, meta, from, to, at);
+    const [best] = q.rankPlans(q.worthwhile(rows.filter((p) => p.leave >= at)), 'best');
+    if (best?.changes === 1 && (await backupTrip(db, meta, best, 0, from, to))) trip = best;
+  }
+  assert.ok(trip, 'a trip with a change');
+  const backup = await backupTrip(db, meta, trip, 0, from, to);
+  const missed = trip.legs[1].ride;
+  assert.equal(backup.trip.legs[0], trip.legs[0], 'the first ride stays');
+  assert.equal(backup.trip.leave, trip.leave);
+  assert.ok(backup.next.ride.depart > missed.depart && backup.next.ride.trip !== missed.trip);
+  assert.ok(backup.trip.reach >= backup.next.arrive);
+  assert.match(backupText(backup, at), /ב־\d\d:\d\d, הגעה \d\d:\d\d/);
+  // A first bus that is an hour late moves the search with it.
+  const late = await backupTrip(db, meta, trip, 0, from, to, {}, { arrive: trip.legs[0].arrive + 3600 });
+  assert.ok(late.next.ride.depart >= trip.legs[0].arrive + 3600);
+  assert.equal(worstBackup([backup, null]), null);
+  assert.equal(worstBackup([backup, { ...backup, late: 999 }]).late, 999);
+
+  // Nothing on the list may leave after "the last trip", and on Friday it is said early.
+  const friday = Date.parse('2026-12-25T12:30:00+02:00') / 1000;
+  const last = await lastTrip(db, meta, from, to, friday);
+  assert.ok(last.trip && last.shabbat && lastMatters(last, friday));
+  assert.ok(sun(last.trip.leave, from.lat, from.lon).height > 0);
+  assert.equal(lastWhen(last), 'לפני שבת');
+  const after = await q.searchTrips(db, meta, from, to, last.trip.leave + 60);
+  const wide = 2 * (last.trip.reach - last.trip.leave);
+  assert.ok(!after.rows.some((p) => p.depart < last.end && p.reach - p.leave < wide), 'nothing later');
+  const tuesday = await lastTrip(db, meta, from, to, at);
+  assert.ok(!tuesday.shabbat && lastWhen(tuesday) === 'להיום');
+  assert.equal(lastMatters(tuesday, tuesday.trip.leave - 3600), true);
+  assert.equal(lastMatters({ ...tuesday, trip: { ...tuesday.trip, leave: at + 6 * 3600 } }, at), false);
+  assert.equal(await lastTrip(db, meta, from, to, Date.parse(meta.lastDay + 'T12:00:00Z') / 1000 + 86400), undefined);
+
+  // On the screen: the first card says it without a press, and the companion can change to it.
+  storage.set('transit.places.v1', '{}');
+  for (const name of ['Home.tsx', 'TransitPane.tsx']) cache.delete(path.resolve('transit/src/' + name));
+  liveAnswer = async () => { throw Object.assign(Error('503'), { code: '503' }); };
+  const content = (e) => typeof e === 'string' ? e : e.children.map(content).join('');
+  const has = (v) => content(tree.root).includes(v);
+  const buttons = () => tree.root.findAllByType('Pressable');
+  const until = async (fn, msg) => {
+    for (let i = 0; i < 240; i++) {
+      if (fn()) return;
+      await act(async () => delay(25));
+    }
+    assert.fail(msg + ': ' + content(tree.root).slice(0, 1200));
+  };
+  const tap = async (label) => {
+    const el = () => buttons().find((e) => e.props.accessibilityLabel === label || content(e) === label);
+    await until(el, label);
+    await act(async () => { await el().props.onPress(); });
+  };
+  const show = async (a, b) => {
+    storage.set('transit.places.v1', JSON.stringify({ work: b }));
+    storage.set('transit.favoriteStops.v1', '[]');
+    const Pane = load(path.resolve('transit/src/TransitPane.tsx')).default;
+    if (tree) act(() => tree.unmount());
+    await act(async () => { tree = create(React.createElement(Pane, { db })); });
+    const home = () => tree.root.findAll((e) => typeof e.type === 'function' && e.type.name === 'Home')[0];
+    await until(home, 'home');
+    await act(async () => home().props.openTrip(a, b));
+  };
+  await show(from, to);
+  const cards = () => buttons().filter((e) => e.props.accessibilityLabel?.startsWith('יציאה '));
+  await until(() => cards().length && cards()[0].props.accessibilityLabel.includes('אם ההחלפה מתפספסת: '), 'backup line');
+  assert.ok(content(cards()[0]).includes(backupText(backup, at)), content(cards()[0]) + ' / ' + backupText(backup, at));
+  await act(async () => cards()[0].props.onPress());
+  await until(() => tree.root.findAllByProps({ testID: 'missed-change' }).some((e) => e.type === 'Text'), 'inside the card');
+  await tap('מפה וליווי נסיעה');
+  await until(() => has('תוכנית ב׳ אם ההחלפה מתפספסת'), 'companion');
+  await tap('מעבר לתוכנית ב׳');
+  await until(() => has('קו ' + backup.next.ride.line) || has('רכבת ' + backup.next.ride.line), 'the new trip');
+  assert.ok(!has('קו ' + missed.line) || backup.next.ride.line === missed.line);
+  await tap('חזרה למסלולים');
+
+  // Friday noon: the end of service is said for both directions.
+  clockAt('2026-12-25T12:30:00+02:00');
+  await show(from, to);
+  await until(() => tree.root.findAllByProps({ testID: 'last-there' }).length, 'last trip');
+  assert.match(content(tree.root.findAllByProps({ testID: 'last-there' })[0]), /^הנסיעה האחרונה לפני שבת: יציאה ב־1\d:\d\d, /);
+  assert.match(content(tree.root.findAllByProps({ testID: 'last-back' })[0]), /^לחזרה · /);
+});

@@ -16,6 +16,9 @@ import { Button } from './Places';
 import * as q from './queries';
 import { connections, delayText, failureText, followTrip, rideRoutes, stopsText, watchPlan, type LegLive } from './Live';
 import { useLive } from './useLive';
+import { bounded } from './Position';
+import { PlanB, ShadeRow, type Tips } from './Insights';
+import { backupText, backupTrip } from './Plans';
 
 const channel = 'travel-schedule';
 const prefix = 'board-travel-';
@@ -39,8 +42,31 @@ async function pending() {
 async function remove(ids: string[]) {
   await Promise.all(ids.map((id) => Notifications.cancelScheduledNotificationAsync(id)));
 }
+type Ends = { from: q.Stop; to: q.Stop };
+/** The follower cannot search, so it gets the way on after each missed change in advance. */
+async function followPlan(trip: Trip, tips: Tips, { from, to }: Ends) {
+  const backups = await bounded(
+    Promise.all(trip.legs.slice(1).map((_, i) => backupTrip(tips.db, tips.meta, trip, i, from, to, tips.choices))),
+    15000,
+  ).catch(() => []);
+  return watchPlan(
+    tips.db,
+    trip,
+    backups.map((b) => (b ? 'אם לא מספיקים: ' + backupText(b, trip.leave) : '')),
+  );
+}
+/** Reminders that were on for a trip continue with the trip that replaced it. */
+async function moveReminders(old: Trip, next: Trip, tips: Tips, ends: Ends) {
+  const native = follower();
+  const planned = (await pending()).map((n) => n.identifier).filter((id) => id.startsWith(prefix + old.key + '-'));
+  const on = native && (await native.watching()) === old.key;
+  if (native && (on || planned.length)) {
+    await native.watch(await followPlan(next, tips, ends));
+    await remove(planned);
+  }
+}
 let editing = false;
-export function Alerts({ trip, db }: { trip?: Trip; db?: q.Reader }) {
+export function Alerts({ trip, tips, ends }: { trip?: Trip; tips?: Tips; ends?: Ends }) {
   const s = useThemedStyles(styles);
   const [message, show] = useState(''),
     [busy, wait] = useState(false),
@@ -80,7 +106,7 @@ export function Alerts({ trip, db }: { trip?: Trip; db?: q.Reader }) {
       const times = q.alertTimes(trip, q.now());
       const now = q.now();
       const native = follower();
-      const live = !!native && !!db && trip.leave - now <= followAhead && trip.reach > now;
+      const live = !!native && !!tips && !!ends && trip.leave - now <= followAhead && trip.reach > now;
       if (!times.length && !live) {
         show('כל מועדי התזכורות לנסיעה כבר עברו.');
         return;
@@ -95,7 +121,7 @@ export function Alerts({ trip, db }: { trip?: Trip; db?: q.Reader }) {
       }
       if (live) {
         try {
-          await native.watch(await watchPlan(db, trip));
+          await native.watch(await followPlan(trip, tips, ends));
           // The follower replaces reminders that were set earlier for the same trip by the timetable.
           await remove(
             (await pending()).map((n) => n.identifier).filter((id) => id.startsWith(prefix + trip.key + '-')),
@@ -170,14 +196,16 @@ export function Alerts({ trip, db }: { trip?: Trip; db?: q.Reader }) {
   );
 }
 export function TripTools({
-  db,
+  tips,
+  ends,
   trip,
   start,
   back,
   children,
 }: {
   children?: React.ReactNode;
-  db: q.Reader;
+  tips: Tips;
+  ends: Ends;
   trip: Trip;
   start: () => void;
   back: () => void;
@@ -209,7 +237,7 @@ export function TripTools({
       </View>
       {problem && <Text style={s.warning}>לא ניתן לשתף את קובץ היומן.</Text>}
       {children}
-      <Alerts trip={trip} db={db} />
+      <Alerts trip={trip} tips={tips} ends={ends} />
     </View>
   );
 }
@@ -218,23 +246,29 @@ const agoText = (seconds: number) =>
 type Stops = ReturnType<typeof q.mappedLeg>;
 export function Companion({
   db,
+  tips,
+  first = 0,
   trip,
   from,
   to,
   close,
+  replace,
   reroute,
 }: {
   db: q.Reader;
+  tips?: Tips;
+  first?: number;
   trip: Trip;
   from: q.Stop;
   to: q.Stop;
   close: () => void;
+  replace: (trip: Trip, step: number) => void;
   reroute: (point: q.Stop) => void;
 }) {
   const s = useThemedStyles(styles),
     c = useTheme();
   const [stops, set] = useState<Stops[]>(),
-    [step, select] = useState(0),
+    [step, select] = useState(first),
     [all, full] = useState(true);
   const [geometry, draw] = useState<Segment[]>();
   const [walking, setWalking] = useState<Segment[][]>();
@@ -410,6 +444,15 @@ export function Companion({
       }),
     [live, all, step, trip],
   );
+  const nextOn = live[step + 1]?.board;
+  async function take(next: Trip) {
+    try {
+      if (tips) await moveReminders(trip, next, tips, { from, to });
+    } catch {
+      // The new trip matters more. The old reminders can still be stopped from the search form.
+    }
+    replace(next, step);
+  }
   const near = distance != null && distance <= 400 && (point?.accuracy ?? Infinity) < 100;
   const walk = (a: q.Platform, b: q.Platform) =>
     Linking.openURL(q.walkingUrl(a, b)).catch(() => show('לא ניתן לפתוח מפות.'));
@@ -499,9 +542,38 @@ export function Companion({
         {change?.live && change.slack < 3 && (
           <Text style={s.warning} accessibilityRole="alert">
             {change.slack < 0
-              ? 'לפי זמן אמת לא תספיק להחלפה לקו ' + trip.legs[step + 1].ride.line + '. כדאי לחפש מסלול חדש.'
+              ? 'לפי זמן אמת לא תספיק להחלפה לקו ' + trip.legs[step + 1].ride.line + '. כדאי לעבור לתוכנית ב׳.'
               : 'ההחלפה לקו ' + trip.legs[step + 1].ride.line + ' צמודה: יישארו כ־' + change.slack + ' דק׳ אחרי ההליכה.'}
           </Text>
+        )}
+        <ShadeRow db={db} leg={leg} />
+        {tips && step > 0 && !on?.gone && time < leg.arrive && (
+          <PlanB
+            key={'into' + step}
+            tips={tips}
+            trip={trip}
+            index={step - 1}
+            from={from}
+            to={to}
+            time={time}
+            live={{ arrive: time > leg.ride.depart ? time : live[step - 1]?.alight?.eta, leave: on?.eta }}
+            title={'אם קו ' + leg.ride.line + ' מתפספס'}
+            take={(b) => take(b.trip)}
+          />
+        )}
+        {tips && !final && (
+          <PlanB
+            key={'after' + step}
+            tips={tips}
+            trip={trip}
+            index={step}
+            from={from}
+            to={to}
+            time={time}
+            live={{ arrive: off?.eta, leave: nextOn && !nextOn.gone ? nextOn.eta : undefined }}
+            title={'תוכנית ב׳ אם ההחלפה מתפספסת'}
+            take={(b) => take(b.trip)}
+          />
         )}
         <View style={s.wrap}>
           {prev.id !== leg.board.id && (

@@ -341,3 +341,9 @@ relative to firstDay, so this is a different mix of weekdays from the newer down
 - The Java and TypeScript estimators gave identical results on 4,002 cases taken from real vehicle reports of 2026-12-22.
 - 39 random searches at 08:00: the median is 9 cards, and the first card was never later than the fastest trip.
 - The foreground service, its notifications, the fallback alarm, the automatic download and the marker are not tested on a physical phone.
+
+### 0.22.0
+
+- 14 בדיקות מסך, 24 בדיקות חיפוש ו־TripWatchCheck עברו במחשב. הבדיקה החדשה כוללת את גובה השמש בירושלים בשלושה מועדים, כיווני נסיעה, תוכנית ב׳ כשהאוטובוס מאחר, מעבר אליה בליווי, והנסיעה האחרונה ביום שישי ובחזרה.
+- 48 חיפושים לדוגמה בארבעה מועדים: חיפוש תוכנית ב׳ וחיפוש הנסיעה האחרונה לקחו במחשב עד כ־0.65 שנייה כל אחד.
+- לא נבדק בטלפון: מהירות, תצוגה, והתראה על החלפה בסכנה עם תוכנית ב׳. הצד המוצל לא נבדק בנסיעה אמיתית.

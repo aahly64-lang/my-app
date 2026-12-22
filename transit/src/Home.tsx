@@ -10,6 +10,7 @@ import { acquirePosition, bounded, positionMessage, readGrant } from './Position
 import { begin } from './PositionLog';
 import { rideMode } from './ItineraryCard';
 import { fareText, tripFare } from './Fares';
+import { isLast, lastLine, lastMatters, lastTrip, lastWhen } from './Plans';
 import {
   failureText,
   liveKey,
@@ -164,6 +165,13 @@ function PlaceCard({
     0,
     true,
   ).value;
+  const ready = !!found.value?.length;
+  const last = useRead(
+    async () => (ready && point ? lastTrip(db, meta, point, place, q.now()) : undefined),
+    [db, meta, point, place, ready, Math.floor(time / 3600)],
+    0,
+    true,
+  ).value;
   const callOf = (p: q.PlannedTrip) => (board ? live?.calls.get(liveKey(p.legs[0].ride)) : undefined);
   const leaveAt = (p: q.PlannedTrip) => {
     const call = callOf(p);
@@ -175,6 +183,12 @@ function PlaceCard({
   const absent = trip && board && live?.missing.get(liveKey(trip.legs[0].ride));
   const fare = trip && tripFare(trip.legs);
   const price = fare && (fare.dated ? 'מ־' : '') + fareText(fare);
+  const ending =
+    trip && last?.trip && lastMatters(last, time)
+      ? trip.leave >= last.trip.leave
+        ? isLast + lastWhen(last)
+        : lastLine({ ...last, trip: last.trip }, time)
+      : '';
   const text = placeText[kind];
   const wait =
     leave === undefined
@@ -205,6 +219,7 @@ function PlaceCard({
         trip && 'הגעה ' + q.clock(trip.reach, time),
         trip && trip.legs.map((l) => rideMode(l.ride, c.dark).name + ' ' + l.ride.line).join(', '),
         absent && missingText(absent, time),
+        ending,
         price && 'מחיר ' + price,
         problem,
       ]
@@ -253,6 +268,11 @@ function PlaceCard({
             </Text>
           </View>
           {!!absent && <Text style={s.notice}>{missingText(absent, time)}</Text>}
+          {!!ending && (
+            <Text testID="last-trip" style={s.notice}>
+              {ending}
+            </Text>
+          )}
         </>
       ) : problem ? (
         <Text style={s.detail}>{problem}</Text>

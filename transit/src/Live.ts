@@ -277,7 +277,7 @@ export function connections(trip: q.PlannedTrip, live: LegLive[]): Connection[] 
   });
 }
 /** What the background follower needs. It has no access to the timetable. */
-export async function watchPlan(db: q.Reader, trip: q.PlannedTrip) {
+export async function watchPlan(db: q.Reader, trip: q.PlannedTrip, backups: string[] = []) {
   const legs = await Promise.all(
     trip.legs.map(async (leg, i) => {
       const [{ route, mode }, calls] = await Promise.all([
@@ -295,6 +295,7 @@ export async function watchPlan(db: q.Reader, trip: q.PlannedTrip) {
         alight: points[points.length - 1].seq,
         from: leg.board.name,
         to: leg.alight.name,
+        backup: backups[i - 1] ?? '',
         depart: leg.ride.depart,
         arrive: leg.arrive,
         // Someone who is already at the stop still wants a short warning.

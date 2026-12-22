@@ -97,6 +97,12 @@ function anchor(dayUTC: number) {
   const p = parts(dayUTC + 12 * 3600);
   return dayUTC - (Number(p.hour) - 12) * 3600 - Number(p.minute) * 60;
 }
+/** Four in the morning: night lines still belong to the evening before. */
+const dayBreak = 4 * 3600;
+export function serviceDay(t: number) {
+  const date = midnightUTC(localDay(t - dayBreak));
+  return { weekday: new Date(date * 1000).getUTCDay(), end: anchor(date + 86400) + dayBreak };
+}
 export function inRange(meta: Schedule, t: number) {
   const key = localDay(t);
   return key >= meta.firstDay && key <= meta.lastDay;

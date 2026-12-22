@@ -28,6 +28,8 @@ import { AddressSearch, RequestBox, SavedPairs } from './Places';
 import { Companion, TripTools, Alerts, ReturnCheck } from './Travel';
 import { ItineraryCard } from './ItineraryCard';
 import { useLive } from './useLive';
+import type { Tips } from './Insights';
+import { lastLine, lastMatters, lastTrip, lastWhen, type LastTrip } from './Plans';
 import { useRead } from './useRead';
 import { Home, loadPlaces, storePlaces, useHere, type PlaceKey, type Places } from './Home';
 import {
@@ -524,9 +526,12 @@ function TripResults({
   update,
   startTrip,
   returnTrip,
+  homeward,
   active,
 }: {
   active: boolean;
+  /** Nobody going home asks for the last bus back. */
+  homeward: boolean;
   menu: TripMenu;
   setMenu: (next: TripMenu) => void;
   namedFrom: Stop;
@@ -587,6 +592,34 @@ function TripResults({
       hidden: groups.length - kept.length,
     };
   }, [result.value, time, order, prefs, selections, showAll]);
+  const tips = React.useMemo<Tips>(
+    () => ({ db, meta, choices: { pace, avoidStairs: prefs.avoidStairs } }),
+    [db, meta, pace, prefs.avoidStairs],
+  );
+  // The end of the day does not depend on the filters, except on how much walking is possible.
+  const goal = rows[0]?.trip;
+  const back = !homeward && goal ? Math.ceil((goal.reach + 300) / 1800) * 1800 : undefined;
+  const endings = useRead(
+    async () => {
+      if (!goal) return;
+      const choices = { pace, avoidStairs: prefs.avoidStairs, maxWalk: prefs.maxWalk, extended: prefs.extended };
+      return {
+        there: prefs.arriveBy ? undefined : await lastTrip(db, meta, from, to, time, choices),
+        back: back && q.inRange(meta, back) ? await lastTrip(db, meta, to, from, back, choices) : undefined,
+      };
+    },
+    [db, meta, from, to, pace, prefs, !goal, back, q.serviceDay(time).end],
+  ).value;
+  const last = React.useMemo<LastTrip | undefined>(() => {
+    const found = endings?.there;
+    if (!found?.trip) return;
+    // A trip on the list can leave even later, for example with one more change.
+    const { end } = q.serviceDay(time);
+    const later = rows.map((g) => g.trip).filter((p) => p.leave > found.trip!.leave && p.depart < end);
+    const latest = { ...found, trip: q.rankPlans([found.trip, ...later], 'latest')[0] };
+    return lastMatters(latest, time) ? latest : undefined;
+  }, [endings, rows, time]);
+  const wayBack = back && endings?.back && lastMatters(endings.back, back) ? endings.back : undefined;
   const nowSearch = chosen === undefined && !prefs.arriveBy;
   const shown = prefs.arriveBy ? [] : rows.slice(0, limit);
   const shownKeys = shown.map((g) => g.options.map((p) => p.key).join()).join();
@@ -746,6 +779,18 @@ function TripResults({
             .join(' · ')}
         </Text>
       )}
+      {last?.trip && (
+        <Text testID="last-there" style={s.notice}>
+          {lastLine({ ...last, trip: last.trip }, time)}
+        </Text>
+      )}
+      {!!wayBack && !!goal && (
+        <Text testID="last-back" style={s.notice}>
+          {wayBack.trip
+            ? 'לחזרה · ' + lastLine({ ...wayBack, trip: wayBack.trip }, time)
+            : 'לחזרה · אין נסיעה ' + lastWhen(wayBack) + ' אחרי ההגעה ב־' + q.clock(goal.reach, time)}
+        </Text>
+      )}
       <Message error={result.error} busy={!result.value} />
       {!!result.value?.warning && <Text style={s.warning}>{result.value.warning}</Text>}
       {result.value && !rows.length && (
@@ -777,7 +822,7 @@ function TripResults({
                   : 'לא נמצאה נסיעה שיוצאת בשש השעות שבחרת. נסו מועד אחר.'}
         </Text>
       )}
-      {rows.slice(0, limit).map(({ key, trip, options }) => (
+      {rows.slice(0, limit).map(({ key, trip, options }, i) => (
         <ItineraryCard
           key={key}
           trip={trip}
@@ -790,6 +835,9 @@ function TripResults({
           open={open}
           useStops={useStops}
           planned={trip}
+          tips={tips}
+          ahead={!i}
+          last={last}
           live={live}
           missing={nowSearch ? matched?.missing : undefined}
           departures={nextDepartures(
@@ -799,7 +847,7 @@ function TripResults({
             time + trip.beforeMinutes * 60,
           )}
           tools={
-            <TripTools key={trip.key} db={db} trip={trip} start={() => startTrip(trip)} back={() => returnTrip(trip)}>
+            <TripTools key={trip.key} tips={tips} ends={{ from: namedFrom, to: namedTo }} trip={trip} start={() => startTrip(trip)} back={() => returnTrip(trip)}>
               <ReturnCheck
                 db={db}
                 meta={meta}
@@ -872,7 +920,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
   const s = useThemedStyles(styles),
     c = useTheme();
   const [prefs, update] = useState<q.Choices>({});
-  const [guided, guide] = useState<{ trip: q.PlannedTrip; from: Stop; to: Stop }>();
+  const [guided, guide] = useState<{ trip: q.PlannedTrip; from: Stop; to: Stop; first?: number }>();
   const [view, setView] = useState<'home' | 'station' | 'plan' | 'line'>('home');
   const [target, setTarget] = useState<Pick>('station');
   const [input, setInput] = useState('');
@@ -1703,7 +1751,10 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
       <Companion
         db={db}
         {...guided}
+        key={guided.trip.key}
+        tips={meta && { db, meta, choices: { pace, avoidStairs: prefs.avoidStairs } }}
         close={() => guide(undefined)}
+        replace={(trip, first) => guide({ ...guided, trip, first })}
         reroute={(point) => {
           setFrom(point);
           setTo(to ?? guided.to);
@@ -1787,7 +1838,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
               {notice}
             </>
           )}
-          {plan && !editing && !compact && <Alerts db={db} />}
+          {plan && !editing && !compact && <Alerts />}
           {plan && !editing && !compact && (
             <SavedPairs
               db={db}
@@ -2104,6 +2155,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
           <TripResults
             key={positionVersion}
             active={active}
+            homeward={!!places.home && q.metersBetween(places.home, to) <= 250}
             menu={menu}
             setMenu={setMenu}
             chosen={fixed}
@@ -2158,7 +2210,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
       {meta && (
         <Text style={s.footer}>
           משרד התחבורה · שעון ישראל · עד {displayDate(meta.lastDay)}
-          {'\n'}שעות בלי סימון ״זמן אמת״ הן לפי הלוח, בלי עיכובים וביטולים.{'\n'}זמן אמת הוא אומדן שלנו לפי מיקום האוטובוסים מהסדנא לידע ציבורי. המיקום והחיפושים שלך לא נשלחים לשם.{'\n'}גרסת בדיקה 0.21.0
+          {'\n'}שעות בלי סימון ״זמן אמת״ הן לפי הלוח, בלי עיכובים וביטולים.{'\n'}זמן אמת הוא אומדן שלנו לפי מיקום האוטובוסים מהסדנא לידע ציבורי. המיקום והחיפושים שלך לא נשלחים לשם.{'\n'}גרסת בדיקה 0.22.0
         </Text>
       )}
       <LocationDiagnostics link />

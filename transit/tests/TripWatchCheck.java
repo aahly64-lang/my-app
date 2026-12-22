@@ -40,7 +40,8 @@ public final class TripWatchCheck {
 
     // Planned: board stop 5 at NOW+1200, leave 5 minutes before. The bus runs five minutes late.
     long o=NOW+480;
-    TripWatch w=new TripWatch(json("k",line("9",o,5,8,300),line("7",o+900,3,6,120)));
+    TripWatch.Leg change=line("7",o+900,3,6,120);change.backup="אם לא מספיקים: קו 18";
+    TripWatch w=new TripWatch(json("k",line("9",o,5,8,300),change));
     same(w.routes(),"9,7","routes");
     TripWatch.Step s=w.step(null,NOW);
     same(titles(s),Collections.emptyList(),"nothing yet");same(s.nextAt,NOW+300,"first alert");
@@ -55,6 +56,7 @@ public final class TripWatchCheck {
     if(!s.title.startsWith("ירידה"))throw new AssertionError(s.title);
     // Arrives about NOW+2000 and walks two minutes. The next bus leaves stop 3 as planned at NOW+1740.
     same(titles(s),Arrays.asList("ההחלפה לקו 7 בסכנה"),"missed change");
+    if(!s.alerts.get(0).body.endsWith(change.backup))throw new AssertionError(s.alerts.get(0).body);
     s=w.step("1"+bus("9",o,NOW+1880,7,32.062),NOW+1880);
     same(titles(s),Arrays.asList("לקראת ירידה · ב8"),"get off");
     s=w.step("1"+bus("9",o,NOW+2100,8,32.0701),NOW+2100);

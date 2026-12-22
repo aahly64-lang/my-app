@@ -11,6 +11,7 @@ import java.util.*;
 final class TripWatch {
   static final class Leg {
     String route="",line="",from="",to="";
+    String backup=""; // What to take when the change to this leg is missed.
     long origin,depart,arrive;
     int board,alight,walk;
     double[][] calls; // seq, arr, dep, lat, lon
@@ -91,7 +92,8 @@ final class TripWatch {
         long slack=leaves-arrive-n.walk;
         // Only a live time says something that the planned trip did not.
         if((off!=null||next!=null)&&slack<60)
-          fire(s,new Alert(30+leg,"ההחלפה לקו "+n.line+" בסכנה","הגעה "+clock(arrive)+", קו "+n.line+" יוצא "+clock(leaves)+" · "+n.from));
+          fire(s,new Alert(30+leg,"ההחלפה לקו "+n.line+" בסכנה","הגעה "+clock(arrive)+", קו "+n.line+" יוצא "+clock(leaves)+" · "+n.from+
+            (n.backup.isEmpty()?"":" · "+n.backup)));
       }
     }
     return s;

@@ -5,6 +5,8 @@ import Icon from '@expo/vector-icons/MaterialCommunityIcons';
 import { useTheme, useThemedStyles } from '../../src/theme';
 import { styles } from './styles';
 import * as q from './queries';
+import { ShadeRow, useBackups, type Tips } from './Insights';
+import { backupText, isLast, lastWhen, worstBackup, type LastTrip } from './Plans';
 import { fareText, faresUntil, tripFare } from './Fares';
 import { delayText, liveKey, missingText, stopsText, type Departure, type LiveCall } from './Live';
 
@@ -12,6 +14,10 @@ type Point = q.Platform & { current?: boolean };
 type Props = {
   trip: q.Itinerary;
   planned?: q.PlannedTrip;
+  tips?: Tips;
+  /** Say what happens when the change is missed without opening the card. */
+  ahead?: boolean;
+  last?: LastTrip;
   live?: ReadonlyMap<string, LiveCall>;
   missing?: ReadonlyMap<string, number>;
   departures?: Departure[];
@@ -183,7 +189,9 @@ function RideRow({
   open,
   time,
   live,
+  db,
 }: {
+  db?: q.Reader;
   leg: q.RailLeg;
   open: (r: q.Ride) => void;
   time: number;
@@ -230,6 +238,7 @@ function RideRow({
           <Text style={s.stopClock}>{q.clock(leg.arrive, time)}</Text>
           <Text style={[s.detail, { flex: 1 }]}>ירידה · {place(leg.alight)}</Text>
         </View>
+        {db && <ShadeRow db={db} leg={leg} />}
       </View>
     </View>
   );
@@ -292,6 +301,9 @@ export function ItineraryCard({
   tools,
   alternatives,
   selectSchedule,
+  tips,
+  ahead,
+  last: lastOne,
 }: Props) {
   const s = useThemedStyles(styles),
     c = useTheme();
@@ -334,6 +346,13 @@ export function ItineraryCard({
   const firstCall = calls[0];
   const fare = tripFare(trip.legs);
   const price = fare && (fare.dated ? 'מ־' : '') + fareText(fare);
+  const backups = useBackups(tips, planned, from, to, expanded || !!ahead);
+  const worst = backups?.length ? worstBackup(backups) : undefined;
+  const missedText =
+    worst === undefined
+      ? ''
+      : 'אם ההחלפה מתפספסת: ' + (worst ? backupText(worst, time) : 'אין נסיעה אחרת משם בשש השעות הבאות');
+  const final = lastOne?.trip && planned && planned.leave >= lastOne.trip.leave ? isLast + lastWhen(lastOne) : '';
   const absent = trip.legs.flatMap((leg) => {
     const origin = missing?.get(liveKey(leg.ride));
     return origin === undefined
@@ -367,7 +386,7 @@ export function ItineraryCard({
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded }}
-        accessibilityLabel={['יציאה ' + leave, 'הגעה ' + reach, ...names, nextText, extra, 'עלייה לפי הלוח ' + schedule, liveSummary, ...absent, price && 'מחיר ' + price, choices?.title]
+        accessibilityLabel={['יציאה ' + leave, 'הגעה ' + reach, ...names, nextText, extra, 'עלייה לפי הלוח ' + schedule, liveSummary, ...absent, final, !expanded && missedText, price && 'מחיר ' + price, choices?.title]
           .filter(Boolean)
           .join(', ')}
         accessibilityHint={expanded ? 'סגירת פרטי הנסיעה' : 'פתיחת פרטי הנסיעה'}
@@ -435,6 +454,11 @@ export function ItineraryCard({
             {text}
           </Text>
         ))}
+        {!!final && (
+          <Text testID="last-trip" style={s.notice}>
+            {final}
+          </Text>
+        )}
         <View style={s.between}>
           <Text style={[s.metaLine, { flexShrink: 1 }]}>{extra}</Text>
           {!!price && (
@@ -456,6 +480,11 @@ export function ItineraryCard({
               : endWalk
                 ? 'ירידה ב־' + arrival
                 : ''}
+          </Text>
+        )}
+        {!expanded && !!missedText && (
+          <Text testID="missed-change" style={worst ? s.small : s.notice}>
+            {missedText}
           </Text>
         )}
         {choices && (
@@ -550,7 +579,13 @@ export function ItineraryCard({
                       </Text>
                     </View>
                   ))}
-                <RideRow leg={leg} open={open} time={time} live={calls[i]} />
+                {i > 0 && backups && (
+                  <Text testID="missed-change" style={[backups[i - 1] ? s.small : s.notice, { marginStart: 40, marginBottom: 10 }]}>
+                    אם ההחלפה מתפספסת:{' '}
+                    {backups[i - 1] ? backupText(backups[i - 1]!, time) : 'אין נסיעה אחרת משם בשש השעות הבאות'}
+                  </Text>
+                )}
+                <RideRow leg={leg} open={open} time={time} live={calls[i]} db={tips?.db} />
               </React.Fragment>
             );
           })}
