@@ -533,6 +533,8 @@ function TripResults({
   changeOrder,
   selections,
   selectSchedule,
+  showAll,
+  setShowAll,
   filter,
   changeDirect,
   prefs,
@@ -566,6 +568,8 @@ function TripResults({
   changeOrder: (v: q.PlanOrder) => void;
   selections: ReadonlyMap<string, string>;
   selectSchedule: (group: string, trip: string) => void;
+  showAll: boolean;
+  setShowAll: (v: boolean) => void;
   filter: (v: q.RailKind | null) => void;
   changeDirect: () => void;
 }) {
@@ -582,8 +586,6 @@ function TripResults({
     0,
     chosen === undefined,
   );
-  const [showAll, setShowAll] = useState(false);
-  useEffect(() => setShowAll(false), [chosen, from, to, prefs]);
   const { rows, hidden } = React.useMemo(() => {
     const possible = (result.value?.rows ?? []).filter((t) => prefs.arriveBy || t.leave >= time);
     const good = new Set(q.worthwhile(possible));
@@ -903,7 +905,12 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
   const [fixed, fix] = useState<number>();
   // Keep the chosen departure when inspecting a line or opening the trip map.
   const [selections, setSelections] = useState<ReadonlyMap<string, string>>(() => new Map());
-  useEffect(() => setSelections(new Map()), [from, to, fixed, tripSession]);
+  // Kept here, so that opening a line and coming back shows the same list.
+  const [showAll, setShowAll] = useState(false);
+  useEffect(() => {
+    setSelections(new Map());
+    setShowAll(false);
+  }, [from, to, fixed, tripSession]);
   const [favorites, save] = useState<Stop[]>([]);
   const [ready, loaded] = useState(false);
   const [busy, saving] = useState(false);
@@ -2053,6 +2060,8 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
             order={order}
             changeOrder={setOrder}
             selections={selections}
+            showAll={showAll}
+            setShowAll={setShowAll}
             selectSchedule={(key, choice) => setSelections((old) => new Map(old).set(key, choice))}
             useStops={(a, b) => {
               clear();
