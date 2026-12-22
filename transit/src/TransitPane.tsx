@@ -15,7 +15,7 @@ import Feather from '@expo/vector-icons/Feather';
 import { LocationDiagnostics } from './LocationDiagnostics';
 import { begin } from './PositionLog';
 import { EndpointPicker, NearbySummary, PointTools } from './EndpointPicker';
-import { useNamedPoint, usesDeviceAddress } from './PositionAddress';
+import { resolvePointName, useNamedPoint, usesDeviceAddress } from './PositionAddress';
 import { bounded, acquirePosition, phaseText, PositionError, positionMessage } from './Position';
 import { useTheme, useThemedStyles } from '../../src/theme';
 import { styles } from './styles';
@@ -28,6 +28,8 @@ import { AddressSearch, RequestBox, SavedPairs } from './Places';
 import { Companion, TripTools, Alerts, ReturnCheck } from './Travel';
 import { ItineraryCard } from './ItineraryCard';
 import { useLive } from './useLive';
+import { useRead } from './useRead';
+import { Home, loadPlaces, storePlaces, useHere, type PlaceKey, type Places } from './Home';
 import {
   delayText,
   failureText,
@@ -84,32 +86,6 @@ const stopText = (s: Stop) =>
     .join('  ·  ');
 const displayDate = (d: string) => d.split('-').reverse().join('/');
 const routeText = (name: string) => name.replace(/-\d+[^-]*$/, '').replace('<->', '  ←  ');
-function useRead<T>(load: () => Promise<T>, deps: React.DependencyList, delay = 0, keepClock = false) {
-  const [result, set] = useState<{ key?: React.DependencyList; value?: T; error?: boolean }>({});
-  useEffect(() => {
-    let current = true;
-
-    const token = setTimeout(() => {
-      load().then(
-        (value) => {
-          if (current) set({ key: deps, value });
-        },
-        () => {
-          if (current) set({ key: deps, error: true });
-        },
-      );
-    }, delay);
-    return () => {
-      current = false;
-      clearTimeout(token);
-    };
-  }, deps);
-  // Never show a result from a previous station, date, or direction.
-  return deps.every((v, i) => (keepClock && i === deps.length - 1) || Object.is(v, result.key?.[i]))
-    ? result
-    : {};
-}
-
 function Action({
   label,
   icon,
@@ -897,7 +873,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
     c = useTheme();
   const [prefs, update] = useState<q.Choices>({});
   const [guided, guide] = useState<{ trip: q.PlannedTrip; from: Stop; to: Stop }>();
-  const [view, setView] = useState<'station' | 'plan' | 'line'>('station');
+  const [view, setView] = useState<'home' | 'station' | 'plan' | 'line'>('home');
   const [target, setTarget] = useState<Pick>('station');
   const [input, setInput] = useState('');
   const [station, setStation] = useState<Stop>();
@@ -926,6 +902,10 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
     setSelections(new Map());
     setShowAll(false);
   }, [from, to, fixed, tripSession]);
+  const [places, setPlaces] = useState<Places>({});
+  const [assign, setAssign] = useState<PlaceKey>();
+  // A stop opened from the first tab goes back to it.
+  const [visiting, visit] = useState(false);
   const [favorites, save] = useState<Stop[]>([]);
   const [ready, loaded] = useState(false);
   const [busy, saving] = useState(false);
@@ -958,6 +938,8 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
   const at = fixed ?? time;
   const valid = meta && q.inRange(meta, at);
   const plan = view === 'plan';
+  const home = view === 'home';
+  const here = useHere(db, active && home && !line, !!(places.home || places.work || favorites.length));
   const departure = meta ? (
     <DeparturePicker
       key={tripSession}
@@ -984,7 +966,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
       }}
     />
   ) : null;
-  const editing = plan && target !== 'station';
+  const editing = (plan && target !== 'station') || !!assign;
   // Typing gets the top of the screen. The rest stays mounted, so that nothing is lost on cancel.
   const aside = editing ? ({ display: 'none' } as const) : undefined;
   const compact = !!(plan && from && to && !editing && !form && !line);
@@ -1027,6 +1009,12 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
   }, [active]);
   useEffect(() => {
     let alive = true;
+    loadPlaces(db).then(
+      (found) => {
+        if (alive) setPlaces(found);
+      },
+      () => {},
+    );
     (async () => {
       const refs: { id: string; code: string }[] = JSON.parse((await AsyncStorage.getItem(savedKey)) ?? '[]');
       const all = await q.getStops(
@@ -1061,6 +1049,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
   }, []);
   const cancelEdit = useCallback(() => {
     setTarget('station');
+    setAssign(undefined);
     clear();
   }, [clear]);
   const goBack = useCallback(() => {
@@ -1091,11 +1080,12 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
     }
     if (view === 'station' && station) {
       setStation(undefined);
+      if (visiting) setView('home');
       clear();
       return true;
     }
-    if (view !== 'station') {
-      setView('station');
+    if (view !== 'home') {
+      setView('home');
       setTarget('station');
       clear();
       return true;
@@ -1113,6 +1103,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
     mode,
     view,
     station,
+    visiting,
     clear,
     plan,
     form,
@@ -1152,11 +1143,33 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
     setForm(false);
     clear();
     setLine(undefined);
+    setAssign(undefined);
+    visit(false);
     setView(next);
     setTarget('station');
     if (next === 'station') setStation(undefined);
   }
+  async function savePlace(key: PlaceKey, stop?: Stop) {
+    const next = { ...places };
+    if (!stop) delete next[key];
+    else if (usesDeviceAddress(stop))
+      next[key] = q.addressPoint(await resolvePointName(stop, addresses), stop.lat, stop.lon);
+    else next[key] = stop;
+    try {
+      await storePlaces(next);
+    } catch {
+      notify('שמירת המקום נכשלה.');
+      return;
+    }
+    clear();
+    setPlaces(next);
+    setAssign(undefined);
+  }
   function choose(stop: Stop, override?: 'from' | 'to') {
+    if (assign) {
+      void savePlace(assign, stop);
+      return;
+    }
     const key = override ?? (plan && !line ? target : 'station');
     if ((key === 'from' && stop.id === to?.id) || (key === 'to' && stop.id === from?.id)) {
       notify('יש לבחור שתי תחנות שונות.');
@@ -1366,13 +1379,14 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
   const lines = search.value?.lines;
   const isFav = !!station && favorites.some((f) => f.id === station.id);
   function searchBox(label?: string) {
+    const field = plan || !!assign;
     return (
       <View style={s.section}>
-        <View style={[s.field, plan && { borderColor: c.accentText }]}>
-          <Feather name="search" size={20} color={plan ? c.accentText : c.muted} />
+        <View style={[s.field, field && { borderColor: c.accentText }]}>
+          <Feather name="search" size={20} color={field ? c.accentText : c.muted} />
           <TextInput
             key={target}
-            autoFocus={plan}
+            autoFocus={field}
             returnKeyType="search"
             value={input}
             onChangeText={(v) => {
@@ -1388,11 +1402,11 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
             maxLength={100}
             autoCorrect={false}
             placeholderTextColor={c.muted}
-            accessibilityLabel={plan ? 'חיפוש תחנת ' + label : view === 'line' ? 'חיפוש קו' : 'חיפוש תחנה'}
+            accessibilityLabel={field ? 'חיפוש ' + (plan ? 'תחנת ' : '') + label : view === 'line' ? 'חיפוש קו' : 'חיפוש תחנה'}
             placeholder={
               view === 'line'
                 ? 'מספר קו, עיר או מפעיל'
-                : plan
+                : field
                   ? 'תחנה, מספר, כתובת או מקום'
                   : 'שם תחנה, מספר או יישוב'
             }
@@ -1402,7 +1416,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
               accessibilityLabel="ניקוי"
               accessibilityRole="button"
               hitSlop={10}
-              onPress={() => clear(plan)}
+              onPress={() => clear(field)}
             >
               <Feather name="x" size={20} color={c.text2} />
             </Pressable>
@@ -1432,7 +1446,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
             </Pressable>
           ))}
         </ScrollView>
-        {plan && notice}
+        {field && notice}
         {editing && mode === 'any' && !locating && (
           <View style={s.wrap}>
             <Action
@@ -1751,7 +1765,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
       ) : (
         <>
           <View style={[s.tabs, aside]}>
-            {(['station', 'plan', 'line'] as const).map((v, i) => (
+            {(['home', 'plan', 'station', 'line'] as const).map((v, i) => (
               <Pressable
                 key={v}
                 accessibilityRole="tab"
@@ -1760,7 +1774,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
                 style={[s.tab, view === v && s.active]}
               >
                 <Text style={[s.tabLabel, view === v && s.activeLabel]}>
-                  {['תחנות', 'מסלול', 'קווים'][i]}
+                  {['בית', 'מסלול', 'תחנות', 'קווים'][i]}
                 </Text>
               </Pressable>
             ))}
@@ -1913,8 +1927,58 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
               )}
             </View>
           )}
-          {!plan && notice}
-          {!plan && (pick || view === 'line') ? (
+          {home && assign && (
+            <View style={s.card}>
+              <View style={s.between}>
+                <Text style={s.highlight}>{assign === 'home' ? 'איפה הבית?' : 'איפה העבודה?'}</Text>
+                <Pressable onPress={cancelEdit} accessibilityRole="button" style={s.cancel}>
+                  <Text style={s.actionLabel}>ביטול</Text>
+                </Pressable>
+              </View>
+              {here.point && (
+                <View style={s.wrap}>
+                  <Action icon="crosshair" label="המיקום הנוכחי שלי" onPress={() => savePlace(assign, here.point)} />
+                </View>
+              )}
+              {searchBox(assign === 'home' ? 'בית' : 'עבודה')}
+            </View>
+          )}
+          {home && !assign && !!warning && <Text style={s.warning}>{warning}</Text>}
+          {home && !assign && meta && (
+            <Home
+              db={db}
+              meta={meta}
+              time={time}
+              active={active}
+              places={places}
+              stops={favorites}
+              here={here}
+              search={() => {
+                newTrip();
+                if (here.point) setFrom(here.point);
+                setTarget('to');
+              }}
+              assign={(key) => {
+                clear();
+                setAssign(key);
+              }}
+              remove={(key) => savePlace(key)}
+              addStop={() => change('station')}
+              openStop={(stop) => {
+                change('station');
+                setStation(stop);
+                visit(true);
+              }}
+              openTrip={(from, to) => {
+                newTrip();
+                setFrom(from);
+                setTo(to);
+                changePosition((v) => v + 1);
+              }}
+            />
+          )}
+          {!plan && !home && notice}
+          {home ? null : !plan && (pick || view === 'line') ? (
             searchBox()
           ) : (
             <>
@@ -2094,7 +2158,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
       {meta && (
         <Text style={s.footer}>
           משרד התחבורה · שעון ישראל · עד {displayDate(meta.lastDay)}
-          {'\n'}שעות בלי סימון ״זמן אמת״ הן לפי הלוח, בלי עיכובים וביטולים.{'\n'}זמן אמת הוא אומדן שלנו לפי מיקום האוטובוסים מהסדנא לידע ציבורי. המיקום והחיפושים שלך לא נשלחים לשם.{'\n'}גרסת בדיקה 0.20.0
+          {'\n'}שעות בלי סימון ״זמן אמת״ הן לפי הלוח, בלי עיכובים וביטולים.{'\n'}זמן אמת הוא אומדן שלנו לפי מיקום האוטובוסים מהסדנא לידע ציבורי. המיקום והחיפושים שלך לא נשלחים לשם.{'\n'}גרסת בדיקה 0.21.0
         </Text>
       )}
       <LocationDiagnostics link />

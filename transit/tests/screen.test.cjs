@@ -264,6 +264,7 @@ test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
     await act(async () => picker.onChange({ type: value ? 'set' : 'dismissed' }, value));
   }
   mount();
+  await press('תחנות');
   await type('63566');
   await press('מסוף בית אל');
   await waitFor('בנייני האומה');
@@ -1600,6 +1601,7 @@ test('Search opens at the top; live times, late and passed buses on the stop boa
   for (const name of ['useLive.ts', 'TransitPane.tsx']) cache.delete(path.resolve('transit/src/' + name));
   const Pane = load(path.resolve('transit/src/TransitPane.tsx')).default;
   await act(async () => { tree = create(React.createElement(Pane, { db })); });
+  await tap('תחנות');
   await type('61467');
   await tap('תחנה 61467');
   await until(() => content(tree.root).includes('זמן אמת משוער'), 'live board');
@@ -1702,4 +1704,145 @@ test('Search opens at the top; live times, late and passed buses on the stop boa
   await tap('תחנה 61467');
   await until(() => content(tree.root).includes('אין זמן אמת כרגע · שגיאה 403 · מוצגות שעות הלוח'), 'fallback');
   await until(() => buttons().some((e) => /בעוד \d+ דק׳/.test(content(e))), 'timetable rows');
+});
+
+test('Opening screen: add home and work, the next trip and price from here, stops with live times, and going back', async (t) => {
+  const d = new DatabaseSync('israel.db', { readOnly: true });
+  const db = { getAllAsync: async (sql, ...args) => d.prepare(sql).all(...args) };
+  const previous = { now: Date.now, answer: liveAnswer, allowed: gpsAllowed, fix, stored: new Map(storage) };
+  const at = Date.parse('2026-12-20T08:26:00+02:00') / 1000;
+  Date.now = () => at * 1000;
+  storage.clear();
+  gpsAllowed = false;
+  const rn = stubs['react-native'];
+  rn.Platform = { OS: 'android' };
+  let prompts = 0;
+  rn.PermissionsAndroid = {
+    check: async () => gpsAllowed,
+    requestMultiple: async (names) => {
+      prompts++;
+      gpsAllowed = true;
+      return Object.fromEntries(names.map((n) => [n, 'granted']));
+    },
+  };
+  for (const name of ['useLive.ts', 'Position.ts', 'Home.tsx', 'TransitPane.tsx']) cache.delete(path.resolve('transit/src/' + name));
+  const q = load(path.resolve('transit/src/queries.ts'));
+  const meta = await q.metadata(db);
+  const [stop] = await q.findStops(db, '61467');
+  liveAnswer = async () => String(at);
+  let tree;
+  let back;
+  const addBack = rn.BackHandler.addEventListener;
+  rn.BackHandler.addEventListener = (_, fn) => { back = fn; return { remove() {} }; };
+  t.after(() => {
+    if (tree) act(() => tree.unmount());
+    Date.now = previous.now;
+    liveAnswer = previous.answer;
+    gpsAllowed = previous.allowed;
+    fix = previous.fix;
+    storage.clear();
+    previous.stored.forEach((v, k) => storage.set(k, v));
+    delete rn.Platform;
+    delete rn.PermissionsAndroid;
+    rn.BackHandler.addEventListener = addBack;
+    d.close();
+  });
+  const content = (e) => typeof e === 'string' ? e : e.children.map(content).join('');
+  const buttons = () => tree.root.findAllByType('Pressable');
+  const until = async (fn, msg) => {
+    for (let i = 0; i < 160; i++) {
+      if (fn()) return;
+      await act(async () => delay(25));
+    }
+    assert.fail(msg + ': ' + content(tree.root).slice(0, 900));
+  };
+  const has = (v) => content(tree.root).includes(v);
+  const tap = async (label) => {
+    const el = () => buttons().find((e) => e.props.accessibilityLabel === label || content(e) === label)
+      ?? buttons().find((e) => content(e).includes(label));
+    await until(el, label);
+    await act(async () => { await el().props.onPress(); });
+  };
+  const type = (v) => act(async () => tree.root.findByType('TextInput').props.onChangeText(v));
+  const mount = async () => {
+    const Pane = load(path.resolve('transit/src/TransitPane.tsx')).default;
+    await act(async () => { tree = create(React.createElement(Pane, { db })); });
+  };
+  const card = (kind) => tree.root.findAllByProps({ testID: 'place-' + kind }).find((e) => e.type === 'Pressable');
+
+  // First time: nothing saved, no location request.
+  await mount();
+  await until(() => has('המקומות שלך'), 'first time');
+  assert.ok(has('לאן נוסעים?') && has('תחנה קבועה'));
+  assert.equal(prompts, 0);
+
+  // Home is a stop some way down a direct line. Cancelling keeps everything empty.
+  const start = (await q.departures(db, meta, stop.id, at)).filter((r) => r.mode === 3 && r.depart > at + 900)[0];
+  const target = (await q.calls(db, start.pattern)).find((c) => c.seq >= start.seq + 8 && c.alight === 0);
+  await tap('הוספה בית');
+  assert.ok(has('איפה הבית?'));
+  await tap('ביטול');
+  assert.ok(has('המקומות שלך'));
+  await tap('הוספה בית');
+  await type(target.code);
+  await tap('תחנה ' + target.code);
+  await until(() => has('נסיעות מהמיקום שלך'), 'saved');
+  assert.equal(JSON.parse(storage.get('transit.places.v1')).home.code, target.code);
+
+  // Without permission it explains, and asks only after a press.
+  await until(() => has('איתור המיקום שלי'), 'asks for a press');
+  assert.equal(prompts, 0);
+  fix = { latitude: stop.lat, longitude: stop.lon, accuracy: 9 };
+  await tap('איתור המיקום שלי');
+  assert.equal(prompts, 1);
+  await until(() => card('home')?.props.accessibilityLabel.includes('יציאה'), 'next trip');
+  assert.match(card('home').props.accessibilityLabel, /^הביתה, .+, יציאה (בעוד|ב־|עכשיו).*, הגעה \d\d:\d\d, .+, מחיר ₪\d+/);
+
+  // The place is the same as the best trip of the full search.
+  const point = q.locationPoint(stop.lat, stop.lon, 9);
+  const [saved] = await q.getStops(db, [target.id]);
+  const { rows } = await q.searchTrips(db, meta, point, saved, at);
+  const [best] = q.rankPlans(q.worthwhile(rows), 'best');
+  assert.ok(card('home').props.accessibilityLabel.includes('הגעה ' + q.clock(best.reach, at)));
+
+  // A saved stop, with a bus that is on its way.
+  storage.set('transit.favoriteStops.v1', JSON.stringify([{ id: stop.id, code: stop.code }]));
+  const ride = (await q.departures(db, meta, stop.id, at)).find((r) => r.mode === 3);
+  const calls = await q.calls(db, ride.pattern), own = calls.find((c) => c.seq === ride.seq);
+  const route = (await q.patternRoute(db, ride.pattern)).route;
+  const origin = ride.depart - own.dep, near = calls.find((c) => c.seq === ride.seq - 2);
+  liveAnswer = async () => [String(at), [route, origin, at, near.seq, near.lat, near.lon].join(',')].join(';');
+  act(() => tree.unmount());
+  await mount();
+  const stopCard = () => tree.root.findAllByProps({ testID: 'home-stop' }).find((e) => e.type === 'Pressable');
+  await until(() => stopCard() && /בעוד \d+ דק׳|עכשיו|בעוד דקה/.test(content(stopCard())), 'live stop');
+  assert.match(content(stopCard()), new RegExp(stop.code + ' · 0 מ׳ ממך'));
+  assert.equal(prompts, 1, 'permission is remembered');
+
+  // Opening a stop and pressing back returns here, and so does a trip.
+  await act(async () => stopCard().props.onPress());
+  await until(() => has('הגעות לתחנה'), 'stop board');
+  await act(async () => { back(); });
+  await until(() => has('נסיעות מהמיקום שלך'), 'back home');
+  await until(() => card('home')?.props.accessibilityLabel.includes('יציאה'), 'trip again');
+  await act(async () => card('home').props.onPress());
+  await until(() => buttons().some((e) => e.props.accessibilityLabel?.startsWith('יציאה ')), 'full results');
+  await act(async () => { back(); });
+  await until(() => has('נסיעות מהמיקום שלך'), 'back home again');
+  await act(async () => { assert.equal(back(), false); });
+
+  // Search starts from here. Work can be the present position, and a place can be removed.
+  await tap('לאן נוסעים?');
+  assert.equal(tree.root.findByType('TextInput').props.accessibilityLabel, 'חיפוש תחנת יעד');
+  await tap('בית');
+  await until(() => has('הוספה'), 'home tab');
+  await tap('הוספה עבודה');
+  await tap('המיקום הנוכחי שלי');
+  await until(() => card('work')?.props.accessibilityLabel.includes('המקום הזה ממש לידך'), 'at work');
+  assert.ok(JSON.parse(storage.get('transit.places.v1')).work.address);
+  await tap('עריכת המקומות');
+  await tap('הסרת בית');
+  await until(() => !JSON.parse(storage.get('transit.places.v1')).home, 'removed');
+  await tap('סיום עריכה');
+  assert.ok(!card('home') && card('work'));
 });

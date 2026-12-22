@@ -330,6 +330,11 @@ relative to firstDay, so this is a different mix of weekdays from the newer down
 - Backtest on 16 real files of 2026-12-22, about 07:12 to 07:30, comparing estimates with the recorded passing time. Within two minutes: 89% at 1-5 minutes ahead (timetable 33%), 63% at 5-10 (26%), 43% at 10-20 (21%). Median error 47, 91 and 142 seconds. Estimates lean early in the morning rush. One quarter hour of one weekday only.
 - The native reader, layout and accuracy on a physical phone are not tested.
 
+### 0.21.0
+
+- 13 בדיקות מסך ו־24 בדיקות חיפוש עברו במחשב, כולל בדיקה חדשה למסך הפתיחה, טבלת המחירים והאזהרה על אוטובוס שלא מדווח.
+- לא נבדק בטלפון: מסך הפתיחה, מיקום אוטומטי, מהירות וסוללה.
+
 ### 0.20.0
 
 - TypeScript, 12 staged screen tests, 24 query tests (CHECK_MOT=1), LiveFeedCheck and TripWatchCheck passed. New cases: best-first order, hidden trips, automatic update rules, live companion, bus marker, and handing reminders to the follower.

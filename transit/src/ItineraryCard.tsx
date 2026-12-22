@@ -34,7 +34,7 @@ const duration = (minutes: number) => {
     ? minutes + ' דק׳'
     : Math.floor(minutes / 60) + ' ש׳' + (minutes % 60 ? ' ' + (minutes % 60) + ' דק׳' : '');
 };
-function mode(r: q.Ride, dark: boolean) {
+export function rideMode(r: q.Ride, dark: boolean) {
   if (r.mode === 2)
     return {
       icon: 'train',
@@ -192,7 +192,7 @@ function RideRow({
   const s = useThemedStyles(styles),
     c = useTheme();
   const r = leg.ride,
-    m = mode(r, c.dark);
+    m = rideMode(r, c.dark);
   const title = [m.name, r.line].filter(Boolean).join(' ');
   return (
     <View style={s.step}>
@@ -244,7 +244,7 @@ function timeChoices(options: q.PlannedTrip[], time: number, dark: boolean) {
   });
   const single = changed.length === 1 ? changed[0] : undefined;
   const ride = single && first.legs[single.index].ride;
-  const modeName = ride && mode(ride, dark).name;
+  const modeName = ride && rideMode(ride, dark).name;
   const title =
     modeName === 'רכבת קלה'
       ? 'לרכבת הקלה'
@@ -321,7 +321,7 @@ export function ItineraryCard({
     arrival = q.clock(trip.arrive, time);
   const leave = q.clock(planned?.leave ?? trip.depart, time),
     reach = q.clock(planned?.reach ?? trip.arrive, time);
-  const names = trip.legs.map((l) => mode(l.ride, c.dark).name + ' ' + l.ride.line);
+  const names = trip.legs.map((l) => rideMode(l.ride, c.dark).name + ' ' + l.ride.line);
   const walks = !trip.walkCount
     ? ''
     : (planned?.walkingTime ?? trip.walkMinutes)
@@ -394,7 +394,7 @@ export function ItineraryCard({
         <View style={s.routeChain}>
           {startWalk && <Icon name="walk" color={c.muted} size={16} />}
           {trip.legs.map((leg, i) => {
-            const m = mode(leg.ride, c.dark),
+            const m = rideMode(leg.ride, c.dark),
               prev = trip.legs[i - 1];
             return (
               <React.Fragment key={i}>
