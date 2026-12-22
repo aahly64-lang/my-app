@@ -5,11 +5,13 @@ import Icon from '@expo/vector-icons/MaterialCommunityIcons';
 import { useTheme, useThemedStyles } from '../../src/theme';
 import { styles } from './styles';
 import * as q from './queries';
+import { delayText, liveKey, type LiveCall } from './Live';
 
 type Point = q.Platform & { current?: boolean };
 type Props = {
   trip: q.Itinerary;
   planned?: q.PlannedTrip;
+  live?: ReadonlyMap<string, LiveCall>;
   showWait?: boolean;
   alternatives?: q.PlannedTrip[];
   selectSchedule?: (p: q.PlannedTrip) => void;
@@ -173,7 +175,17 @@ function WalkRow({
   );
 }
 
-function RideRow({ leg, open, time }: { leg: q.RailLeg; open: (r: q.Ride) => void; time: number }) {
+function RideRow({
+  leg,
+  open,
+  time,
+  live,
+}: {
+  leg: q.RailLeg;
+  open: (r: q.Ride) => void;
+  time: number;
+  live?: LiveCall;
+}) {
   const s = useThemedStyles(styles),
     c = useTheme();
   const r = leg.ride,
@@ -203,6 +215,13 @@ function RideRow({ leg, open, time }: { leg: q.RailLeg; open: (r: q.Ride) => voi
           <Text style={s.stopClock}>{q.clock(r.depart, time)}</Text>
           <Text style={[s.detail, { flex: 1 }]}>עלייה · {place(leg.board)}</Text>
         </View>
+        {live && (
+          <Text style={live.cancelled ? s.warning : s.live}>
+            {live.cancelled
+              ? 'הנסיעה בוטלה לפי זמן אמת'
+              : 'זמן אמת · מגיע לתחנה ב־' + q.clock(live.eta, time) + ' · ' + delayText(live.eta, live.scheduled)}
+          </Text>
+        )}
         <View style={s.stopLine}>
           <Text style={s.stopClock}>{q.clock(leg.arrive, time)}</Text>
           <Text style={[s.detail, { flex: 1 }]}>ירידה · {place(leg.alight)}</Text>
@@ -261,6 +280,7 @@ export function ItineraryCard({
   open,
   useStops,
   planned,
+  live,
   showWait,
   tools,
   alternatives,
@@ -298,8 +318,21 @@ export function ItineraryCard({
         ? 'קטע הליכה'
         : trip.walkCount + ' קטעי הליכה';
   const boardTimes = trip.legs.map((leg) => q.clock(leg.ride.depart, time));
+  const calls = trip.legs.map((leg) => live?.get(liveKey(leg.ride)));
+  const firstCall = calls[0];
+  const liveSummary = calls
+    .map((call, i) =>
+      call
+        ? names[i] + (call.cancelled ? ' בוטל' : ' בזמן אמת ב־' + q.clock(call.eta, time) + ' ' + delayText(call.eta, call.scheduled))
+        : '',
+    )
+    .filter(Boolean)
+    .join(', ');
   const schedule = trip.legs.map((_, i) => names[i] + ' ב־' + boardTimes[i]).join(', ');
-  const wait = showWait && trip.depart - time <= 3600 ? q.scheduledWait(trip.depart, time) : '';
+  const wait =
+    showWait && !firstCall?.cancelled && trip.depart - time <= 3600
+      ? q.scheduledWait(firstCall?.eta ?? trip.depart, time)
+      : '';
   const extra = [
     changeText[trip.changes],
     walks,
@@ -312,7 +345,7 @@ export function ItineraryCard({
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded }}
-        accessibilityLabel={['יציאה ' + leave, 'הגעה ' + reach, ...names, extra, 'עלייה לפי הלוח ' + schedule, choices?.title]
+        accessibilityLabel={['יציאה ' + leave, 'הגעה ' + reach, ...names, extra, 'עלייה לפי הלוח ' + schedule, liveSummary, choices?.title]
           .filter(Boolean)
           .join(', ')}
         accessibilityHint={expanded ? 'סגירת פרטי הנסיעה' : 'פתיחת פרטי הנסיעה'}
@@ -354,7 +387,9 @@ export function ItineraryCard({
                     <Icon name={m.icon} size={16} color={m.color} />
                     <Text style={[s.routeNumber, { color: m.color }]}>{leg.ride.line || m.name}</Text>
                   </View>
-                  <Text testID="boarding-time" style={s.boardTime}>{boardTimes[i]}</Text>
+                  <Text testID="boarding-time" style={[s.boardTime, !!calls[i] && s.liveTime]}>
+                    {calls[i] ? (calls[i]!.cancelled ? 'בוטל' : q.clock(calls[i]!.eta, time)) : boardTimes[i]}
+                  </Text>
                 </View>
               </React.Fragment>
             );
@@ -460,7 +495,7 @@ export function ItineraryCard({
                       </Text>
                     </View>
                   ))}
-                <RideRow leg={leg} open={open} time={time} />
+                <RideRow leg={leg} open={open} time={time} live={calls[i]} />
               </React.Fragment>
             );
           })}

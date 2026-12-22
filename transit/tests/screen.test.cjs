@@ -77,7 +77,8 @@ const stubs = {
     ActivityIndicator: 'ActivityIndicator',
     StyleSheet: { create: (x) => x, hairlineWidth: 1 },
     BackHandler: { addEventListener: () => ({ remove() {} }) },
-    Keyboard: { dismiss() {} },
+    Keyboard: { dismiss() {}, addListener: () => ({ remove() {} }) },
+    AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
   },
   '@expo/vector-icons/Feather': 'Feather',
   '@expo/vector-icons/MaterialCommunityIcons': 'MaterialIcon',
@@ -117,6 +118,13 @@ const stubs = {
     },
   },
   react: React,
+};
+// No test may reach the real service.
+let liveAnswer = async () => ({ status: 503, headers: { get: () => null }, json: async () => ({}) });
+const liveUrls = [];
+globalThis.fetch = (url, init) => {
+  liveUrls.push(url);
+  return liveAnswer(url, init);
 };
 const cache = new Map();
 function load(file) {
@@ -348,8 +356,8 @@ test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
   await press('רכבת ישראל');
   await type('סבידור');
   await press('תחנה 17038');
-  await waitFor('יציאות מתוכננות');
-  await waitFor('זמני הגעה לתחנה');
+  await waitFor('הגעות לתחנה');
+  await waitFor('שורה בלי סימון');
   await waitFor('בעוד ');
   await pickDateTime('time', new Date(start + 3600000));
   await waitFor('לכיוון');
@@ -363,7 +371,7 @@ test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
   await press('כרמלית');
   await type('מסדה');
   await press('תחנה 17304');
-  await waitFor('יציאות מתוכננות');
+  await waitFor('הגעות לתחנה');
   await press('קווים');
   await press('רכבת ישראל');
   await type('726');
@@ -761,7 +769,7 @@ test('Offline address, direction-aware stops, final walk and timed feeder in bot
   const exactOpts = await a.suggestAddresses(index, exact.street + ' ' + exact.number + ' ' + exact.area);
   assert.ok(exactOpts.some((x) => !x.streetOnly && x.point.lat === exact.lat));
   const p = options[0].point,
-    be = (await q.findStops(db, '63542'))[0];
+    be = (await q.findStops(db, '4218'))[0];
   const start = q.addressPoint('מוצא לבדיקה', be.lat + 0.0008, be.lon + 0.0006);
   const at = Date.parse('2026-12-20T06:30:00+02:00') / 1000;
   const meta = await q.metadata(db);
@@ -1406,4 +1414,157 @@ test('GPS origin: chronological door times, one card for three tram departures, 
   await tap('20 דק׳ לפחות');
   await until(() => labels()[0]?.includes('רכבת קלה 1 ב־09:38'), 'only feasible connection');
   assert.ok(!labels()[0].includes('אפשרויות לרכבת'));
+});
+
+test('Live service client: limits, unknown stops, stale reports and failures', async () => {
+  const live = load(path.resolve('transit/src/Live.ts'));
+  const at = Date.parse('2026-12-20T08:26:00+02:00') / 1000;
+  const iso = (t) => new Date((t + 7200) * 1000).toISOString().slice(0, 19).replace('T', ' ') + '+02:00';
+  assert.equal(live.readTime(iso(at)), at);
+  for (const junk of ['None', null, 5, '2026-12-20 08:26:00', 'x']) assert.equal(live.readTime(junk), undefined);
+  const visit = (extra) => ({ line_id: '9', line_name: '1', eta: iso(at + 300), departed: iso(at - 600), timestamp: iso(at - 20), ...extra });
+  assert.equal(live.parseVisits([visit()], at).length, 1);
+  assert.equal(live.parseVisits([visit({ timestamp: iso(at - 900) })], at).length, 0, 'old report');
+  assert.equal(live.parseVisits([visit({ eta: iso(at - 300) })], at).length, 0, 'already passed');
+  assert.equal(live.parseVisits([visit({ eta: 'None' }), null], at).length, 0);
+  assert.equal(live.parseVisits([visit(), visit({ eta: iso(at + 330), timestamp: iso(at) })], at)[0].eta, at + 330);
+  let clock = at;
+  const urls = [];
+  let answer = (url) => ({ status: 200, body: { errors: null, visits: {} } });
+  const make = () => live.createClient(async (url) => {
+    urls.push(url);
+    const a = answer(url);
+    return { status: a.status, headers: { get: () => a.retry ?? null }, json: async () => a.body };
+  }, () => clock);
+  let read = make();
+  await Promise.all([read(['10', '11']), read(['11', '10'])]);
+  await read(['10']);
+  assert.deepEqual(urls, ['https://curlbus.app/10+11'], 'shared and cached');
+  clock += 50;
+  await read(['10']);
+  assert.equal(urls.length, 2);
+  for (const c of ['20', '21', '22']) await read([c]);
+  await assert.rejects(read(['23']), { reason: 'busy' });
+  assert.equal(urls.length, 5, 'never a fifth request within the window');
+  clock += 11;
+  answer = (url) => url.includes('99')
+    ? { status: 200, body: { errors: ['Invalid stop code 99\n'] } }
+    : { status: 200, body: { errors: null, visits: { 30: [visit({ eta: iso(clock + 60), timestamp: iso(clock) })] } } };
+  const board = await read(['30', '99']);
+  assert.equal(board.get('30').length, 1);
+  assert.ok(!board.has('99'));
+  await assert.rejects(read(['99']), { reason: 'stop' });
+  read = make();
+  answer = () => ({ status: 403, body: {} });
+  const before = urls.length;
+  await assert.rejects(read(['40']), { reason: '403' });
+  await assert.rejects(read(['41']), { reason: '403' });
+  assert.equal(urls.length, before + 1, 'backs off after a refusal');
+  clock += 31;
+  answer = () => ({ status: 429, retry: '15', body: {} });
+  await assert.rejects(read(['40']), { reason: '429' });
+  clock += 14;
+  await assert.rejects(read(['40']), { reason: '429' });
+  assert.equal(urls.length, before + 2);
+  assert.equal(live.delayText(at + 240, at), 'איחור 4 דק׳');
+  assert.equal(live.delayText(at - 120, at), 'מקדים ב־2 דק׳');
+  assert.equal(live.delayText(at + 20, at), 'בזמן');
+});
+
+test('Search opens at the top; live times, delay and cancellation on the stop board and on a trip', async (t) => {
+  const d = new DatabaseSync('israel.db', { readOnly: true });
+  const db = { getAllAsync: async (sql, ...args) => d.prepare(sql).all(...args) };
+  const previous = Date.now, priorAnswer = liveAnswer;
+  const at = Date.parse('2026-12-20T08:26:00+02:00') / 1000;
+  Date.now = () => at * 1000;
+  const q = load(path.resolve('transit/src/queries.ts'));
+  const meta = await q.metadata(db);
+  const iso = (x) => new Date((x + 7200) * 1000).toISOString().slice(0, 19).replace('T', ' ') + '+02:00';
+  const [stop] = await q.findStops(db, '61467');
+  const info = d.prepare('SELECT p.route,v.dep FROM patterns p JOIN visits v ON v.pattern=p.id WHERE p.id=? AND v.seq=?');
+  const visit = (ride, late, extra = {}) => {
+    const row = info.get(ride.pattern, ride.seq);
+    return { line_id: row.route, line_name: ride.line, eta: iso(ride.atStop + late), departed: iso(ride.depart - row.dep), timestamp: iso(at - 10), ...extra };
+  };
+  const upcoming = await q.departures(db, meta, stop.id, at);
+  const earlier = (await q.departures(db, meta, stop.id, at - 3600)).filter((r) => r.depart < at - 60);
+  assert.ok(upcoming.length > 4 && earlier.length, 'busy stop');
+  const missed = earlier[0];
+  let visits = [visit(upcoming[0], 240), visit(upcoming[1], 0, { status: 'cancelled' }), visit(missed, at - missed.atStop + 120)];
+  liveAnswer = async () => ({ status: 200, headers: { get: () => null }, json: async () => ({ errors: null, visits: { 61467: visits } }) });
+  let tree;
+  t.after(() => {
+    if (tree) act(() => tree.unmount());
+    Date.now = previous;
+    liveAnswer = priorAnswer;
+    d.close();
+  });
+  const content = (e) => typeof e === 'string' ? e : e.children.map(content).join('');
+  const buttons = () => tree.root.findAllByType('Pressable');
+  const until = async (fn, msg) => {
+    for (let i = 0; i < 100; i++) {
+      if (fn()) return;
+      await act(async () => delay(25));
+    }
+    assert.fail(msg + ': ' + content(tree.root).slice(0, 900));
+  };
+  const tap = async (label) => {
+    const el = () => buttons().find((e) => e.props.accessibilityLabel === label || content(e) === label)
+      ?? buttons().find((e) => content(e).includes(label));
+    await until(el, label);
+    await act(async () => { await el().props.onPress(); });
+  };
+  const type = (v) => act(async () => tree.root.findByType('TextInput').props.onChangeText(v));
+  // Earlier tests used other clocks and a failing service.
+  for (const name of ['useLive.ts', 'TransitPane.tsx']) cache.delete(path.resolve('transit/src/' + name));
+  const Pane = load(path.resolve('transit/src/TransitPane.tsx')).default;
+  await act(async () => { tree = create(React.createElement(Pane, { db })); });
+  await type('61467');
+  await tap('תחנה 61467');
+  await until(() => content(tree.root).includes('זמן אמת פעיל'), 'live board');
+  await until(() => content(tree.root).includes('איחור 4 דק׳'), 'delay');
+  assert.ok(content(tree.root).includes('הנסיעה בוטלה לפי זמן אמת'));
+  const rows = buttons().map(content).filter((x) => x.includes('זמן אמת'));
+  assert.equal(rows.length, 3);
+  assert.ok(rows.some((x) => x.includes('בעוד 2 דק׳') && x.includes('בלוח ' + q.clock(missed.atStop))), 'a late bus that left the timetable list');
+
+  // The destination editor is the first visible thing on the page.
+  await tap('מסלול מכאן');
+  const hidden = (e) => {
+    for (let p = e; p; p = p.parent) if ([p.props.style].flat(3).some((x) => x?.display === 'none')) return true;
+    return false;
+  };
+  const input = tree.root.findByType('TextInput');
+  assert.ok(!hidden(input));
+  for (const label of ['תחנות', 'קווים']) assert.ok(hidden(buttons().find((e) => content(e) === label)), label);
+  assert.ok(hidden(buttons().find((e) => e.props.accessibilityLabel?.startsWith('בחירת תחנת מוצא'))));
+  await tap('ביטול');
+  assert.ok(!hidden(buttons().find((e) => content(e) === 'קווים')));
+  await tap('חיפוש תחנת יעד');
+
+  // Direct trip from the same stop: the live time replaces the printed one.
+  const all = await q.departures(db, meta, stop.id, at);
+  const ride = all.find((r) => r.mode === 3 && r.depart > at + 300);
+  const target = (await q.calls(db, ride.pattern)).find((c) => c.seq >= ride.seq + 8 && c.alight === 0);
+  visits = all.filter((r) => r.depart <= at + 3600).map((r) => visit(r, 180));
+  // The first answer is cached for the station, so move past it.
+  Date.now = () => (at + 60) * 1000;
+  await type(target.code);
+  await tap('תחנה ' + target.code);
+  const cards = () => buttons().filter((e) => e.props.accessibilityLabel?.startsWith('יציאה '));
+  await until(() => cards().some((e) => e.props.accessibilityLabel.includes('בזמן אמת ב־')), 'live trip');
+  const card = cards().find((e) => e.props.accessibilityLabel.includes('קו ' + ride.line + ' בזמן אמת ב־' + q.clock(ride.atStop + 180) + ' איחור 3 דק׳'));
+  assert.ok(card, cards()[0].props.accessibilityLabel);
+  assert.ok(card.findAllByProps({ testID: 'boarding-time' }).map(content).includes(q.clock(ride.atStop + 180)));
+  await act(async () => card.props.onPress());
+  await until(() => content(tree.root).includes('זמן אמת · מגיע לתחנה ב־' + q.clock(ride.atStop + 180) + ' · איחור 3 דק׳'), 'live leg');
+  assert.ok(liveUrls.at(-1).split('/').at(-1).split('+').length <= 12);
+  // A refusal must fall back to the timetable and say so.
+  liveAnswer = async () => ({ status: 403, headers: { get: () => null }, json: async () => ({}) });
+  Date.now = () => (at + 180) * 1000;
+  await tap('תחנות');
+  await type('61467');
+  await tap('תחנה 61467');
+  await until(() => content(tree.root).includes('אין זמן אמת כרגע · שגיאה 403 · מוצגות שעות הלוח'), 'fallback');
+  await until(() => buttons().some((e) => /בעוד \d+ דק׳/.test(content(e))), 'timetable rows');
 });

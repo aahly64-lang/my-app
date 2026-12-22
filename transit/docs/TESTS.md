@@ -317,3 +317,8 @@ relative to firstDay, so this is a different mix of weekdays from the newer down
 - Passed local TypeScript check, 3 importer tests, 22 query tests and 8 staged tests. Android prebuild and Metro export succeeded.
 - Tested a delayed phone address while routing, dragging the pin, restoring the initial selection, confirming a correction and reversing direction. A late response for the old fix did not replace the corrected label. Verified station roles, walking estimates, location accuracy, Google map type and unchanged local storage. Tested device timeout, partial results, low accuracy, ambiguous streets and offline lookup against the bundled directory.
 - Reviewed simulated right-to-left screens at 320, 360 and 420 pixels. The phone response, map and GPS were simulated. Actual address coverage, GPS reception and native tiles require Android testing.
+
+### 0.18.0
+
+- TypeScript and 12 staged tests passed. New tests cover the live client (shared cache, request limit, unknown stop, stale report, refusal and 429 waits), a late bus missing from the timetable list, cancellation, live time on a trip card and leg, fallback text, and the editor being the first visible element.
+- All live answers are synthetic. curlbus.app answered HTTP 403 to the development environment. Real answers, the keyboard and the layout still need a physical phone.

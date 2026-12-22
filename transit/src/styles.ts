@@ -311,6 +311,8 @@ export const styles = (c: Palette) =>
     },
     badgeText: { fontSize: 16, fontWeight: '700', color: c.onPrimary },
     transfer: { backgroundColor: c.subtle, borderRadius: 11, gap: 4, padding: 11 },
+    live: { fontSize: 14, fontWeight: '700', color: c.success },
+    liveTime: { color: c.success },
     warning: { color: c.warnText, backgroundColor: c.warnBg, fontSize: 14, padding: 12, borderRadius: 14 },
     loader: { paddingVertical: 14 },
     footer: { color: c.muted, fontSize: 12, lineHeight: 18, textAlign: 'center', marginTop: 10 },
