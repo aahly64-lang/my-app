@@ -20,8 +20,8 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       RELEASE_TAG: transit-preview-v0.21.0
-      TESTED_COMMIT: b1eb249ab7c74fc02ae04d23e5ee8f2569a79649
-      BUILD_RUN: "51000570926"
+      TESTED_COMMIT: b2f7585dd4454bac6e8cb716dd6f77c1dae08d61
+      BUILD_RUN: "51001020704"
       EXPECTED_SIGNER: fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c
     steps:
       - name: Wait for and verify the pinned build
@@ -48,7 +48,7 @@ jobs:
           grep -Ex "(Signer #1|V2 Signer:) certificate SHA-256 digest: $EXPECTED_SIGNER" signature.txt
           grep -Fx 'Verified using v2 scheme (APK Signature Scheme v2): true' signature.txt
           "$(dirname "$tool")/aapt" dump badging "$apk" > badging.txt
-          grep -E "^package: name='com.avi.personalboard.transitpreview' versionCode='23' versionName='0.21.0'" badging.txt
+          grep -E "^package: name='com.avi.personalboard.transitpreview' versionCode='24' versionName='0.21.0'" badging.txt
           python3 - <<'PYCODE'
           import sqlite3, zipfile, pathlib
           with zipfile.ZipFile('transit-preview-0.21.0.apk') as z:
