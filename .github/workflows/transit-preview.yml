@@ -64,8 +64,13 @@ jobs:
       - name: Test the live bus reader
         run: |
           mkdir -p "$RUNNER_TEMP/jars"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/jars/brotli.jar" https://repo1.maven.org/maven2/org/brotli/dec/0.1.2/dec-0.1.2.jar
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/jars/gson.jar" https://repo1.maven.org/maven2/com/google/code/gson/gson/2.11.0/gson-2.11.0.jar
+          # Maven Central sometimes answers 429 to shared runners. The checksums below cover both sources.
+          fetch() {
+            curl -fsSL --retry 2 -o "$RUNNER_TEMP/jars/$1.jar" "https://repo1.maven.org/maven2/$2" ||
+              curl -fsSL --retry 3 -o "$RUNNER_TEMP/jars/$1.jar" "https://maven-central.storage-download.googleapis.com/maven2/$2"
+          }
+          fetch brotli org/brotli/dec/0.1.2/dec-0.1.2.jar
+          fetch gson com/google/code/gson/gson/2.11.0/gson-2.11.0.jar
           echo "615c0c3efef990d77831104475fba6a1f7971388691d4bad1471ad84101f6d52  $RUNNER_TEMP/jars/brotli.jar" | sha256sum --check
           echo "57928d6e5a6edeb2abd3770a8f95ba44dce45f3b23b7a9dc2b309c581552a78b  $RUNNER_TEMP/jars/gson.jar" | sha256sum --check
           JARS="$RUNNER_TEMP/jars/brotli.jar:$RUNNER_TEMP/jars/gson.jar"
