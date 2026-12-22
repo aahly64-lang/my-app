@@ -26,7 +26,7 @@ module.exports = function withUpdates(config) {
       app[kind] = (app[kind] ?? []).filter((x) => x.$['android:name'] !== name);
       app[kind].push({ $: { 'android:name': name, 'android:exported': 'false', ...extra } });
     };
-    add('service', 'il.board.transit.TripService', { 'android:foregroundServiceType': 'dataSync' });
+    add('service', 'il.board.transit.TripService', { 'android:foregroundServiceType': 'dataSync|location' });
     add('receiver', 'il.board.transit.TripAlarm', {});
     return cfg;
   });

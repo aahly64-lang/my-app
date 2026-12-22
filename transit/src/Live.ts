@@ -276,8 +276,48 @@ export function connections(trip: q.PlannedTrip, live: LegLive[]): Connection[] 
     };
   });
 }
+/** A delay below this does not move a card, so the list stays calm. */
+const calm = 180;
+/** What becomes of a planned trip with the live times that are known. Undefined when a bus is missed. */
+export function delayedTrip(trip: q.PlannedTrip, calls: ReadonlyMap<string, LiveCall>, now: number) {
+  let leave = trip.leave,
+    reach = trip.leave;
+  for (const [i, leg] of trip.legs.entries()) {
+    const call = calls.get(liveKey(leg.ride));
+    const late = call && Math.abs(call.eta - call.scheduled) >= calm ? call.eta - call.scheduled : 0;
+    const depart = leg.ride.depart + late;
+    if (call?.gone || (i ? depart < reach + trip.walkParts[i] * 60 : depart < now + trip.beforeMinutes * 60)) return;
+    if (!i) leave += late;
+    reach = leg.arrive + late;
+  }
+  return { ...trip, leave, reach: reach + trip.reach - trip.legs[trip.legs.length - 1].arrive };
+}
+/** The same cards in the order that the live times give them. Cards with a missed bus go last. */
+export function liveOrder(
+  cards: q.PlanGroup[],
+  order: q.PlanOrder,
+  calls: ReadonlyMap<string, LiveCall>,
+  now: number,
+): q.PlanGroup[] {
+  const place = new Map<q.PlannedTrip, q.PlanGroup>();
+  const missed: q.PlanGroup[] = [];
+  for (const card of cards) {
+    const trip = delayedTrip(card.trip, calls, now);
+    if (trip) place.set(trip, card);
+    else missed.push(card);
+  }
+  return [...q.rankPlans([...place.keys()], order).map((p) => place.get(p)!), ...missed];
+}
+
+/** `remind`: the ordinary reminders. `wake`: an alarm this many stops before getting off, 0 without one. */
+export type WatchOptions = { remind: boolean; wake: number };
 /** What the background follower needs. It has no access to the timetable. */
-export async function watchPlan(db: q.Reader, trip: q.PlannedTrip, backups: string[] = []) {
+export async function watchPlan(
+  db: q.Reader,
+  trip: q.PlannedTrip,
+  backups: string[] = [],
+  options: WatchOptions = { remind: true, wake: 0 },
+) {
   const legs = await Promise.all(
     trip.legs.map(async (leg, i) => {
       const [{ route, mode }, calls] = await Promise.all([
@@ -304,5 +344,5 @@ export async function watchPlan(db: q.Reader, trip: q.PlannedTrip, backups: stri
       };
     }),
   );
-  return JSON.stringify({ key: trip.key, legs });
+  return JSON.stringify({ key: trip.key, legs, ...options });
 }

@@ -6,7 +6,6 @@ import { LocationDiagnostics } from './LocationDiagnostics';
 import { suggestAddresses, Suggestion } from './Addresses';
 import { NearbySummary } from './EndpointPicker';
 import * as Location from 'expo-location';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import Feather from '@expo/vector-icons/Feather';
 import { useThemedStyles, useTheme } from '../../src/theme';
 import { styles } from './styles';
@@ -292,105 +291,6 @@ export function RequestBox({
           )}
         </View>
       )}
-    </View>
-  );
-}
-const saved = 'transit.trips.v1';
-type Pair = [q.Stop, q.Stop];
-export function SavedPairs({
-  db,
-  from,
-  to,
-  apply,
-}: {
-  db: q.Reader;
-  from?: q.Stop;
-  to?: q.Stop;
-  apply: (a: q.Stop, b: q.Stop) => void;
-}) {
-  const s = useThemedStyles(styles);
-  const [rows, set] = useState<Pair[]>(),
-    [msg, show] = useState(''),
-    [open, toggle] = useState(false),
-    [busy, wait] = useState(false);
-  useEffect(() => {
-    let active = true;
-    (async () => {
-      const keys: [string, string, string, string][] = JSON.parse(
-        (await AsyncStorage.getItem(saved)) || '[]',
-      );
-      const stops = await q.getStops(
-        db,
-        keys.slice(0, 12).flatMap((k) => k.slice(0, 2)),
-      );
-      const next: Pair[] = [];
-      for (const [a, b, ca, cb] of keys.slice(0, 12)) {
-        const x = stops.find((t) => t.id === a && t.code === ca),
-          y = stops.find((t) => t.id === b && t.code === cb);
-        if (x && y) next.push([x, y]);
-      }
-      if (active) set(next);
-    })().catch(() => {
-      if (active) show('טעינת המסלולים השמורים נכשלה.');
-    });
-    return () => {
-      active = false;
-    };
-  }, [db]);
-  async function save(next: Pair[]) {
-    if (next.length > 12) {
-      show('הגעת ל־12 מסלולים. אפשר להסיר מסלול שמור.');
-      return;
-    }
-    wait(true);
-    try {
-      await AsyncStorage.setItem(saved, JSON.stringify(next.map(([a, b]) => [a.id, b.id, a.code, b.code])));
-      set(next);
-      show('');
-    } catch {
-      show('השמירה במכשיר נכשלה.');
-    } finally {
-      wait(false);
-    }
-  }
-  const add =
-    from &&
-    to &&
-    !from.current &&
-    !to.current &&
-    rows &&
-    !rows.some(([a, b]) => a.id === from.id && b.id === to.id);
-  if (!add && !rows?.length && !msg) return null;
-  return (
-    <View style={s.section}>
-      <View style={s.wrap}>
-        {add && (
-          <Button
-            label="שמירת מוצא ויעד"
-            icon="bookmark"
-            disabled={busy}
-            action={() => save([[from, to], ...rows])}
-          />
-        )}
-        {!!rows?.length && (
-          <Button label={'נסיעות שמורות · ' + rows.length} on={open} action={() => toggle(!open)} />
-        )}
-      </View>
-      {open &&
-        rows?.map(([a, b], i) => (
-          <View key={i} style={s.between}>
-            <Pressable style={s.grow} accessibilityRole="button" onPress={() => apply(a, b)}>
-              <Text style={s.title}>
-                {a.name} ← {b.name}
-              </Text>
-              <Text style={s.small}>
-                {a.code} · {b.code}
-              </Text>
-            </Pressable>
-            <Button label="הסרה" disabled={busy} action={() => save(rows.filter((_, j) => j !== i))} />
-          </View>
-        ))}
-      {!!msg && <Text style={s.warning}>{msg}</Text>}
     </View>
   );
 }

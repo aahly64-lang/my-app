@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, Switch, Text, TouchableOpacity, View } from 'react-native';
 import { CalendarEvent, GeoAlarm, PhoneCalendar } from '../modules/geo-alarm';
+import { leaveLines, meetingKey } from './leaveAt';
 import { useAppStyles } from './appStyles';
 import { useTheme } from './theme';
 import {
@@ -149,12 +150,14 @@ export function MeetingsCard({ active }: { active: boolean }) {
   const c = useTheme();
   const [events, setEvents] = useState<CalendarEvent[]>([]);
   const [open, setOpen] = useState(true);
+  const [leave, setLeave] = useState<Map<string, string>>(); // 🚌 1.66.0
 
   const load = useCallback(async () => {
     const now = new Date();
     const from = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
     const to = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 2).getTime();
     const list = await loadMeetings(from, to);
+    setLeave(await leaveLines());
     // past meetings of today drop out
     setEvents(list.filter((e) => e.allDay || e.end > Date.now()));
   }, []);
@@ -198,6 +201,7 @@ export function MeetingsCard({ active }: { active: boolean }) {
                           {eventTime(e)}
                           {e.location ? ` · 📍 ${e.location}` : ''}
                         </Text>
+                        {leave?.has(meetingKey(e)) ? <Text style={styles.itemSub}>🚌 {leave.get(meetingKey(e))}</Text> : null}
                       </View>
                     </TouchableOpacity>
                   ))}

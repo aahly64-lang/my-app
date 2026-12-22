@@ -17,6 +17,8 @@ type Props = {
   tips?: Tips;
   /** Say what happens when the change is missed without opening the card. */
   ahead?: boolean;
+  /** Told when the card opens and closes. */
+  opened?: (open: boolean) => void;
   last?: LastTrip;
   live?: ReadonlyMap<string, LiveCall>;
   missing?: ReadonlyMap<string, number>;
@@ -304,6 +306,7 @@ export function ItineraryCard({
   tips,
   ahead,
   last: lastOne,
+  opened,
 }: Props) {
   const s = useThemedStyles(styles),
     c = useTheme();
@@ -390,7 +393,10 @@ export function ItineraryCard({
           .filter(Boolean)
           .join(', ')}
         accessibilityHint={expanded ? 'סגירת פרטי הנסיעה' : 'פתיחת פרטי הנסיעה'}
-        onPress={() => set(!expanded)}
+        onPress={() => {
+          set(!expanded);
+          opened?.(!expanded);
+        }}
         style={({ pressed }) => [s.journeyToggle, pressed && s.pressed]}
       >
         <View style={s.between}>

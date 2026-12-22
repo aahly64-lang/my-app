@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Text, TouchableOpacity, View } from 'react-native';
 import { SQLiteProvider, useSQLiteContext, type SQLiteDatabase } from 'expo-sqlite';
 import TransitPane from '../transit/src/TransitPane';
+import { OutsideContext, type Outside } from '../transit/src/Outside';
 import { updater, type ScheduleSource } from '../transit/src/ScheduleControl';
 import { addressName, addresses, scheduleName, schedule } from './transitData';
 import { onTransitRestored } from './transitStore';
@@ -13,7 +14,7 @@ const open = async (db: SQLiteDatabase) => {
   await db.execAsync('PRAGMA query_only=ON');
   if (!(await db.getFirstAsync('SELECT firstDay,lastDay FROM meta'))) throw Error('Missing schedule');
 };
-const version = 'תחבורה 0.22.0';
+const version = 'תחבורה 0.23.0';
 
 function WithAddresses({ db, source, active }: { db: SQLiteDatabase; source: ScheduleSource; active: boolean }) {
   return <TransitPane db={db} addresses={useSQLiteContext()} source={source} active={active} version={version} />;
@@ -36,7 +37,7 @@ function Screen({ source, active, onReady }: { source: ScheduleSource; active: b
   );
 }
 
-function TransitTab({ active }: { active: boolean }) {
+function TransitTab({ active, outside }: { active: boolean; outside?: Outside }) {
   const c = useTheme();
   const [selected, setSelected] = useState<string>();
   const [ready, setReady] = useState(false);
@@ -104,7 +105,9 @@ function TransitTab({ active }: { active: boolean }) {
             setTimeout(() => (source.name === scheduleName ? setFailed(true) : activate(scheduleName)), 0)
           }
         >
-          <Screen source={source} active={active} onReady={onReady} />
+          <OutsideContext.Provider value={outside}>
+            <Screen source={source} active={active} onReady={onReady} />
+          </OutsideContext.Provider>
         </SQLiteProvider>
       )}
     </View>

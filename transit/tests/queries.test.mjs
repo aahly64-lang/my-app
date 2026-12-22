@@ -463,6 +463,24 @@ test('Three buses with two same-stop changes work overnight and obey restriction
   }
 });
 if (process.env.CHECK_MOT) {
+  const busy = connect('israel.db');
+  test('A long trip to a busy place is found: arrivals of other lines do not push it out', async () => {
+    const meta = await q.metadata(busy);
+    const places = {
+      haifa: q.addressPoint('חיפה', 32.794, 34.9896),
+      dizengoff: q.addressPoint('דיזנגוף', 32.0777, 34.7741),
+      jerusalem: q.addressPoint('ירושלים', 31.7857, 35.2007),
+    };
+    const at = epoch('2026-12-23T08:00:00+02:00');
+    for (const [a, b] of [['haifa', 'dizengoff'], ['haifa', 'jerusalem'], ['jerusalem', 'dizengoff']]) {
+      const { rows } = await q.searchTrips(busy, meta, places[a], places[b], at, {});
+      assert.ok(rows.length, a + ' to ' + b);
+      // Not only the first hour.
+      assert.ok(Math.max(...rows.map((r) => r.leave)) > at + 3 * 3600, a + ' to ' + b);
+    }
+  });
+}
+if (process.env.CHECK_MOT) {
   const base = connect('israel.db');
   test('National arrive-by and departure results have working transfers and leg maps', async () => {
     const meta = await q.metadata(base);

@@ -187,6 +187,7 @@ object RingScheduler {
 
   @Synchronized
   fun schedule(ctx: Context, ring: JSONObject) {
+    AppKills.check(ctx, "set")
     val id = ring.getString("id")
     val all = load(ctx)
     val before = all.optJSONObject(id)
@@ -395,6 +396,7 @@ object RingScheduler {
    */
   @Synchronized
   fun rescheduleAll(ctx: Context, source: String = "boot"): Int {
+    AppKills.check(ctx, source)
     val all = load(ctx)
     val now = System.currentTimeMillis()
     // 1.54.0: after a time / time-zone change a repeating ring keeps its hour on the clock (it kept the old
@@ -473,10 +475,12 @@ object RingScheduler {
     return missed.size
   }
 
-  private fun sourceText(source: String): String = when (source) {
+  fun sourceText(source: String): String = when (source) {
     "android.intent.action.BOOT_COMPLETED", "android.intent.action.LOCKED_BOOT_COMPLETED" -> "הפעלת הטלפון"
     "android.intent.action.MY_PACKAGE_REPLACED" -> "עדכון האפליקציה"
     "android.intent.action.TIME_SET", "android.intent.action.TIMEZONE_CHANGED" -> "שינוי שעה"
+    "app" -> "פתיחת האפליקציה"
+    "set" -> "עדכון של שעון או תזכורת"
     "check" -> "בדיקה ברקע"
     "steps" -> "בדיקה ברקע – מד צעדים"
     "ride" -> "בדיקה ברקע – נסיעה"
@@ -523,6 +527,41 @@ object RingScheduler {
   private fun minutesAgo(ms: Long): String = "" + maxOf(1L, ms / 60_000L) + " דק'"
 
   /**
+   * Future rings that Android doesn't know (id → time). A deleted ring has no PendingIntent any more;
+   * and Android's own "next alarm" must be at or before our earliest ring – later or none means ours are gone.
+   */
+  private fun lost(ctx: Context, all: JSONObject, now: Long): List<Pair<String, Long>> {
+    val out = ArrayList<Pair<String, Long>>()
+    val future = ArrayList<Pair<String, Long>>()
+    val it = all.keys()
+    while (it.hasNext()) {
+      val id = it.next()
+      val at = all.getJSONObject(id).optLong("at", 0L)
+      if (at <= now) continue
+      future.add(Pair(id, at))
+      val intent = Intent(ctx, RingReceiver::class.java).apply {
+        action = ACTION_RING
+        putExtra(EXTRA_RING_ID, id)
+        data = android.net.Uri.parse("geoalarm://ring/" + android.net.Uri.encode(id))
+      }
+      val exists = PendingIntent.getBroadcast(
+        ctx, id.hashCode(), intent, PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+      )
+      if (exists == null) out.add(Pair(id, at))
+    }
+    if (future.isEmpty() || out.isNotEmpty() || !canExact(ctx)) return out
+    val sysNext = try {
+      (ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager).nextAlarmClock?.triggerTime ?: 0L
+    } catch (e: Exception) { 0L }
+    val earliest = future.minOf { it.second }
+    return if (sysNext == 0L || sysNext > earliest + 1000L) future else out
+  }
+
+  /** 1.66.0: how many future rings Android doesn't know right now. Changes nothing. */
+  @Synchronized
+  fun unregistered(ctx: Context): Int = lost(ctx, load(ctx), System.currentTimeMillis()).size
+
+  /**
    * 1.54.0: a quick check whenever the app wakes in the background (steps every ~15 min, a ring, a ride):
    * every future ring must still be registered with Android. One that isn't (the phone dropped it) is set
    * again and logged; a ring whose time passed without ringing goes through rescheduleAll (missed notice).
@@ -530,45 +569,18 @@ object RingScheduler {
   @Synchronized
   fun ensureRegistered(ctx: Context, source: String): Int {
     return try {
+      AppKills.check(ctx, source, true)
       val all = load(ctx)
       val now = System.currentTimeMillis()
-      var earliest = 0L
-      var missed = false
-      val lost = ArrayList<Pair<String, Long>>()
       val it = all.keys()
       while (it.hasNext()) {
-        val id = it.next()
-        val at = all.getJSONObject(id).optLong("at", 0L)
-        if (at <= 0L) continue
-        if (at < now - 90_000L) { missed = true; continue }
-        if (at <= now) continue
-        if (earliest == 0L || at < earliest) earliest = at
-        val intent = Intent(ctx, RingReceiver::class.java).apply {
-          action = ACTION_RING
-          putExtra(EXTRA_RING_ID, id)
-          data = android.net.Uri.parse("geoalarm://ring/" + android.net.Uri.encode(id))
-        }
-        val exists = PendingIntent.getBroadcast(
-          ctx, id.hashCode(), intent, PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
-        )
-        if (exists == null) lost.add(Pair(id, at))
-      }
-      if (missed) {
-        rescheduleAll(ctx, "check")
-        return -1
-      }
-      // Android's own "next alarm" must be at or before our earliest ring; later / none = ours is gone.
-      val sysNext = try {
-        (ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager).nextAlarmClock?.triggerTime ?: 0L
-      } catch (e: Exception) { 0L }
-      if (earliest > 0L && canExact(ctx) && (sysNext == 0L || sysNext > earliest + 1000L) && lost.isEmpty()) {
-        val it2 = all.keys()
-        while (it2.hasNext()) {
-          val id = it2.next()
-          val at = all.getJSONObject(id).optLong("at", 0L)
-          if (at > now) lost.add(Pair(id, at))
+        val at = all.getJSONObject(it.next()).optLong("at", 0L)
+        if (at in 1L until now - 90_000L) {
+          rescheduleAll(ctx, "check")
+          return -1
         }
       }
+      val lost = lost(ctx, all, now)
       for ((id, at) in lost) setAlarm(ctx, id, at)
       if (lost.isNotEmpty()) log(ctx, "🩹 " + lost.size + " צלצולים לא היו רשומים – נרשמו מחדש (" + sourceText(source) + ")")
       lost.size

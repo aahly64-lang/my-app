@@ -4,6 +4,8 @@ import './src/geoTask';
 import './src/aiLinkTask';
 // 👣 yesterday's steps in the morning summary
 import './src/stepsTask';
+// 🚌 the transit timetable stays up to date
+import './src/transitTask';
 import { I18nManager } from 'react-native';
 import { registerRootComponent } from 'expo';
 import App from './App';

@@ -71,9 +71,11 @@ export default function ReliabilityWizard({ visible, reason, onClose }: { visibl
       const exits = GeoAlarm.appExitsSince(s.testStart);
       const forced = exits.find((e) => e.force);
       const last = forced
-        ? { at: Date.now(), ok: false, text: '❌ הטלפון עצר את האפליקציה בכוח – בלילה זה היה מוחק את השעונים. חזור על שלבים 5 ו-6 ובדוק שוב.' }
-        : exits.length
-          ? { at: Date.now(), ok: true, text: '✅ האפליקציה נסגרה בדרך רגילה – השעונים נשמרים. מצוין.' }
+        ? { at: Date.now(), ok: false, text: '❌ הטלפון סגר את האפליקציה ומחק את השעונים (רשמתי אותם מחדש). חזור על שלבים 6 ו-7 ובדוק שוב.' }
+        : exits.length && !(GeoAlarm.ringStatus()?.count ?? 0)
+          ? { at: Date.now(), ok: true, text: '✅ האפליקציה נסגרה, אבל לא היה אף שעון פעיל לבדוק. כדאי לחזור על הבדיקה עם שעון דלוק.' }
+          : exits.length
+          ? { at: Date.now(), ok: true, text: '✅ האפליקציה נסגרה והשעונים נשארו רשומים. מצוין.' }
           : { at: Date.now(), ok: true, text: '✅ האפליקציה לא נסגרה בכלל – היא נעולה ומוגנת. מצוין.' };
       s = { ...s, testStart: undefined, last };
       await save(s);
@@ -117,7 +119,7 @@ export default function ReliabilityWizard({ visible, reason, onClose }: { visibl
     await save(s);
     Alert.alert(
       '🧪 בדיקת עמידות',
-      'עכשיו:\n1. פתח את מסך "האחרונים" (הכפתור המרובע / החלקה מלמטה והחזקה).\n2. לחץ על פח האשפה ("נקה הכול").\n3. פתח שוב את האפליקציה.\n\nהאפליקציה תגיד אם הטלפון עצר אותה בכוח.'
+      'עכשיו:\n1. פתח את מסך "האחרונים" (הכפתור המרובע / החלקה מלמטה והחזקה).\n2. לחץ על פח האשפה ("נקה הכול").\n3. פתח שוב את האפליקציה.\n\nהאפליקציה תגיד אם השעונים נשארו רשומים.'
     );
   };
 

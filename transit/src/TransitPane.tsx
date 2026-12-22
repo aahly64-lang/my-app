@@ -24,7 +24,8 @@ import { Notices } from './Notices';
 import { DeparturePicker } from './DeparturePicker';
 import * as q from './queries';
 import type { Reader, Schedule, Stop, Route, Ride } from './queries';
-import { AddressSearch, RequestBox, SavedPairs } from './Places';
+import { AddressSearch, RequestBox } from './Places';
+import { SavedTrips } from './SavedTrips';
 import { Companion, TripTools, Alerts, ReturnCheck } from './Travel';
 import { ItineraryCard } from './ItineraryCard';
 import { useLive } from './useLive';
@@ -36,6 +37,7 @@ import {
   delayText,
   failureText,
   liveKey,
+  liveOrder,
   liveWindow,
   matchRides,
   maxLate,
@@ -497,6 +499,7 @@ const filters: [q.RailKind | null, string][] = [
   ['urban', 'רכבת עירונית'],
 ];
 
+const refreshEvery = 600;
 function TripResults({
   menu,
   setMenu,
@@ -568,9 +571,17 @@ function TripResults({
     setLimit(12);
   }, [order, chosen, from, to, direct, pace, kind, railOnly]);
   useEffect(() => setLimit(12), [prefs]);
+  // An open list of trips from now is searched again only every ten minutes. Between the searches the
+  // clock only removes what has already left, and live times come on their own.
+  const search = React.useMemo(
+    () => ({ at: time }),
+    [db, from, to, direct, pace, railOnly, kind, chosen, prefs],
+  );
+  if (chosen !== undefined || prefs.arriveBy || time < search.at || time - search.at >= refreshEvery) search.at = time;
+  const asked = search.at;
   const result = useRead(
-    () => bounded(q.searchTrips(db, meta, from, to, time, { ...prefs, direct, pace, railOnly, kind }), 25000),
-    [db, meta, from, to, direct, pace, railOnly, kind, chosen, prefs, time],
+    () => bounded(q.searchTrips(db, meta, from, to, asked, { ...prefs, direct, pace, railOnly, kind }), 25000),
+    [db, meta, from, to, direct, pace, railOnly, kind, chosen, prefs, asked],
     0,
     chosen === undefined,
   );
@@ -624,10 +635,10 @@ function TripResults({
   const shown = prefs.arriveBy ? [] : rows.slice(0, limit);
   const shownKeys = shown.map((g) => g.options.map((p) => p.key).join()).join();
   // Old departures stay on the cards until the new ones are read, otherwise they blink.
-  const linesVersion = React.useMemo(() => ({}), [shownKeys, time]);
+  const linesVersion = React.useMemo(() => ({}), [shownKeys, asked]);
   const lines = useRead(
     async () => {
-      const start = nowSearch && q.inRange(meta, time - maxLate) ? time - maxLate : time;
+      const start = nowSearch && q.inRange(meta, asked - maxLate) ? asked - maxLate : asked;
       const found = await Promise.all(
         shown.map(async ({ key, options }) => {
           const leg = options[0].legs[0];
@@ -659,8 +670,25 @@ function TripResults({
     true,
   ).value;
   const live = nowSearch ? matched?.calls : undefined;
+  // Late buses change the order of the cards, but never while one of them is open and being read.
+  const [openCards, setOpen] = useState<string[]>([]);
+  const ordered = React.useMemo(
+    () => (live && !showAll ? liveOrder(shown, order, live, time) : undefined),
+    [shownKeys, order, live, showAll],
+  );
+  const held = React.useRef<string[]>();
+  const cards = rows.slice(0, limit);
+  const reading = cards.some((g) => openCards.includes(g.key));
+  if (!reading) held.current = ordered?.map((g) => g.key);
+  const rank = new Map(held.current?.map((key, i) => [key, i]));
+  // The planned order is kept for a card that has no place yet.
+  const listed = cards
+    .map((g, i) => ({ g, at: rank.get(g.key) ?? i, i }))
+    .sort((a, b) => a.at - b.at || a.i - b.i)
+    .map((x) => x.g);
+  const moved = listed.some((g, i) => g !== cards[i]);
   const hasRail = rows.some(({ trip }) => trip.legs.some((l) => q.isTrain(l.ride)));
-  const end = q.clock(time + q.departureWindow, time);
+  const end = q.clock(asked + q.departureWindow, time);
   return (
     <View style={s.section}>
       {menu === 'order' && (
@@ -767,6 +795,7 @@ function TripResults({
       )}
       {!!rows.length && <Text style={s.small}>מתחת לכל קו מוצגת שעת העלייה לפי הלוח. שעה ירוקה היא זמן אמת.</Text>}
       {!!lines?.routes.length && <LiveStatus error={liveError} ready={!!board} />}
+      {moved && <Text style={s.small}>סדר המסלולים מתחשב באיחורים שנראים עכשיו.</Text>}
       {!!(prefs.minBuffer || prefs.maxWalk || prefs.avoidStairs || prefs.extended) && (
         <Text style={s.small}>
           {[
@@ -822,9 +851,10 @@ function TripResults({
                   : 'לא נמצאה נסיעה שיוצאת בשש השעות שבחרת. נסו מועד אחר.'}
         </Text>
       )}
-      {rows.slice(0, limit).map(({ key, trip, options }, i) => (
+      {listed.map(({ key, trip, options }, i) => (
         <ItineraryCard
           key={key}
+          opened={(on) => setOpen((list) => (on ? [...list, key] : list.filter((k) => k !== key)))}
           trip={trip}
           alternatives={options}
           showWait={chosen === undefined && !prefs.arriveBy}
@@ -1840,7 +1870,7 @@ export default function TransitPane({ db, addresses, active = true, source, vers
           )}
           {plan && !editing && !compact && <Alerts />}
           {plan && !editing && !compact && (
-            <SavedPairs
+            <SavedTrips
               db={db}
               from={from}
               to={to}

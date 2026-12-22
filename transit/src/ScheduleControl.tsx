@@ -99,6 +99,23 @@ export function needsUpdate(today: string, firstDay: string, lastDay: string) {
   const at = (v: string) => Date.parse(v + "T00:00:00Z");
   return at(today) - at(firstDay) >= 7 * day || at(lastDay) - at(today) <= 7 * day;
 }
+/**
+ * The same update without the screen, for any opening of the app and for a background run. Downloads only on
+ * Wi-Fi, when the timetable is getting old, and tries at most once a day. The new one is used from the next opening.
+ */
+export async function autoUpdate(name: string, days: { firstDay: string; lastDay: string }, today: string) {
+  if (!updater || !needsUpdate(today, days.firstDay, days.lastDay)) return;
+  if ((await AsyncStorage.getItem(autoKey)) === "off") return;
+  const tried = Number(await AsyncStorage.getItem(autoTriedKey));
+  if (Math.abs(Date.now() - tried) < day) return;
+  const done = () => AsyncStorage.setItem(autoTriedKey, String(Date.now()));
+  try {
+    if ((await updater.refresh(name, true)) !== "skip") await done();
+  } catch (e) {
+    const code = (e as { code?: string })?.code;
+    if (code !== "metered" && code !== "busy") await done();
+  }
+}
 const errors: Record<string, string> = {
   network: "ההורדה ממשרד התחבורה נכשלה. בדקו את חיבור הרשת ונסו שוב.",
   storage: "אין אפשרות לשמור את העדכון.",
@@ -367,7 +384,7 @@ export function ScheduleControl({
           )}
           <Text style={s.small}>
             {auto
-              ? "לוח בן שבוע מתעדכן לבד, רק ב־Wi-Fi וכשהאפליקציה פתוחה. כ־150 מ״ב."
+              ? "לוח בן שבוע מתעדכן לבד, רק ב־Wi-Fi, גם בלי להיכנס למסך התחבורה. כ־150 מ״ב."
               : "בדיקה אוטומטית עד פעם ביום, בלי הורדה."}
           </Text>
           <Button

@@ -16,7 +16,11 @@ final class TripWatch {
     int board,alight,walk;
     double[][] calls; // seq, arr, dep, lat, lon
   }
-  static final class Plan {String key="";Leg[] legs;}
+  static final class Plan {
+    String key="";Leg[] legs;
+    boolean remind=true; // Ordinary reminders: when to leave, a change at risk, before getting off.
+    int wake; // A loud alarm this many stops before getting off. 0 turns it off.
+  }
   static final class Call {
     long eta;boolean gone;int stops;
     Call(long eta,boolean gone,int stops){this.eta=eta;this.gone=gone;this.stops=stops;}
@@ -24,19 +28,31 @@ final class TripWatch {
   static final class Alert {
     final int id;final String title,body;
     Alert(int id,String title,String body){this.id=id;this.title=title;this.body=body;}
+    /** Rings like an alarm clock until it is stopped. */
+    boolean loud(){return id>=WAKE;}
+  }
+  static final int WAKE=50;
+  static final class Ahead {
+    final long at;final Alert alert;
+    Ahead(long at,Alert alert){this.at=at;this.alert=alert;}
   }
   static final class Step {
     String title="",body="";
     boolean done;
     final List<Alert> alerts=new ArrayList<>();
-    /** The next alert, for a fallback alarm in case this process is stopped. */
-    long nextAt;Alert next;
+    /** Every alert that is still to come, for alarms that speak in case this process is stopped. */
+    final List<Ahead> ahead=new ArrayList<>();
   }
 
   final Plan plan;
   private int leg;
   private boolean riding;
-  private final Set<Integer> sent=new HashSet<>();
+  private final Set<Integer> sent=new TreeSet<>();
+  private long delay; // The last known one of this leg, for when the position is lost.
+  // The phone's own position.
+  private double lat,lon;
+  private long fixed; // When it was taken. 0 when unknown.
+  private int passed=-1;private long passedAt; // The last stop passed on this leg.
 
   TripWatch(String json){
     plan=new Gson().fromJson(json,Plan.class);
@@ -49,26 +65,104 @@ final class TripWatch {
     return String.join(",",all);
   }
   long end(){return plan.legs[plan.legs.length-1].arrive;}
+  /** What was already said, so that a restarted service does not say it again. */
+  String said(){
+    StringBuilder b=new StringBuilder();
+    for(int id:sent)b.append(b.length()==0?"":",").append(id);
+    return b.toString();
+  }
+  void restore(String said){
+    for(String id:said.split(","))if(!id.isEmpty())sent.add(Integer.parseInt(id));
+  }
+  /** The phone's position in seconds. Imprecise ones are of no use between two stops. */
+  void located(double lat,double lon,double accuracy,long at){
+    if(accuracy>200||at<fixed)return;
+    this.lat=lat;this.lon=lon;fixed=at;
+  }
+  /** Is it time to spend battery on the phone's position? From two minutes before boarding. */
+  boolean wantsPosition(long now){return plan.wake>0&&(riding||now>=plan.legs[leg].depart-120);}
+  /** The alarm is still far, so a position every half a minute is enough. */
+  boolean farAway(long now){Leg l=plan.legs[leg];return now<wakeAt(l,l.arrive+delay)-600;}
+
+  private static int index(Leg l,int seq){for(int i=0;i<l.calls.length;i++)if((int)l.calls[i][0]==seq)return i;return -1;}
+  /** How many stops before getting off to ring. 0 when the ride has a single stop: then by the time. */
+  private int early(Leg l){
+    int ride=index(l,l.alight)-index(l,l.board);
+    return ride<=1?0:Math.min(plan.wake,ride-1);
+  }
+  private long wakeAt(Leg l,long arrive){
+    int n=early(l),t=index(l,l.alight);
+    return n==0?Math.max(l.depart,arrive-180):Math.max(l.depart,arrive-(long)(l.calls[t][1]-l.calls[t-n][2]));
+  }
+  private Alert wakeUp(int j){
+    Leg l=plan.legs[j];boolean last=j==plan.legs.length-1;
+    int n=early(l);
+    return new Alert(WAKE+j,"🔔 מתקרבים לירידה · "+l.to,
+      (n==0?"התחנה הבאה":n==1?"יורדים בתחנה הבאה":"יורדים בעוד "+n+" תחנות")+" · קו "+l.line+(last?"":" · המשך לקו "+plan.legs[j+1].line+" מ"+plan.legs[j+1].from));
+  }
+  private Alert down(int j,long arrive){
+    Leg l=plan.legs[j];boolean last=j==plan.legs.length-1;
+    return new Alert(10+j,"לקראת ירידה · "+l.to,
+      "קו "+l.line+" · "+clock(arrive)+(last?"":" · המשך לקו "+plan.legs[j+1].line)+" · בדקו את התחנה בפועל");
+  }
+  private static final Call WAITING=new Call(0,false,-1);
+  /**
+   * Where the phone is on this leg: stops left to get off, or WAITING at the boarding stop. Null when
+   * the position is old or does not fit the route, and then the bus and the timetable decide.
+   */
+  private Call onBoard(Leg l,long now){
+    if(plan.wake<=0||fixed==0||now-fixed>90||fixed-now>30)return null;
+    if(!riding&&now<l.depart-90)return null; // Still on the way to the stop, maybe along the route.
+    double[][] c=l.calls;int b=index(l,l.board),t=index(l,l.alight);
+    if(b<0||t<=b)return null;
+    if(passed<b){passed=b;passedAt=Math.min(now,l.depart);}
+    // A route may come back near the same street, so it cannot jump ahead faster than a vehicle could.
+    int reach=passed+2+(int)(Math.max(0,now-passedAt)/40);
+    int at=-1;double detour=Double.MAX_VALUE,past=0,part=0;
+    for(int i=passed;i<=Math.min(t-1,reach);i++){
+      double a=meters(c[i][3],c[i][4],lat,lon),z=meters(lat,lon,c[i+1][3],c[i+1][4]);
+      double length=meters(c[i][3],c[i][4],c[i+1][3],c[i+1][4]),extra=a+z-length;
+      if(extra>=detour||extra>Math.max(500,length/2))continue;
+      detour=extra;at=i;past=a;part=a+z==0?0:a/(a+z);
+    }
+    double left=meters(lat,lon,c[t][3],c[t][4]);
+    if(at<0)return null;
+    if(!riding&&at==b&&past<250)return WAITING;
+    if(at>passed){passed=at;passedAt=now;}
+    double planned=c[at][2]+part*(c[at+1][1]-c[at][2]);
+    long eta=Math.max(now,fixed+Math.max(0,Math.round(c[t][1]-planned)));
+    return new Call(eta,false,at==t-1&&left<100?0:t-at);
+  }
 
   /** `rows` is the answer of LiveFeed.rows, or null when there is no live data. */
-  Step step(String rows,long now){
-    Step s=new Step();
+  Step step(String rows,long now){return step(rows,now,new Step());}
+  private Step step(String rows,long now,Step s){
     Leg l=plan.legs[leg];
+    boolean last=leg==plan.legs.length-1;
     Call on=estimate(l,l.board,rows,now),off=estimate(l,l.alight,rows,now);
+    Call me=onBoard(l,now);
+    boolean waiting=me==WAITING,gps=me!=null&&!waiting;
+    // The phone knows better than the bus, which may even be another one.
+    if(gps)off=me;
     long board=on!=null&&!on.gone?on.eta:l.depart;
-    // Without a live bus the planned times decide when a part of the trip is over.
-    if(!riding&&(on!=null?on.gone:now>=l.depart+30))riding=true;
-    if(riding&&(off!=null?off.gone||off.stops==0:now>=l.arrive+60)){
-      if(leg==plan.legs.length-1){s.done=true;return s;}
-      leg++;riding=false;
-      return step(rows,now);
+    // Without a position the planned times decide when a part of the trip is over.
+    if(!riding&&!waiting&&(gps||(on!=null?on.gone:now>=l.depart+30)))riding=true;
+    if(riding&&(off!=null?off.gone||off.stops==0:now>=l.arrive+delay+60)){
+      // Reached between two looks. Better late than sleeping through the stop.
+      if(plan.wake>0&&off!=null)fire(s,wakeUp(leg));
+      if(last){s.done=true;return s;}
+      leg++;riding=false;delay=0;passed=-1;
+      return step(rows,now,s);
     }
+    long arrive=l.arrive;
     if(!riding){
       long leave=board-l.walk;
       boolean live=on!=null;
       s.title="קו "+l.line+" · "+wait(board,now)+(live?" · זמן אמת":" · לפי הלוח");
       s.body=(leg==0&&leave>now?"לצאת ב־"+clock(leave)+" · ":"")+"עלייה ב־"+clock(board)+" · "+l.from+stops(on);
-      if(leg==0){
+      if(on!=null&&!on.gone)arrive=l.arrive+Math.max(0,on.eta-l.depart);
+      else if(waiting)arrive=Math.max(l.arrive,l.arrive+now-l.depart);
+      if(leg==0&&plan.remind){
         Alert soon=new Alert(1,"בעוד 10 דקות יוצאים","קו "+l.line+" יגיע ב־"+clock(board)+" · "+l.from);
         Alert go=new Alert(2,"לצאת עכשיו","קו "+l.line+" יגיע ב־"+clock(board)+" · "+l.from);
         if(now>=leave){fire(s,go);sent.add(1);}
@@ -76,16 +170,17 @@ final class TripWatch {
         plan(s,leave-600,soon,now);plan(s,leave,go,now);
       }
     }else{
-      long arrive=off!=null?off.eta:l.arrive;
-      s.title="ירידה "+wait(arrive,now)+(off!=null?" · זמן אמת":" · לפי הלוח");
+      if(off!=null)delay=off.eta-l.arrive;
+      arrive=l.arrive+delay;
+      s.title="ירידה "+wait(arrive,now)+(gps?" · לפי המיקום שלך":off!=null?" · זמן אמת":" · לפי הלוח");
       s.body=l.to+" · "+clock(arrive)+stops(off);
-      boolean last=leg==plan.legs.length-1;
-      Alert down=new Alert(10+leg,"לקראת ירידה · "+l.to,
-        "קו "+l.line+" · "+clock(arrive)+(last?"":" · המשך לקו "+plan.legs[leg+1].line)+" · בדקו את התחנה בפועל");
-      long at=Math.max(l.depart,arrive-180);
-      if(now>=at||(off!=null&&off.stops==1))fire(s,down);
-      plan(s,at,down,now);
-      if(!last){
+      int early=early(l);
+      boolean woken=sent.contains(WAKE+leg);
+      if(plan.wake>0&&(off!=null&&early>0?off.stops<=early||now>=arrive-90:now>=wakeAt(l,arrive)))fire(s,wakeUp(leg));
+      // After an alarm that came a few stops early, a short reminder at the stop itself.
+      if((plan.wake>0?early>1&&woken:plan.remind)&&(now>=Math.max(l.depart,arrive-180)||(off!=null&&off.stops==1)))
+        fire(s,down(leg,arrive));
+      if(!last&&plan.remind){
         Leg n=plan.legs[leg+1];
         Call next=estimate(n,n.board,rows,now);
         long leaves=next!=null&&!next.gone?next.eta:n.depart;
@@ -96,14 +191,22 @@ final class TripWatch {
             (n.backup.isEmpty()?"":" · "+n.backup)));
       }
     }
+    for(int j=leg;j<plan.legs.length;j++){
+      long end=j==leg?arrive:plan.legs[j].arrive;
+      if(plan.wake>0)plan(s,wakeAt(plan.legs[j],end),wakeUp(j),now);
+      else if(plan.remind)plan(s,Math.max(plan.legs[j].depart,end-180),down(j,end),now);
+    }
     return s;
   }
   private void fire(Step s,Alert a){if(sent.add(a.id))s.alerts.add(a);}
   private void plan(Step s,long at,Alert a,long now){
-    if(at>now&&!sent.contains(a.id)&&(s.next==null||at<s.nextAt)){s.nextAt=at;s.next=a;}
+    if(sent.contains(a.id))return;
+    // An alarm that is late with its bus moves along, so that it does not ring before its time.
+    if(at<=now){if(!a.loud())return;at=now+20;}
+    s.ahead.add(new Ahead(at,a));
   }
   private static String stops(Call c){
-    return c==null||c.gone||c.stops==0?"":c.stops==1?" · בתחנה שלפניך":" · עוד "+c.stops+" תחנות";
+    return c==null||c.gone||c.stops<=0?"":c.stops==1?" · בתחנה שלפניך":" · עוד "+c.stops+" תחנות";
   }
   static String wait(long at,long now){
     long n=Math.floorDiv(at,60L)-Math.floorDiv(now,60L);

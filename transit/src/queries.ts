@@ -706,16 +706,14 @@ export async function nearbyChanges(
     to,
     time,
     pace,
-    true,
+    'change',
     finish,
   );
   if (!exits.size || !entries.size) return [];
-  // Cells are wider than 300 m across Israel. Only compare adjacent cells,
-  // then test the actual distance and the two clocks at the interchange.
+  // Only compare adjacent cells, then test the actual distance and the two clocks at the interchange.
   const grid = new Map<number, PlatformEvents[]>();
-  const cell = (s: Platform) => Math.floor(s.lat * 300) * 100000 + Math.floor(s.lon * 250);
   for (const entry of entries.values()) {
-    const key = cell(entry.stop);
+    const key = cellOf(entry.stop);
     entry.events.sort((a, b) => a.at - b.at);
     if (!grid.has(key)) grid.set(key, []);
     grid.get(key)!.push(entry);
@@ -727,7 +725,7 @@ export async function nearbyChanges(
   );
   const best = new Map<string, { score: number; option: Connection }>();
   for (const { stop: off, events } of exits.values()) {
-    const key = cell(off);
+    const key = cellOf(off);
     events.sort((a, b) => a.at - b.at);
     for (const dx of [-100000, 0, 100000])
       for (const dy of [-1, 0, 1]) {
@@ -795,6 +793,22 @@ export async function nearbyChanges(
     .sort((a, b) => a.ride.depart - b.ride.depart || a.ride.arrive - b.ride.arrive);
 }
 
+// Cells are wider than 300 m across Israel, so only adjacent cells have to be compared.
+const cellOf = (s: { lat: number; lon: number }) => Math.floor(s.lat * 300) * 100000 + Math.floor(s.lon * 250);
+const around = [-100000, 0, 100000].flatMap((dx) => [-1, 0, 1].map((dy) => dx + dy));
+type Visit = Platform & {
+  pattern: number;
+  seq: number;
+  dep: number;
+  arr: number;
+  board: number;
+  alight: number;
+};
+type Side = {
+  stops: Map<string, Stop & { meters: number }>;
+  /** Where each pattern stops at this end. */
+  anchors: Map<number, { stop: string; seq: number }[]>;
+};
 async function endpoints(
   db: Reader,
   dates: ReturnType<typeof span>,
@@ -802,77 +816,47 @@ async function endpoints(
   to: Stop,
   time: number,
   pace: Pace,
-  expand: boolean,
+  /** What the middle of the trip is: nothing, a change of vehicle, or a ride from one of these stops to another. */
+  middle: 'none' | 'change' | 'bridge' | Platform[],
   latest: number,
 ) {
-  const radius = Math.min(300, Math.floor(metersBetween(from, to) / 3));
+  const distance = metersBetween(from, to);
+  const radius = Math.min(300, Math.floor(distance / 3));
   const accessWalk = await walkLookup(db, [from.id, to.id], pace);
-  // Keep the explicitly selected platform even in dense stations. Fetch timings only
-  // for trips active on the right service date and inside the six-hour horizon.
-  async function side(endpoint: Stop, first: boolean) {
+  // Keep the explicitly selected platform even in dense stations.
+  async function side(endpoint: Stop, first: boolean): Promise<Side> {
     const role = first ? 'board' : 'alight';
     const nearby = pace === 'none' ? [] : await candidates(db, endpoint, radius, role, 16);
     const stops = new Map(nearby.map((s) => [s.id, s]));
     if (!endpoint.current) stops.set(endpoint.id, { ...endpoint, meters: 0 });
-    if (!expand || !stops.size) return { stops, active: new Map<number, Service[]>() };
-    const ids = [...stops.keys()];
-    const offset = first ? 'a.dep' : 'a.arr';
-    const services = await db.getAllAsync<Service>(
-      dates.sql +
-        'SELECT a.stop endpoint,a.pattern,a.seq,u.trip,p.route,p.head,r.line,r.agency,r.mode,' +
-        'd.base+u.start base,d.base+u.start+' +
-        offset +
-        ' at ' +
-        boarding +
-        'WHERE a.stop IN (' +
-        ids.map(() => '?').join(',') +
-        ') AND a.' +
+    const anchors: Side['anchors'] = new Map();
+    if (middle === 'none' || !stops.size) return { stops, anchors };
+    const rows = await db.getAllAsync<{ pattern: number; stop: string; seq: number }>(
+      'SELECT pattern,stop,seq FROM visits WHERE stop IN (' +
+        [...stops].map(() => '?').join(',') +
+        ') AND ' +
         role +
-        '=0 AND d.base+u.start+' +
-        offset +
-        ' BETWEEN ? AND ? ORDER BY at,u.trip,a.seq LIMIT 1800',
-      ...dates.values,
-      ...ids,
-      time,
-      first ? time + departureWindow - 1 : latest,
+        '=0',
+      ...stops.keys(),
     );
-    const active = new Map<number, Service[]>();
-    for (const run of services) {
-      const access = stops.get(run.endpoint)!;
-      if (
-        first &&
-        access.id !== from.id &&
-        run.at - time <
-          accessTime(access.meters, accessWalk(from.id, run.endpoint), pace, from.current) +
-            (run.mode === 2 ? 600 : 0)
-      )
-        continue;
-      if (!active.has(run.pattern)) active.set(run.pattern, []);
-      active.get(run.pattern)!.push(run);
+    for (const { pattern, stop, seq } of rows) {
+      if (!anchors.has(pattern)) anchors.set(pattern, []);
+      anchors.get(pattern)!.push({ stop, seq });
     }
-    return { stops, active };
+    return { stops, anchors };
   }
   const [starts, ends] = await Promise.all([side(from, true), side(to, false)]);
-
-  // Read each pattern once, even when several departures share it.
-  type Visit = Platform & {
-    pattern: number;
-    seq: number;
-    dep: number;
-    arr: number;
-    board: number;
-    alight: number;
-  };
-  const patterns = [...new Set([...starts.active.keys(), ...ends.active.keys()])];
   const exits = new Map<string, PlatformEvents>(),
     entries = new Map<string, PlatformEvents>();
-  if (!expand) return { starts, ends, accessWalk, exits, entries };
-  function record(target: Map<string, PlatformEvents>, visit: Visit, service: Service, at: number) {
-    if (at < time || at > latest) return;
-    const { id, code, name, lat, lon, seq } = visit;
-    if (!target.has(id)) target.set(id, { stop: { id, code, name, lat, lon }, events: [] });
-    target.get(id)!.events.push({ service, at, seq });
-  }
+  if (middle === 'none' || !starts.anchors.size || !ends.anchors.size)
+    return { starts, ends, accessWalk, exits, entries };
+
+  // A busy destination has thousands of arrivals before a long trip gets there, so a limit on their
+  // number hides the trip. First find by the order of stops alone which lines can take part, and at
+  // which stops. Timings are read only for those.
+  const patterns = [...new Set([...starts.anchors.keys(), ...ends.anchors.keys()])];
+  const outs: Visit[] = [],
+    ins: Visit[] = [];
   for (let i = 0; i < patterns.length; i += 400) {
     const batch = patterns.slice(i, i + 400);
     const visits = await db.getAllAsync<Visit>(
@@ -884,17 +868,107 @@ async function endpoints(
     );
     for (const v of visits) {
       if (v.id === from.id || v.id === to.id) continue;
-      if (v.alight === 0)
-        for (const r of starts.active.get(v.pattern) ?? []) {
-          if (v.seq > r.seq && v.id !== r.endpoint) record(exits, v, r, r.base + v.arr);
-        }
-      if (v.board === 0)
-        for (const r of ends.active.get(v.pattern) ?? []) {
-          if (v.seq < r.seq && v.id !== r.endpoint) record(entries, v, r, r.base + v.dep);
-        }
+      if (v.alight === 0 && starts.anchors.get(v.pattern)?.some((a) => a.seq < v.seq && a.stop !== v.id)) outs.push(v);
+      if (v.board === 0 && ends.anchors.get(v.pattern)?.some((a) => a.seq > v.seq && a.stop !== v.id)) ins.push(v);
     }
   }
+  /** Stops of `rows` within walking distance of one of `others`. */
+  function close(rows: Visit[], others: Platform[]) {
+    const grid = new Map<number, Platform[]>();
+    for (const o of new Map(others.map((x) => [x.id, x])).values()) {
+      const key = cellOf(o);
+      if (!grid.has(key)) grid.set(key, []);
+      grid.get(key)!.push(o);
+    }
+    const known = new Map<string, boolean>();
+    return rows.filter((v) => {
+      let ok = known.get(v.id);
+      if (ok === undefined) {
+        const key = cellOf(v);
+        ok = around.some((d) => grid.get(key + d)?.some((o) => o.id === v.id || metersBetween(o, v) <= 300));
+        known.set(v.id, ok);
+      }
+      return ok;
+    });
+  }
+  function nearest(rows: Visit[], point: Stop) {
+    const all = [...new Map(rows.map((v) => [v.id, v])).values()].map((v) => ({
+      id: v.id,
+      meters: metersBetween(v, point),
+    }));
+    const kept = new Set(
+      all
+        .sort((a, b) => a.meters - b.meters)
+        .slice(0, 240)
+        .map((v) => v.id),
+    );
+    return rows.filter((v) => kept.has(v.id));
+  }
+  const useful =
+    middle === 'bridge'
+      ? [nearest(outs, to), nearest(ins, from)]
+      : middle === 'change'
+        ? [close(outs, ins), close(ins, outs)]
+        : [close(outs, middle), close(ins, middle)];
+  const [usefulOuts, usefulIns] = useful;
 
+  async function runs(end: Side, visits: Visit[], first: boolean) {
+    const active = new Map<number, Service[]>();
+    if (!visits.length) return active;
+    const offset = first ? 'a.dep' : 'a.arr';
+    const services = await db.getAllAsync<Service>(
+      dates.sql +
+        'SELECT a.stop endpoint,a.pattern,a.seq,u.trip,p.route,p.head,r.line,r.agency,r.mode,' +
+        'd.base+u.start base,d.base+u.start+' +
+        offset +
+        ' at ' +
+        boarding +
+        'WHERE a.pattern IN (SELECT value FROM json_each(?)) AND a.stop IN (' +
+        [...end.stops].map(() => '?').join(',') +
+        ') AND a.' +
+        (first ? 'board' : 'alight') +
+        '=0 AND d.base+u.start+' +
+        offset +
+        ' BETWEEN ? AND ? ORDER BY at,u.trip,a.seq LIMIT ' +
+        // Between two close and busy places there is something every minute. More of it only takes time.
+        (distance < 20000 ? 3000 : 8000),
+      ...dates.values,
+      JSON.stringify([...new Set(visits.map((v) => v.pattern))]),
+      ...end.stops.keys(),
+      // Nothing arrives sooner than a straight line at 125 km/h.
+      first ? time : time + Math.floor(distance / 35),
+      first ? time + departureWindow - 1 : latest,
+    );
+    for (const run of services) {
+      const access = end.stops.get(run.endpoint)!;
+      if (
+        first &&
+        access.id !== from.id &&
+        run.at - time <
+          accessTime(access.meters, accessWalk(from.id, run.endpoint), pace, from.current) +
+            (run.mode === 2 ? 600 : 0)
+      )
+        continue;
+      if (!active.has(run.pattern)) active.set(run.pattern, []);
+      active.get(run.pattern)!.push(run);
+    }
+    return active;
+  }
+  // Nobody spends hours on a short distance: two hours, and an hour for every 15 km.
+  latest = Math.min(latest, time + departureWindow + 7200 + Math.ceil(distance / 4.17));
+  const [leaving, reaching] = await Promise.all([runs(starts, usefulOuts, true), runs(ends, usefulIns, false)]);
+  function record(target: Map<string, PlatformEvents>, visit: Visit, service: Service, at: number) {
+    if (at < time || at > latest) return;
+    const { id, code, name, lat, lon, seq } = visit;
+    if (!target.has(id)) target.set(id, { stop: { id, code, name, lat, lon }, events: [] });
+    target.get(id)!.events.push({ service, at, seq });
+  }
+  for (const v of usefulOuts)
+    for (const r of leaving.get(v.pattern) ?? [])
+      if (v.seq > r.seq && v.id !== r.endpoint) record(exits, v, r, r.base + v.arr);
+  for (const v of usefulIns)
+    for (const r of reaching.get(v.pattern) ?? [])
+      if (v.seq < r.seq && v.id !== r.endpoint) record(entries, v, r, r.base + v.dep);
   return { starts, ends, accessWalk, exits, entries };
 }
 
@@ -930,15 +1004,21 @@ export async function railPlans(
   const { dates, finish, lastBoard } = horizon(meta, time, direct ? 1 : 3);
   if (!dates.values.length || from.id === to.id) return [];
   const last = direct ? finish : finish - (meta.maxLeg ?? meta.maxSeconds) - 2700;
-  const [sides, stations] = await Promise.all([
-    endpoints(db, dates, from, to, time, pace, !direct, finish),
-    bridge
-      ? ([] as Platform[])
-      : db.getAllAsync<Platform>(
-          "SELECT DISTINCT s.id,s.code,s.name,s.lat,s.lon FROM routes r JOIN patterns p ON p.route=r.id JOIN visits v ON v.pattern=p.id JOIN stops s ON s.id=v.stop WHERE r.mode IN(0,1,2) OR r.agency='כרמלית'",
-        ),
-  ]);
-  const { starts, ends, exits, entries, accessWalk } = sides;
+  const stations = bridge
+    ? []
+    : await db.getAllAsync<Platform>(
+        "SELECT DISTINCT s.id,s.code,s.name,s.lat,s.lon FROM routes r JOIN patterns p ON p.route=r.id JOIN visits v ON v.pattern=p.id JOIN stops s ON s.id=v.stop WHERE r.mode IN(0,1,2) OR r.agency='כרמלית'",
+      );
+  const { starts, ends, exits, entries, accessWalk } = await endpoints(
+    db,
+    dates,
+    from,
+    to,
+    time,
+    pace,
+    direct ? 'none' : bridge ? 'bridge' : stations,
+    finish,
+  );
   // For two bus transfers, intersect reachable platforms before reading runs.
   // Include physically mapped links only, and keep the SQL argument count bounded.
   if (bridge) {
@@ -983,9 +1063,8 @@ export async function railPlans(
   if (!nearby.size) return [];
   // Coarse cells only select candidates. The radius check uses spherical distance.
   const index = new Map<number, Platform[]>();
-  const cell = (v: Platform) => Math.floor(v.lat * 300) * 100000 + Math.floor(v.lon * 250);
   for (const stop of stations) {
-    const key = cell(stop);
+    const key = cellOf(stop);
     if (!index.has(key)) index.set(key, []);
     index.get(key)!.push(stop);
   }
@@ -996,7 +1075,7 @@ export async function railPlans(
       if (!bridge && nearby.has(id)) hubs.set(id, { stop: nearby.get(id)!, groups: [] });
     for (const edge of edges.values()) {
       edge.events.sort((a, b) => a.at - b.at);
-      const key = cell(edge.stop);
+      const key = cellOf(edge.stop);
       for (const dx of [-100000, 0, 100000])
         for (const dy of [-1, 0, 1])
           for (const station of index.get(key + dx + dy) ?? []) {

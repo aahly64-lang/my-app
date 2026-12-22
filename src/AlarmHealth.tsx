@@ -6,7 +6,7 @@ import { useAppStyles } from './appStyles';
 
 /**
  * ⚠️ 1.54.0: a red warning at the top of the alarms tab when the next alarm is at risk: the phone
- * force-stopped the app (that deletes every alarm), Android doesn't know the next alarm, or a permission
+ * deleted the app's alarms (1.66.0: only when they were really found missing), Android doesn't know the next alarm, or a permission
  * that alarms need is off. Shown only when something is wrong.
  */
 export default function AlarmHealthBanner({
@@ -61,10 +61,11 @@ export default function AlarmHealthBanner({
     <View>
       {kills.length ? (
         <View style={styles.dangerBox}>
-          <Text style={styles.dangerText}>📵 הטלפון עצר את האפליקציה בכוח ({when(kills[kills.length - 1])})</Text>
+          <Text style={styles.dangerText}>📵 הטלפון מחק את השעונים של האפליקציה ({when(kills[kills.length - 1])})</Text>
           <Text style={styles.dangerSub}>
-            עצירה כזאת מוחקת את כל השעונים. רשמתי אותם מחדש עכשיו, אבל כדי שזה לא יקרה בלילה: ב-HONOR → "הפעלת
-            אפליקציות" → כבה את "נהל אוטומטית" ליומן ושולחן עבודה ← השאר את שלושת המתגים דולקים.
+            רשמתי אותם מחדש, והם יצלצלו. כדי שזה לא יקרה בלילה: ב-HONOR → "הפעלת אפליקציות" → כבה את "נהל אוטומטית"
+            ליומן ושולחן עבודה ← השאר את שלושת המתגים דולקים. אם הם כבר דולקים, הרץ את 🧪 בדיקת העמידות באשף
+            האמינות (הגדרות ⚙️ ← שעונים והרשאות).
           </Text>
           <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
             <TouchableOpacity style={[styles.grayBtn, { flex: 1 }]} onPress={() => GeoAlarm.openAutoStartSettings()}>

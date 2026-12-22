@@ -242,6 +242,7 @@ class AlarmActivity : Activity() {
         "geo" -> "📍"
         "timer" -> "⏱️"
         "reminder" -> "📝"
+        "transit" -> "🚌"
         else -> "⏰"
       }
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 48f)

@@ -31,6 +31,7 @@ import { useTheme } from './theme';
 import { PopupShell, ReminderEditor, ReminderValue, confirm, emptyReminder } from './ui';
 import { DAY_LETTERS, displayYMD, hhmm, parseHHMM, parseYMD, pickDate, pickTimeWheels } from './pickers';
 import { cancelRing, taskRingId } from './rings';
+import { leaveLines, taskKey } from './leaveAt';
 import { syncGeofences } from './geoTask';
 import { DocChips } from './docLinks';
 import { scanAndSave, useSaveDocs } from './SaveDocs';
@@ -121,6 +122,7 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
   const c = useTheme();
   const [tasks, setTasks] = useState<Task[]>([]);
   const [areas, setAreas] = useState<AlarmArea[]>([]);
+  const [leave, setLeave] = useState<Map<string, string>>(); // 🚌 1.66.0: "צא ב-" for tasks with a place
   /** Map for picking a task's own place ("📍 בחר מקום על המפה"). */
   const [placeMap, setPlaceMap] = useState<{ initial: MapSelection | null; fallback: { lat: number; lon: number } | null } | null>(null);
   const [quick, setQuick] = useState('');
@@ -169,6 +171,7 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
       setTasks(all);
       if (all.length !== loaded.length) saveTasks(all); // write only when old done tasks were dropped
       setAreas(await pruneTaskAreas(loaded));
+      setLeave(await leaveLines());
       setLists(await loadTaskLists());
       setTemplates(await loadTaskTemplates());
       setMorning(await loadMorning());
@@ -178,6 +181,7 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
   // Coming back to the tab: re-read the tasks only (the documents tab can attach a document to a task).
   const wasActive = useRef(active);
   useEffect(() => {
+    if (active && !wasActive.current) leaveLines().then(setLeave);
     if (active && !wasActive.current)
       applyRemindersDone().then(loadTasks).then((fresh) =>
         // only when something changed, so the morning summary isn't re-scheduled for nothing
@@ -795,6 +799,7 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
               </TouchableOpacity>
             ) : null}
             </View>
+            {!t.done && leave?.has(taskKey(t)) ? <Text style={styles.itemSub}>🚌 {leave.get(taskKey(t))}</Text> : null}
           </View>
           {t.contact && !t.done ? (
             <TouchableOpacity onPress={() => Linking.openURL(`tel:${t.contact!.phone}`)} hitSlop={8} style={{ paddingHorizontal: 4 }}>

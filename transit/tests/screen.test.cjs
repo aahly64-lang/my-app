@@ -1983,3 +1983,159 @@ test('Plan B after a missed change, the last trip of the day and the shaded side
   assert.match(content(tree.root.findAllByProps({ testID: 'last-there' })[0]), /^הנסיעה האחרונה לפני שבת: יציאה ב־1\d:\d\d, /);
   assert.match(content(tree.root.findAllByProps({ testID: 'last-back' })[0]), /^לחזרה · /);
 });
+
+test('Share or save an open trip, a fixed trip, the alarm before getting off and "on my way"', async (t) => {
+  const d = new DatabaseSync('israel.db', { readOnly: true });
+  const db = { getAllAsync: async (sql, ...args) => d.prepare(sql).all(...args) };
+  const previous = Date.now;
+  Date.now = () => Date.parse('2026-12-20T08:26:00+02:00');
+  const rn = stubs['react-native'], native = rn.NativeModules.LiveBuses;
+  const messages = [], calls = [], savedStorage = new Map(storage);
+  rn.Share = { share: async ({ message }) => { messages.push(message); } };
+  const said = { tasks: [], notes: [], alarms: [], changed: 0 };
+  const outside = {
+    addTask: async (x) => { said.tasks.push(x); },
+    addNote: async (x) => { said.notes.push(x); },
+    addAlarm: async (x) => { said.alarms.push(x); return x.at > Date.now() / 1000; },
+    changed: () => { said.changed++; },
+  };
+  let state = '';
+  native.state = async () => state;
+  native.watching = async () => state.split(',').slice(2).join(',');
+  const keep = (kind) => async (plan, start) => {
+    const p = JSON.parse(plan);
+    calls.push([kind, p, start]);
+    state = [p.remind ? 1 : 0, p.wake, p.key].join();
+  };
+  native.watch = keep('watch');
+  native.prepare = keep('prepare');
+  native.unwatch = async () => { calls.push(['unwatch']); state = ''; };
+  storage.delete('transit.trips.v1');
+  storage.delete('transit.trips.v2');
+  storage.delete('transit.wakeStops.v1');
+  let tree;
+  t.after(() => {
+    if (tree) act(() => tree.unmount());
+    Date.now = previous;
+    delete rn.Share;
+    for (const k of ['state', 'watching', 'watch', 'prepare', 'unwatch']) delete native[k];
+    storage.clear();
+    savedStorage.forEach((v, k) => storage.set(k, v));
+    d.close();
+  });
+  const content = (e) => (typeof e === 'string' ? e : e.children.map(content).join(''));
+  const all = () => content(tree.root);
+  const buttons = () => tree.root.findAllByType('Pressable');
+  const until = async (fn, msg) => {
+    for (let i = 0; i < 160; i++) {
+      if (fn()) return;
+      await act(async () => delay(25));
+    }
+    assert.fail(msg + ': ' + all().slice(-900));
+  };
+  const find = (label) => buttons().find((e) => e.props.accessibilityLabel === label || content(e) === label);
+  const tap = async (label) => {
+    await until(() => find(label), label);
+    await act(async () => { await find(label).props.onPress(); });
+  };
+  const { OutsideContext } = load(path.resolve('transit/src/Outside.ts'));
+  const Pane = load(path.resolve('transit/src/TransitPane.tsx')).default;
+  await act(async () => {
+    tree = create(React.createElement(OutsideContext.Provider, { value: outside }, React.createElement(Pane, { db })));
+  });
+  const type = (v) => act(async () => tree.root.findAllByType('TextInput')[0].props.onChangeText(v));
+  await tap('מסלול');
+  await tap('בחירת תחנת מוצא');
+  await type('61467');
+  await tap('תחנה 61467').catch(async () => {
+    await act(async () => { await buttons().find((e) => content(e).includes('תחנה 61467')).props.onPress(); });
+  });
+  await type('57919');
+  await until(() => buttons().some((e) => content(e).includes('תחנה 57919')), 'target');
+  await act(async () => { await buttons().find((e) => content(e).includes('תחנה 57919')).props.onPress(); });
+  const cards = () => buttons().filter((e) => e.props.accessibilityLabel?.startsWith('יציאה '));
+  await until(() => cards().length, 'results');
+  await act(async () => cards()[0].props.onPress());
+
+  // One button, and a window with five choices.
+  assert.ok(!all().includes('מה לעשות עם הנסיעה?'));
+  await tap('📤 שתף או שמור את הנסיעה');
+  for (const text of ['מה לעשות עם הנסיעה?', 'הודעה מוכנה לוואטסאפ', 'הוסף למשימות', 'שמור בפתק', 'שמור נסיעה', 'שעון מעורר לנסיעה'])
+    assert.ok(all().includes(text), text);
+  await tap('שתף');
+  assert.match(messages[0], /^🚌 .+ ← .+\nיום ראשון 20\/12\nלצאת ב־\d\d:\d\d, הגעה ב־\d\d:\d\d\n/);
+  assert.match(messages[0], /• \d\d:\d\d · קו 140 לכיוון /);
+  assert.ok(!messages[0].includes('(תחנה '));
+  const leave = messages[0].match(/לצאת ב־(\d\d:\d\d)/)[1];
+  const unix = Date.parse('2026-12-20T' + leave + ':00+02:00') / 1000;
+  await tap('הוסף למשימות');
+  await until(() => said.tasks.length, 'task');
+  assert.equal(said.tasks[0].day, '2026-12-20');
+  const minute = (v) => Math.floor(v / 60) * 60;
+  assert.equal(minute(said.tasks[0].remindAt), unix - 600);
+  assert.ok(said.tasks[0].notes.includes('(תחנה '));
+  await tap('שמור בפתק');
+  assert.ok(said.notes[0].body.includes('ירידה ב־'));
+  await tap('30 דק׳');
+  assert.equal(minute(said.alarms[0].at), unix - 1800);
+  assert.ok(all().includes(said.alarms[0].at > Date.now() / 1000 ? 'השעון יצלצל ב־' : 'כבר עברה'));
+
+  // Saved, and taken every Sunday.
+  await tap('שמור נסיעה');
+  await until(() => all().includes('נשמר ב״נסיעות שמורות״'), 'saved');
+  await tap('שמירת הנסיעה הקבועה');
+  await until(() => all().includes('נסיעה קבועה · כל יום ראשון ב־' + leave), 'fixed');
+  const [kept] = JSON.parse(storage.get('transit.trips.v2'));
+  assert.deepEqual(kept.fixed, { days: [0], time: leave });
+  assert.equal(said.changed, 1);
+  await tap('סגירה');
+  assert.ok(!all().includes('מה לעשות עם הנסיעה?'));
+
+  // The alarm: two stops unless another number is chosen, alone or together with the reminders.
+  await tap('🔔 העיר אותי לפני הירידה');
+  await until(() => calls.length === 1, 'alarm');
+  assert.equal(calls[0][0], 'watch');
+  assert.equal(calls[0][1].wake, 2);
+  assert.equal(calls[0][1].remind, false);
+  await until(() => all().includes('אעיר אותך שתי תחנות לפני כל ירידה'), 'message');
+  await tap('שלוש תחנות');
+  assert.equal(calls[1][1].wake, 3);
+  assert.equal(storage.get('transit.wakeStops.v1'), '3');
+  await tap('תזכורות יציאה וירידה');
+  await until(() => calls.length === 3, 'both');
+  assert.deepEqual([calls[2][1].remind, calls[2][1].wake], [true, 3]);
+  await tap('הפסקת התזכורות');
+  await until(() => calls.length === 4, 'only the alarm');
+  assert.deepEqual([calls[3][1].remind, calls[3][1].wake], [false, 3]);
+  await tap('ביטול ההתראה לפני הירידה');
+  await until(() => calls.at(-1)[0] === 'unwatch', 'off');
+
+  await tap('מפה וליווי נסיעה');
+  await tap('👋 אני בדרך');
+  assert.match(messages.at(-1), /^👋 אני בדרך ל.+\nקו 140.*\nאגיע בערך ב־\d\d:\d\d \(לפי הלוח\)$/);
+});
+
+test('Late buses change the order, small delays do not, and a missed change goes last', () => {
+  const live = load(path.resolve('transit/src/Live.ts'));
+  const ride = (trip, depart) => ({ trip, seq: 1, depart });
+  const card = (key, legs, walkParts = legs.map(() => 0).concat(0)) => ({
+    key,
+    options: [],
+    trip: {
+      key, changes: legs.length - 1, walkingTime: 0, walking: 0, walkParts, beforeMinutes: walkParts[0],
+      leave: legs[0][1], reach: legs.at(-1)[2],
+      legs: legs.map(([trip, depart, arrive]) => ({ ride: ride(trip, depart), arrive })),
+    },
+  });
+  const a = card('a', [['a', 1000, 3000]]), b = card('b', [['b', 1000, 3300]]);
+  const c = card('c', [['c1', 1000, 1600], ['c2', 1900, 2800]]);
+  const call = (trip, depart, late, gone = false) =>
+    [live.liveKey(ride(trip, depart)), { eta: depart + late, scheduled: depart, gone, stops: 1 }];
+  const order = (...calls) => live.liveOrder([a, b, c], 'arrive', new Map(calls), 900).map((x) => x.key).join('');
+  assert.equal(order(), 'cab');
+  assert.equal(order(call('a', 1000, 120)), 'cab', 'two minutes are not a reason to move');
+  assert.equal(order(call('a', 1000, 600)), 'cba');
+  assert.equal(order(call('c1', 1000, 400)), 'abc', 'the change is missed');
+  assert.equal(order(call('c1', 1000, 400), call('c2', 1900, 300)), 'acb', 'both are late');
+  assert.equal(order(call('a', 1000, 0, true)), 'cba', 'already left');
+});

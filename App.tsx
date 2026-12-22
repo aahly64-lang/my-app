@@ -125,6 +125,9 @@ import { ThemeContext, ThemeMode, paletteFor, useTheme } from './src/theme';
 import StopwatchCard from './src/Stopwatch';
 import { loadRestSettings, saveRestSettings } from './src/restTimer';
 import { setupStepsBackground } from './src/stepsTask';
+import { refreshTransit, setupTransitBackground } from './src/transitTask';
+import { scheduleTaskReminder } from './src/repeat';
+import type { Outside } from './transit/src/Outside';
 import { loadStepsSettings, saveStepsSettings, stepsBackup, stepsRestore, walksBackup, walksRestore } from './src/steps';
 import { RichText, htmlToPlain, noteBg, plainToHtml } from './src/richNote';
 import NoteScreen from './src/NoteScreen';
@@ -135,6 +138,7 @@ installCrashLog();
 // step counter: the ~15-minute reading of the step chip (does nothing without the permission)
 GeoAlarm.stepsSchedule();
 setupStepsBackground();
+setupTransitBackground();
 import { PopupShell, ReminderEditor, ReminderValue, confirm, emptyReminder } from './src/ui';
 import { AiAskPopup } from './src/AiUI';
 import { aiAlarm } from './src/aiTools';
@@ -630,6 +634,7 @@ function AppInner({
         markSetupSeen();
       }
       refreshPermissions();
+      setTimeout(refreshTransit, 15000); // 🚌 1.66.0: timetable + "צא ב-" lines
       setTimeout(() => runDocTextIndex(), 30000); // 🔍 text inside scans, read slowly in the background
     })();
   }, [refreshPermissions, reconcileAlarms]);
@@ -672,6 +677,7 @@ function AppInner({
         syncCalendarNow().catch(() => {});
         purgeTrash().catch(() => {});
         setTimeout(() => runDocTextIndex(), 20000);
+        setTimeout(refreshTransit, 8000); // 🚌 1.66.0: timetable + "צא ב-" lines
       }
     });
     return () => sub.remove();
@@ -1048,6 +1054,56 @@ function AppInner({
     setNotes((prev) => [item, ...prev]);
     setActiveTab('notes');
   }, []);
+
+  // 🚌 1.66.0: what the transit window "שתף או שמור" does in the rest of the app. The user stays in transit.
+  const transitActions = useMemo<Outside>(
+    () => ({
+      addTask: async ({ title, notes: text, day, remindAt }) => {
+        const tasks = await loadTasks();
+        const at = remindAt ? new Date(remindAt * 1000) : undefined;
+        const task: Task = {
+          id: newId(),
+          title,
+          notes: text,
+          done: false,
+          createdAt: Date.now(),
+          order: tasks.reduce((m, t) => Math.min(m, t.order), 0) - 1,
+          subtasks: [],
+          due: day,
+          ...(at ? { reminder: true, reminderTime: hhmm(at.getHours(), at.getMinutes()), reminderMode: 'ring' as const } : {}),
+        };
+        await saveTasks([task, ...tasks]);
+        await scheduleTaskReminder(task);
+        setDataVersion((v) => v + 1);
+        setTasksBadge(countDueToday([task, ...tasks]));
+        refreshMorning();
+      },
+      addNote: async ({ title, body }) =>
+        setNotes((prev) => [{ id: newId(), title, body, updatedAt: new Date().toISOString() }, ...prev]),
+      addAlarm: async ({ label, at }) => {
+        const d = new Date(at * 1000);
+        const a: AlarmClock = {
+          id: newId(),
+          label,
+          hour: d.getHours(),
+          minute: d.getMinutes(),
+          days: [],
+          date: localDateString(d),
+          enabled: true,
+          snoozeEnabled: true,
+          snoozeMin: 10,
+          snoozeCount: 3,
+        };
+        if (!(await scheduleAlarmClock(a))) return false;
+        const next = [...(await loadAlarmClocks()), a].sort((x, y) => x.hour * 60 + x.minute - (y.hour * 60 + y.minute));
+        setAlarms(next);
+        await saveAlarmClocks(next);
+        return true;
+      },
+      changed: () => void refreshTransit(),
+    }),
+    []
+  );
 
   // ---------- alarm clocks ----------
 
@@ -1603,6 +1659,7 @@ function AppInner({
             onAttachToNote={onAttachToNote}
             active={activeTab === 'docs'}
             shortcut={docShortcut}
+            outside={transitActions}
           />
         </Pane>
       ) : null}

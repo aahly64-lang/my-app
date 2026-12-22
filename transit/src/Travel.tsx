@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useMemo, useRef } from 'react';
-import { ActivityIndicator, View, Text, ScrollView, Pressable, Linking, NativeModules } from 'react-native';
+import { ActivityIndicator, View, Text, ScrollView, Pressable, Linking, NativeModules, Share } from 'react-native';
 import * as Location from 'expo-location';
 import * as FileSystem from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
@@ -9,14 +9,17 @@ import { TransitMap } from './TransitMap';
 import { routeSegment, walkSegments, Segment } from './Geometry';
 import { LocationDiagnostics } from './LocationDiagnostics';
 import { begin } from './PositionLog';
-import { acquirePosition, usableFix, positionMessage } from './Position';
+import { acquirePosition, ensurePermission, readGrant, usableFix, positionMessage } from './Position';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useTheme, useThemedStyles } from '../../src/theme';
 import { styles } from './styles';
 import { Button } from './Places';
 import * as q from './queries';
-import { connections, delayText, failureText, followTrip, rideRoutes, stopsText, watchPlan, type LegLive } from './Live';
+import { connections, delayText, failureText, followTrip, rideRoutes, stopsText, watchPlan, type LegLive, type WatchOptions } from './Live';
 import { useLive } from './useLive';
 import { bounded } from './Position';
+import { TripSheet } from './TripSheet';
+import { onMyWay } from './TripText';
 import { PlanB, ShadeRow, type Tips } from './Insights';
 import { backupText, backupTrip } from './Plans';
 
@@ -26,6 +29,8 @@ type Trip = q.PlannedTrip;
 type Follower = {
   watch(plan: string): Promise<void>;
   watching(): Promise<string>;
+  prepare(plan: string, start: number): Promise<void>;
+  state(): Promise<string>;
   unwatch(): Promise<void>;
 };
 const follower = () => {
@@ -34,6 +39,15 @@ const follower = () => {
 };
 // The follower keeps a notification on the screen, so it starts only close to the trip.
 const followAhead = 2 * 3600;
+const wakeStops = 'transit.wakeStops.v1';
+type Followed = WatchOptions & { key: string };
+/** The trip that is followed now, or whose alarm is already set for later. */
+async function followed(): Promise<Followed | undefined> {
+  const text = await follower()?.state?.();
+  if (!text) return;
+  const [remind, wake, ...key] = text.split(',');
+  return { remind: remind === '1', wake: Number(wake) || 0, key: key.join(',') };
+}
 async function pending() {
   return (await Notifications.getAllScheduledNotificationsAsync()).filter((n) =>
     n.identifier.startsWith(prefix),
@@ -44,7 +58,7 @@ async function remove(ids: string[]) {
 }
 type Ends = { from: q.Stop; to: q.Stop };
 /** The follower cannot search, so it gets the way on after each missed change in advance. */
-async function followPlan(trip: Trip, tips: Tips, { from, to }: Ends) {
+async function followPlan(trip: Trip, tips: Tips, { from, to }: Ends, options: WatchOptions) {
   const backups = await bounded(
     Promise.all(trip.legs.slice(1).map((_, i) => backupTrip(tips.db, tips.meta, trip, i, from, to, tips.choices))),
     15000,
@@ -53,35 +67,113 @@ async function followPlan(trip: Trip, tips: Tips, { from, to }: Ends) {
     tips.db,
     trip,
     backups.map((b) => (b ? 'אם לא מספיקים: ' + backupText(b, trip.leave) : '')),
+    options,
   );
 }
 /** Reminders that were on for a trip continue with the trip that replaced it. */
 async function moveReminders(old: Trip, next: Trip, tips: Tips, ends: Ends) {
   const native = follower();
   const planned = (await pending()).map((n) => n.identifier).filter((id) => id.startsWith(prefix + old.key + '-'));
-  const on = native && (await native.watching()) === old.key;
+  const now = await followed();
+  const on = now?.key === old.key;
   if (native && (on || planned.length)) {
-    await native.watch(await followPlan(next, tips, ends));
+    await native.watch(
+      await followPlan(next, tips, ends, {
+        remind: (on && now.remind) || !!planned.length,
+        wake: on ? now.wake : 0,
+      }),
+    );
     await remove(planned);
   }
 }
 let editing = false;
+const stopsBefore = (n: number) => (n === 1 ? 'תחנה אחת' : n === 2 ? 'שתי תחנות' : 'שלוש תחנות');
 export function Alerts({ trip, tips, ends }: { trip?: Trip; tips?: Tips; ends?: Ends }) {
   const s = useThemedStyles(styles);
   const [message, show] = useState(''),
     [busy, wait] = useState(false),
     [count, set] = useState(0),
-    [following, follow] = useState('');
+    [following, follow] = useState<Followed>(),
+    [stops, choose] = useState(2);
   useEffect(() => {
     if (!trip)
       pending()
         .then((list) => set(list.length))
         .catch(() => {});
-    follower()
-      ?.watching()
-      .then(follow, () => {});
+    followed().then(follow, () => {});
+    AsyncStorage.getItem(wakeStops).then(
+      (v) => {
+        if (v === '1' || v === '3') choose(Number(v));
+      },
+      () => {},
+    );
   }, [trip]);
-  const active = trip ? following === trip.key : !!following;
+  const mine = !trip || following?.key === trip.key ? following : undefined;
+  const active = trip ? !!mine?.remind : !!mine;
+  const wake = mine?.wake ?? 0;
+  /** The alarm before getting off, by the phone's own position. Zero turns it off. */
+  async function setWake(count: number) {
+    const native = follower();
+    if (editing || !trip || !tips || !ends) return;
+    if (!native?.prepare) {
+      show('ההתראה הזו זמינה רק באפליקציה המלאה.');
+      return;
+    }
+    editing = true;
+    wait(true);
+    show('');
+    try {
+      const remind = active;
+      if (!count && !remind) {
+        await native.unwatch();
+        follow(undefined);
+        show('ההתראה לפני הירידה בוטלה');
+        return;
+      }
+      const now = q.now();
+      if (count && trip.reach <= now) {
+        show('הנסיעה הזו כבר הסתיימה.');
+        return;
+      }
+      const near = trip.leave - now <= followAhead;
+      let located = true;
+      if (count) {
+        if (!(await Notifications.requestPermissionsAsync()).granted) {
+          show('יש לאפשר התראות בהגדרות המכשיר.');
+          return;
+        }
+        await ensurePermission().catch(() => {});
+        located = (await readGrant()) === 'fine';
+        // Later on the phone starts by itself, and then only the permission "always" gives a position.
+        if (located && !near)
+          located = await Location.getBackgroundPermissionsAsync().then((p) => p.granted, () => false);
+      }
+      const plan = await followPlan(trip, tips, ends, { remind, wake: count });
+      if (near) await native.watch(plan);
+      else await native.prepare(plan, trip.leave - 600);
+      follow({ key: trip.key, remind, wake: count });
+      if (count) choose(count);
+      if (count) AsyncStorage.setItem(wakeStops, String(count)).catch(() => {});
+      show(
+        !count
+          ? 'ההתראה לפני הירידה בוטלה'
+          : 'אעיר אותך ' +
+              stopsBefore(count) +
+              ' לפני כל ירידה, בצליל ורטט עד שתלחץ "עצור".' +
+              (located
+                ? ''
+                : near
+                  ? ' בלי הרשאת מיקום מדויק, לפי מיקום האוטובוס או הלוח.'
+                  : ' הרשאת המיקום אינה "תמיד", ולכן זה יהיה לפי מיקום האוטובוס או הלוח.') +
+              (near ? '' : ' המעקב יתחיל לבד 10 דקות לפני היציאה.'),
+      );
+    } catch {
+      show('ההתראה לא הופעלה. נסו שוב.');
+    } finally {
+      wait(false);
+      editing = false;
+    }
+  }
   async function schedule() {
     if (editing) return;
     editing = true;
@@ -90,8 +182,13 @@ export function Alerts({ trip, tips, ends }: { trip?: Trip; tips?: Tips; ends?: 
     const added: string[] = [];
     try {
       if (active) {
-        await follower()?.unwatch();
-        follow('');
+        if (trip && tips && ends && wake) {
+          await follower()?.watch(await followPlan(trip, tips, ends, { remind: false, wake }));
+          follow({ key: trip.key, remind: false, wake });
+        } else {
+          await follower()?.unwatch();
+          follow(undefined);
+        }
         if (trip) {
           show('התזכורות הופסקו');
           return;
@@ -121,12 +218,12 @@ export function Alerts({ trip, tips, ends }: { trip?: Trip; tips?: Tips; ends?: 
       }
       if (live) {
         try {
-          await native.watch(await followPlan(trip, tips, ends));
+          await native.watch(await followPlan(trip, tips, ends, { remind: true, wake }));
           // The follower replaces reminders that were set earlier for the same trip by the timetable.
           await remove(
             (await pending()).map((n) => n.identifier).filter((id) => id.startsWith(prefix + trip.key + '-')),
           );
-          follow(trip.key);
+          follow({ key: trip.key, remind: true, wake });
           show('התזכורות פועלות לפי זמן אמת, גם כשהאפליקציה סגורה. ההתראה הקבועה תיעלם בסוף הנסיעה.');
           return;
         } catch {
@@ -179,6 +276,26 @@ export function Alerts({ trip, tips, ends }: { trip?: Trip; tips?: Tips; ends?: 
                 : 'ביטול כל תזכורות הנסיעה · ' + (count + (active ? 1 : 0))
             }
           />
+        </View>
+      )}
+      {!!trip && !!tips && (
+        <View style={s.wrap}>
+          <Button
+            icon={wake ? 'bell-off' : 'volume-2'}
+            disabled={busy}
+            on={!!wake}
+            action={() => setWake(wake ? 0 : stops)}
+            label={wake ? 'ביטול ההתראה לפני הירידה' : '🔔 העיר אותי לפני הירידה'}
+          />
+          {[1, 2, 3].map((n) => (
+            <Button
+              key={n}
+              disabled={busy}
+              on={(wake || stops) === n}
+              action={() => (wake ? setWake(n) : choose(n))}
+              label={stopsBefore(n)}
+            />
+          ))}
         </View>
       )}
       {trip && (
@@ -236,6 +353,7 @@ export function TripTools({
         <Button icon="calendar" disabled={sending} label="ייצוא ליומן" action={calendar} />
       </View>
       {problem && <Text style={s.warning}>לא ניתן לשתף את קובץ היומן.</Text>}
+      <TripSheet db={tips.db} trip={trip} from={ends.from} to={ends.to} />
       {children}
       <Alerts trip={trip} tips={tips} ends={ends} />
     </View>
@@ -453,6 +571,20 @@ export function Companion({
     }
     replace(next, step);
   }
+  // The last delay that is known moves the arrival. A missed change is told by the warnings below.
+  const reached = live
+    .slice()
+    .reverse()
+    .find((l) => l.alight || (l.board && !l.board.gone));
+  const delay = reached?.alight
+    ? reached.alight.eta - reached.alight.scheduled
+    : reached?.board
+      ? reached.board.eta - reached.board.scheduled
+      : 0;
+  const tell = () =>
+    Share.share({ message: onMyWay(trip, to, Math.max(time, trip.reach + delay), !!reached) }).catch(() =>
+      show('לא ניתן לשתף.'),
+    );
   const near = distance != null && distance <= 400 && (point?.accuracy ?? Infinity) < 100;
   const walk = (a: q.Platform, b: q.Platform) =>
     Linking.openURL(q.walkingUrl(a, b)).catch(() => show('לא ניתן לפתוח מפות.'));
@@ -476,6 +608,9 @@ export function Companion({
                 : 'בודק זמן אמת…'}
           </Text>
         )}
+        <View style={s.wrap}>
+          <Button icon="share-2" label="👋 אני בדרך" action={tell} />
+        </View>
         <View style={s.wrap}>
           <Button action={() => full(true)} label="כל הדרך" on={all} />
           {trip.legs.map((l, i) => (

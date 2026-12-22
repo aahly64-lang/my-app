@@ -349,7 +349,7 @@ object AlarmNotifier {
    */
   fun openScreenIfInUse(context: Context, ring: JSONObject) {
     try {
-      if (ring.optString("kind") != "alarm") return
+      if (ring.optString("kind") != "alarm" && ring.optString("kind") != "transit") return
       if (Build.VERSION.SDK_INT >= 23 && !android.provider.Settings.canDrawOverlays(context)) return
       val pm = context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
       val km = context.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager

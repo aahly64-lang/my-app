@@ -93,7 +93,7 @@ object NightCheck {
         if (pct in 0..24 && !plugged) out.add("הסוללה $pct% ולא בטעינה – חבר למטען")
       } catch (e: Exception) {}
       try {
-        if (AppKills.pending(ctx).length() > 0) out.add("הטלפון עצר את האפליקציה בכוח לאחרונה (בדוק את \"הפעלת אפליקציות\")")
+        if (AppKills.pending(ctx).length() > 0) out.add("הטלפון מחק לאחרונה שעונים של האפליקציה (רשמתי אותם מחדש, בדוק את \"הפעלת אפליקציות\")")
       } catch (e: Exception) {}
 
       val time = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).format(java.util.Date(at))

@@ -6,12 +6,13 @@ import DocsTab from './DocsTab';
 import ToolsBar, { type ToolsSide } from './ToolsBar';
 import TransitTab from './TransitTab';
 import { ShownScope } from './perf';
+import type { Outside } from '../transit/src/Outside';
 
-type Props = Omit<React.ComponentProps<typeof DocsTab>, 'side' | 'setSide'>;
+type Props = Omit<React.ComponentProps<typeof DocsTab>, 'side' | 'setSide'> & { outside?: Outside };
 const FLEX = { flex: 1 } as const;
 const HIDDEN = { display: 'none' } as const;
 
-function ToolsTab(props: Props) {
+function ToolsTab({ outside, ...props }: Props) {
   const [side, set] = useState<ToolsSide>('docs');
   const [transitSeen, setTransitSeen] = useState(false);
   const setSide = useCallback((next: ToolsSide) => {
@@ -29,7 +30,7 @@ function ToolsTab(props: Props) {
         <View style={transit ? FLEX : HIDDEN}>
           <ToolsBar side={side} setSide={setSide} />
           <ShownScope shown={transit}>
-            <TransitTab active={props.active !== false && transit} />
+            <TransitTab active={props.active !== false && transit} outside={outside} />
           </ShownScope>
         </View>
       )}

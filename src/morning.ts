@@ -5,6 +5,7 @@ import { eventTime, eventYmd, loadMeetings } from './calendarSync';
 import type { CalendarEvent } from '../modules/geo-alarm';
 import { loadPlans, plannedInAll } from './workoutPlan';
 import { daySum, fmtSteps, goalFor, isTrainingDay, loadStepsSettings } from './steps';
+import { fixedLines, leaveLines, meetingKey, taskKey } from './leaveAt';
 import { morningCleanLines, recordFree } from './clean/stats';
 
 // v2: no number on the app icon (a channel's badge setting can't be changed later)
@@ -50,6 +51,10 @@ export async function scheduleMorning(tasks: Task[], cfg: MorningConfig) {
     new Date(now.getFullYear(), now.getMonth(), now.getDate() + 8).getTime()
   ).catch(() => []);
   const weeklyDay = cfg.weeklyDay ?? 0;
+  // 🚌 1.66.0: when to leave for a fixed trip, a task or a meeting (worked out ahead, see leaveAt.ts)
+  const leave = await leaveLines().catch(() => new Map<string, string>());
+  const trips = await fixedLines().catch(() => []);
+  const leaveFor = (key: string) => (leave.has(key) ? ` · 🚌 ${leave.get(key)}` : '');
   const workouts: WorkoutEntry[] = weeklyDay >= 0 ? await loadWorkoutLog().catch(() => []) : [];
   // 🏋️ planned workout from the fitness calendar (1.33.0; every plan from 1.38.0)
   const plans = await loadPlans();
@@ -114,13 +119,14 @@ export async function scheduleMorning(tasks: Task[], cfg: MorningConfig) {
         const when = left < 0 ? `באיחור של ${-left} ימים` : left === 0 ? 'היום' : left === 1 ? 'עד מחר' : `עד ${d.bill!.due!.slice(8, 10)}/${d.bill!.due!.slice(5, 7)}`;
         return `💳 ${d.name.replace(/\.[^.]+$/, '')}${d.bill!.amount ? ` ${d.bill!.amount.toLocaleString('he-IL')} ₪` : ''}: לשלם ${when}`;
       });
-    if (!open.length && !expiring.length && !dayMeetings.length && !weekly.length && !gym.length && !stepLines.length && !billLines.length && !cleanLines.length) continue;
+    const tripLines = trips.filter((t) => t.day === day).map((t) => `🚌 ${t.text}`);
+    if (!tripLines.length && !open.length && !expiring.length && !dayMeetings.length && !weekly.length && !gym.length && !stepLines.length && !billLines.length && !cleanLines.length) continue;
     const late = open.filter((t) => t.due! < day).length;
     const sorted = [...open].sort((a, b) => Number(!!b.star) - Number(!!a.star) || (a.due! < b.due! ? -1 : 1));
-    const lines = [...weekly, ...gym, ...stepLines];
-    lines.push(...dayMeetings.slice(0, 4).map((e) => `📅 ${e.allDay ? '' : eventTime(e).slice(0, 5) + ' '}${e.title}`));
+    const lines = [...weekly, ...tripLines, ...gym, ...stepLines];
+    lines.push(...dayMeetings.slice(0, 4).map((e) => `📅 ${e.allDay ? '' : eventTime(e).slice(0, 5) + ' '}${e.title}${leaveFor(meetingKey(e))}`));
     if (dayMeetings.length > 4) lines.push(`📅 ועוד ${dayMeetings.length - 4} פגישות`);
-    lines.push(...sorted.slice(0, 6).map((t) => `${t.due! < day ? '🔴' : t.star ? '⭐' : '•'} ${t.title}`));
+    lines.push(...sorted.slice(0, 6).map((t) => `${t.due! < day ? '🔴' : t.star ? '⭐' : '•'} ${t.title}${t.due === day ? leaveFor(taskKey(t)) : ''}`));
     if (sorted.length > 6) lines.push(`ועוד ${sorted.length - 6}…`);
     for (const d of expiring.slice(0, 3)) lines.push(`📄 ${d.name}: ${expiryWords(d.left)}`);
     if (expiring.length > 3) lines.push(`📄 ועוד ${expiring.length - 3} מסמכים`);
@@ -132,7 +138,9 @@ export async function scheduleMorning(tasks: Task[], cfg: MorningConfig) {
       : dayMeetings.length
       ? `☀️ ${dayMeetings.length === 1 ? 'פגישה אחת היום' : `${dayMeetings.length} פגישות היום`}`
       : !expiring.length
-      ? weekly.length
+      ? tripLines.length
+        ? '🚌 הנסיעה של היום'
+        : weekly.length
         ? '📊 סיכום שבועי'
         : gym.length
         ? '🏋️ אימון היום'

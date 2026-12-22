@@ -66,6 +66,9 @@
       android:exported="false"
       android:directBootAware="true" />
     <receiver
+      android:name="expo.modules.geoalarm.TransitRingReceiver"
+      android:exported="false" />
+    <receiver
       android:name="expo.modules.geoalarm.NightCheckReceiver"
       android:exported="false" />
     <receiver
