@@ -327,5 +327,5 @@ relative to firstDay, so this is a different mix of weekdays from the newer down
 
 - TypeScript, 12 staged screen tests and 24 query tests (CHECK_MOT=1) passed. New tests cover the estimator, a late bus that left the timetable list, a bus that already passed, the departures line and one card per route.
 - LiveFeedCheck reads a small synthetic file in CI. Locally it also read real national files (about 6,700 usable vehicles).
-- Backtest on real files of 2026-12-22, about 07:10: for arrivals one to five minutes ahead, 92% of the estimates were within two minutes of the recorded passing time, against 38% of the timetable. Longer horizons were still being collected when this was written.
+- Backtest on 16 real files of 2026-12-22, about 07:12 to 07:30, comparing estimates with the recorded passing time. Within two minutes: 89% at 1-5 minutes ahead (timetable 33%), 63% at 5-10 (26%), 43% at 10-20 (21%). Median error 47, 91 and 142 seconds. Estimates lean early in the morning rush. One quarter hour of one weekday only.
 - The native reader, layout and accuracy on a physical phone are not tested.
