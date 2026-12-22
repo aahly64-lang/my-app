@@ -5,13 +5,14 @@ import Icon from '@expo/vector-icons/MaterialCommunityIcons';
 import { useTheme, useThemedStyles } from '../../src/theme';
 import { styles } from './styles';
 import * as q from './queries';
-import { delayText, liveKey, type LiveCall } from './Live';
+import { delayText, liveKey, type Departure, type LiveCall } from './Live';
 
 type Point = q.Platform & { current?: boolean };
 type Props = {
   trip: q.Itinerary;
   planned?: q.PlannedTrip;
   live?: ReadonlyMap<string, LiveCall>;
+  departures?: Departure[];
   showWait?: boolean;
   alternatives?: q.PlannedTrip[];
   selectSchedule?: (p: q.PlannedTrip) => void;
@@ -216,9 +217,9 @@ function RideRow({
           <Text style={[s.detail, { flex: 1 }]}>עלייה · {place(leg.board)}</Text>
         </View>
         {live && (
-          <Text style={live.cancelled ? s.warning : s.live}>
-            {live.cancelled
-              ? 'הנסיעה בוטלה לפי זמן אמת'
+          <Text style={live.gone ? s.warning : s.live}>
+            {live.gone
+              ? 'לפי המיקום האוטובוס כבר עבר בתחנה'
               : 'זמן אמת · מגיע לתחנה ב־' + q.clock(live.eta, time) + ' · ' + delayText(live.eta, live.scheduled)}
           </Text>
         )}
@@ -272,6 +273,7 @@ function timeChoices(options: q.PlannedTrip[], time: number, dark: boolean) {
   };
 }
 
+const firstTimes = 6;
 export function ItineraryCard({
   trip,
   from,
@@ -281,6 +283,7 @@ export function ItineraryCard({
   useStops,
   planned,
   live,
+  departures,
   showWait,
   tools,
   alternatives,
@@ -288,11 +291,16 @@ export function ItineraryCard({
 }: Props) {
   const s = useThemedStyles(styles),
     c = useTheme();
-  const [expanded, set] = useState(false);
+  const [expanded, set] = useState(false),
+    [allTimes, showTimes] = useState(false);
   const choices =
     alternatives && alternatives.length > 1 && selectSchedule
       ? timeChoices(alternatives, time, c.dark)
       : undefined;
+  // A frequent line has dozens of departures. Start with the ones around the chosen time.
+  const chosen = choices ? choices.items.findIndex((v) => v.trip.key === trip.key) : 0;
+  const start = Math.max(0, Math.min(chosen - 1, (choices?.items.length ?? 0) - firstTimes));
+  const visible = allTimes ? choices?.items : choices?.items.slice(start, start + firstTimes);
   const first = trip.legs[0],
     last = trip.legs[trip.legs.length - 1];
   const startWalk = first.board.id !== from.id,
@@ -323,29 +331,31 @@ export function ItineraryCard({
   const liveSummary = calls
     .map((call, i) =>
       call
-        ? names[i] + (call.cancelled ? ' בוטל' : ' בזמן אמת ב־' + q.clock(call.eta, time) + ' ' + delayText(call.eta, call.scheduled))
+        ? names[i] + (call.gone ? ' כבר עבר' : ' בזמן אמת ב־' + q.clock(call.eta, time) + ' ' + delayText(call.eta, call.scheduled))
         : '',
     )
     .filter(Boolean)
     .join(', ');
   const schedule = trip.legs.map((_, i) => names[i] + ' ב־' + boardTimes[i]).join(', ');
+  // Like a departure board: the next one in minutes, the following ones as clock times.
+  const next = departures?.map((d, i) => {
+    const soon = !i && showWait && d.at - time <= 3600 ? q.scheduledWait(d.at, time) : '';
+    return { ...d, label: soon || (i ? '' : 'ב־') + q.clock(d.at, time) };
+  });
+  const nextText = next?.length
+    ? 'יוצא ' + next.map((d) => d.label + (d.live ? ' בזמן אמת' : '')).join(', ') + ' מתחנת ' + first.board.name
+    : '';
   const wait =
-    showWait && !firstCall?.cancelled && trip.depart - time <= 3600
+    !nextText && showWait && !firstCall?.gone && trip.depart - time <= 3600
       ? q.scheduledWait(firstCall?.eta ?? trip.depart, time)
       : '';
-  const extra = [
-    changeText[trip.changes],
-    walks,
-    wait && 'עלייה ' + wait,
-  ]
-    .filter(Boolean)
-    .join(' · ');
+  const extra = [changeText[trip.changes], walks, wait && 'עלייה ' + wait].filter(Boolean).join(' · ');
   return (
     <View style={[s.journey, expanded && s.journeyOpen]} testID="journey-card">
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded }}
-        accessibilityLabel={['יציאה ' + leave, 'הגעה ' + reach, ...names, extra, 'עלייה לפי הלוח ' + schedule, liveSummary, choices?.title]
+        accessibilityLabel={['יציאה ' + leave, 'הגעה ' + reach, ...names, nextText, extra, 'עלייה לפי הלוח ' + schedule, liveSummary, choices?.title]
           .filter(Boolean)
           .join(', ')}
         accessibilityHint={expanded ? 'סגירת פרטי הנסיעה' : 'פתיחת פרטי הנסיעה'}
@@ -388,7 +398,7 @@ export function ItineraryCard({
                     <Text style={[s.routeNumber, { color: m.color }]}>{leg.ride.line || m.name}</Text>
                   </View>
                   <Text testID="boarding-time" style={[s.boardTime, !!calls[i] && s.liveTime]}>
-                    {calls[i] ? (calls[i]!.cancelled ? 'בוטל' : q.clock(calls[i]!.eta, time)) : boardTimes[i]}
+                    {calls[i] ? (calls[i]!.gone ? 'עבר' : q.clock(calls[i]!.eta, time)) : boardTimes[i]}
                   </Text>
                 </View>
               </React.Fragment>
@@ -396,6 +406,18 @@ export function ItineraryCard({
           })}
           {endWalk && <Icon name="walk" color={c.muted} size={16} />}
         </View>
+        {!!next?.length && (
+          <Text testID="next-departures" style={s.detail}>
+            יוצא{' '}
+            {next.map((d, i) => (
+              <Text key={d.at} style={[s.nextTime, d.live && s.liveTime]}>
+                {d.label}
+                {i < next.length - 1 ? ', ' : ''}
+              </Text>
+            ))}{' '}
+            מתחנת {first.board.name}
+          </Text>
+        )}
         <Text style={s.metaLine}>{extra}</Text>
         {planned && (startWalk || endWalk) && (
           <Text style={s.small}>
@@ -423,7 +445,7 @@ export function ItineraryCard({
         <View style={s.timeline}>
           {choices && selectSchedule && (
             <View style={[s.wrap, { marginBottom: 12 }]}>
-              {choices.items.map(({ trip: choice, label }) => {
+              {visible?.map(({ trip: choice, label }) => {
                 const selected = choice.key === trip.key;
                 return (
                   <Pressable
@@ -439,6 +461,15 @@ export function ItineraryCard({
                   </Pressable>
                 );
               })}
+              {!allTimes && choices.items.length > firstTimes && (
+                <Pressable
+                  accessibilityRole="button"
+                  style={({ pressed }) => [s.timingChoice, pressed && s.pressed]}
+                  onPress={() => showTimes(true)}
+                >
+                  <Text style={s.timingLabel}>כל {choices.items.length} המועדים</Text>
+                </Pressable>
+              )}
             </View>
           )}
           {(startWalk || endWalk) && (

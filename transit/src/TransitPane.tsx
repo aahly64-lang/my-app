@@ -28,7 +28,17 @@ import { AddressSearch, RequestBox, SavedPairs } from './Places';
 import { Companion, TripTools, Alerts, ReturnCheck } from './Travel';
 import { ItineraryCard } from './ItineraryCard';
 import { useLive } from './useLive';
-import { delayText, failureText, liveKey, liveWindow, matchLegs, maxStops, stationRows } from './Live';
+import {
+  delayText,
+  failureText,
+  liveKey,
+  liveWindow,
+  matchRides,
+  maxLate,
+  nextDepartures,
+  rideRoutes,
+  stationRows,
+} from './Live';
 
 type Icon = React.ComponentProps<typeof Feather>['name'];
 type Props = { db: Reader; addresses?: Reader; active?: boolean; source?: ScheduleSource };
@@ -400,7 +410,7 @@ function LiveStatus({ error, ready }: { error?: string; ready: boolean }) {
   const s = useThemedStyles(styles);
   return (
     <Text style={ready ? s.live : s.small} accessibilityLiveRegion="polite">
-      {error ? failureText(error) + ' · מוצגות שעות הלוח' : ready ? 'זמן אמת פעיל · מתעדכן כל דקה' : 'בודק זמן אמת…'}
+      {error ? failureText(error) + ' · מוצגות שעות הלוח' : ready ? 'זמן אמת משוער לפי מיקום האוטובוס · מתעדכן כל דקה' : 'בודק זמן אמת…'}
     </Text>
   );
 }
@@ -424,13 +434,15 @@ function Departures({
 }) {
   const s = useThemedStyles(styles);
   const result = useRead(() => q.departures(db, meta, from.id, time), [db, meta, from.id, time], 0, true);
-  const { board, error } = useLive([from.code], !!now && active);
-  const visits = board?.get(from.code);
+  const routes = useRead(() => q.stopRoutes(db, from.id), [db, from.id]).value;
+  const { board, error } = useLive(routes ?? [], !!now && active);
   // Keep the previous rows while a refresh is matched, otherwise the list flickers every minute.
-  const version = React.useMemo(() => ({}), [result.value, visits]);
+  const version = React.useMemo(() => ({}), [result.value, board]);
   const merged = useRead(
     async () =>
-      result.value && visits?.length ? stationRows(db, meta, from.id, time, result.value, visits) : undefined,
+      result.value && board?.size
+        ? stationRows(db, meta, from.id, time, result.value, board, q.now())
+        : undefined,
     [db, meta, from.id, version],
     0,
     true,
@@ -439,7 +451,7 @@ function Departures({
   return (
     <View style={s.section}>
       <Text style={s.heading}>{now ? 'הגעות לתחנה' : 'יציאות מתוכננות'}</Text>
-      {now && <LiveStatus error={error} ready={!!board} />}
+      {now && !!routes?.length && <LiveStatus error={error} ready={!!board} />}
       <Text style={s.detail}>
         {now ? 'שורה בלי סימון ״זמן אמת״ היא לפי הלוח בלבד' : 'זמני הגעה לתחנה בשש השעות שנבחרו · לפי הלוח בלבד'}
       </Text>
@@ -450,28 +462,27 @@ function Departures({
       />
       {!!rows?.length && (
         <View style={s.card}>
-          {rows.map(({ ride: r, live }, i) => {
+          {rows.map(({ ride: r, live }) => {
             if (live) {
               const wait = q.scheduledWait(live.eta, time) || 'בדקה זו';
               return (
                 <Row
-                  key={r ? liveKey(r) : 'live' + i}
-                  title={r ? towards(r) : live.head || live.agency || 'קו ' + live.line}
-                  live={live.cancelled ? 'הנסיעה בוטלה לפי זמן אמת' : 'זמן אמת · ' + wait}
+                  key={liveKey(r)}
+                  title={towards(r)}
+                  live={'זמן אמת · ' + wait}
                   sub={[
-                    r ? agencyName(r) : live.agency,
-                    r && !live.cancelled && delayText(live.eta, r.atStop),
-                    r && 'בלוח ' + q.clock(r.atStop, time),
+                    agencyName(r),
+                    delayText(live.eta, r.atStop),
+                    'בלוח ' + q.clock(r.atStop, time),
                   ]
                     .filter(Boolean)
                     .join(' · ')}
-                  badge={r ? serviceName(r) : live.line || 'קו'}
-                  trail={live.cancelled ? 'בוטל' : q.clock(live.eta, time)}
-                  onPress={() => r && open(r)}
+                  badge={serviceName(r)}
+                  trail={q.clock(live.eta, time)}
+                  onPress={() => open(r)}
                 />
               );
             }
-            if (!r) return null;
             const wait = now ? q.scheduledWait(r.atStop, time) : '';
             const departure = q.clock(r.depart, time);
             const arrival = q.clock(r.atStop, time);
@@ -580,19 +591,35 @@ function TripResults({
     [result.value, time, order, prefs, selections],
   );
   const nowSearch = chosen === undefined && !prefs.arriveBy;
-  const soon = nowSearch
-    ? rows.slice(0, limit).flatMap(({ trip }) => trip.legs.filter((l) => l.ride.depart <= time + liveWindow))
-    : [];
-  const codes = [...new Set(soon.map((l) => l.board.code).filter(Boolean))].slice(0, maxStops);
-  const { board, error: liveError } = useLive(codes, nowSearch && active);
-  const legKeys = soon.map((l) => liveKey(l.ride)).join('|');
-  const liveVersion = React.useMemo(() => ({}), [board, legKeys]);
-  const live = useRead(
-    async () => (board ? matchLegs(db, board, soon) : undefined),
-    [db, liveVersion],
+  const shown = prefs.arriveBy ? [] : rows.slice(0, limit);
+  const shownKeys = shown.map((g) => g.options.map((p) => p.key).join()).join();
+  const lines = useRead(
+    async () => {
+      const start = nowSearch && q.inRange(meta, time - maxLate) ? time - maxLate : time;
+      const found = await Promise.all(
+        shown.map(async ({ key, options }) => {
+          const leg = options[0].legs[0];
+          return [key, await q.lineDepartures(db, meta, leg, start)] as const;
+        }),
+      );
+      const legs = shown.flatMap((g) => g.trip.legs.filter((l) => l.ride.depart <= time + liveWindow));
+      const near = found.flatMap(([, rides]) => rides.filter((r) => r.depart <= time + liveWindow));
+      const rides = [...new Map([...near, ...legs.map((l) => l.ride)].map((r) => [liveKey(r), r])).values()];
+      return { rides, byCard: new Map(found), routes: nowSearch ? await rideRoutes(db, rides) : [] };
+    },
+    [db, meta, nowSearch, shownKeys, time],
     0,
     true,
   ).value;
+  const { board, error: liveError } = useLive(lines?.routes ?? [], nowSearch && active);
+  const liveVersion = React.useMemo(() => ({}), [board, lines]);
+  const matched = useRead(
+    async () => (board && lines ? matchRides(db, board, lines.rides, q.now()) : undefined),
+    [db, nowSearch, liveVersion],
+    0,
+    true,
+  ).value;
+  const live = nowSearch ? matched : undefined;
   const hasRail = rows.some(({ trip }) => trip.legs.some((l) => q.isTrain(l.ride)));
   const end = q.clock(time + q.departureWindow, time);
   return (
@@ -700,7 +727,7 @@ function TripResults({
         </Text>
       )}
       {!!rows.length && <Text style={s.small}>מתחת לכל קו מוצגת שעת העלייה לפי הלוח. שעה ירוקה היא זמן אמת.</Text>}
-      {!!codes.length && <LiveStatus error={liveError} ready={!!board} />}
+      {!!lines?.routes.length && <LiveStatus error={liveError} ready={!!board} />}
       {!!(prefs.minBuffer || prefs.maxWalk || prefs.avoidStairs || prefs.extended) && (
         <Text style={s.small}>
           {[
@@ -758,6 +785,12 @@ function TripResults({
           useStops={useStops}
           planned={trip}
           live={live}
+          departures={nextDepartures(
+            lines?.byCard.get(key) ?? [],
+            live,
+            options[0].depart,
+            time + trip.beforeMinutes * 60,
+          )}
           tools={
             <TripTools key={trip.key} trip={trip} start={() => startTrip(trip)} back={() => returnTrip(trip)}>
               <ReturnCheck
@@ -2009,7 +2042,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
       {meta && (
         <Text style={s.footer}>
           משרד התחבורה · שעון ישראל · עד {displayDate(meta.lastDay)}
-          {'\n'}שעות בלי סימון ״זמן אמת״ הן לפי הלוח, בלי עיכובים וביטולים.{'\n'}זמן אמת דרך curlbus.app, שירות התנדבותי. נשלחים אליו מספרי התחנות בלבד.{'\n'}גרסת בדיקה 0.18.0
+          {'\n'}שעות בלי סימון ״זמן אמת״ הן לפי הלוח, בלי עיכובים וביטולים.{'\n'}זמן אמת הוא אומדן שלנו לפי מיקום האוטובוסים מהסדנא לידע ציבורי. המיקום והחיפושים שלך לא נשלחים לשם.{'\n'}גרסת בדיקה 0.19.0
         </Text>
       )}
       <LocationDiagnostics link />

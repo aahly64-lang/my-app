@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const { withMainApplication, withDangerousMod } = require('expo/config-plugins');
+const { withAppBuildGradle, withMainApplication, withDangerousMod } = require('expo/config-plugins');
 module.exports = function withUpdates(config) {
   config = withMainApplication(config, (cfg) => {
     const hook = 'val packages = PackageList(this).packages';
@@ -10,12 +10,22 @@ module.exports = function withUpdates(config) {
     if (!main.includes(line)) cfg.modResults.contents = main.replace(hook, hook + '\n            ' + line);
     return cfg;
   });
+  config = withAppBuildGradle(config, (cfg) => {
+    const hook = 'dependencies {';
+    const gradle = cfg.modResults.contents;
+    if (!gradle.includes(hook)) throw Error('Unsupported build file');
+    // The live bus file is Brotli-compressed JSON.
+    const lines = ["implementation('org.brotli:dec:0.1.2')", "implementation('com.google.code.gson:gson:2.11.0')"];
+    if (!gradle.includes(lines[0]))
+      cfg.modResults.contents = gradle.replace(hook, [hook, ...lines].join('\n    '));
+    return cfg;
+  });
   return withDangerousMod(config, [
     'android',
     async (cfg) => {
       const root = path.join(cfg.modRequest.platformProjectRoot, 'app/src/main/java/il/board/transit');
       fs.mkdirSync(root, { recursive: true });
-      for (const file of ['Schema.java', 'Timetable.java', 'UpdatesPackage.java', 'FeedStatus.java', 'TransitPosition.java']) {
+      for (const file of ['Schema.java', 'Timetable.java', 'UpdatesPackage.java', 'FeedStatus.java', 'TransitPosition.java', 'LiveFeed.java', 'LiveBuses.java']) {
         fs.copyFileSync(path.join(__dirname, 'native', file), path.join(root, file));
       }
       return cfg;

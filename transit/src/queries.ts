@@ -352,6 +352,22 @@ export async function patterns(db: Reader, route: string) {
     route,
   );
 }
+export async function patternRoute(db: Reader, pattern: number) {
+  const [row] = await db.getAllAsync<{ route: string; mode: number }>(
+    'SELECT p.route,r.mode FROM patterns p JOIN routes r ON r.id=p.route WHERE p.id=?',
+    pattern,
+  );
+  if (!row) throw Error('Unknown pattern');
+  return row;
+}
+export async function stopRoutes(db: Reader, stop: string) {
+  const rows = await db.getAllAsync<{ route: string }>(
+    'SELECT DISTINCT p.route FROM visits v JOIN patterns p ON p.id=v.pattern JOIN routes r ON r.id=p.route ' +
+      'WHERE v.stop=? AND v.board=0 AND r.mode<>2',
+    stop,
+  );
+  return rows.map((r) => r.route);
+}
 export function calls(db: Reader, pattern: number) {
   return db.getAllAsync<Call>(
     'SELECT ' +
@@ -365,6 +381,29 @@ const rideFields = 'r.line,r.agency,r.mode,p.head,p.id pattern,u.trip,a.seq,d.ba
 const boarding =
   'FROM visits a JOIN runs u ON u.pattern=a.pattern JOIN dates d ON (u.days & (1 << d.bit))<>0 ' +
   'JOIN patterns p ON p.id=a.pattern JOIN routes r ON r.id=p.route ';
+/** Departures of the line of one leg, from its boarding stop to its final stop. */
+export function lineDepartures(db: Reader, meta: Schedule, leg: RailLeg, time: number) {
+  const dates = span(meta, time, 6);
+  if (!dates.values.length) return Promise.resolve([]);
+  return db.getAllAsync<Ride>(
+    dates.sql +
+      'SELECT ' +
+      rideFields +
+      boarding +
+      'WHERE a.stop=? AND a.board=0 AND r.line=? AND r.agency=? AND r.mode=? ' +
+      'AND d.base+u.start+a.dep BETWEEN ? AND ? ' +
+      'AND EXISTS (SELECT 1 FROM visits z WHERE z.pattern=a.pattern AND z.seq>a.seq AND z.stop=? AND z.alight=0) ' +
+      'ORDER BY depart,u.trip LIMIT 40',
+    ...dates.values,
+    leg.board.id,
+    leg.ride.line,
+    leg.ride.agency,
+    leg.ride.mode,
+    time,
+    time + departureWindow - 1,
+    leg.alight.id,
+  );
+}
 export async function departures(db: Reader, meta: Schedule, stop: string, time: number, route?: string) {
   const dates = span(meta, time, 6);
   if (!dates.values.length) return [];
@@ -1436,7 +1475,7 @@ export function rankPlans(rows: PlannedTrip[], order: PlanOrder) {
       b.leave - a.leave,
   );
 }
-// A card represents the same door times and route. Keep concrete, valid trips
+// A card represents one route: the same lines and the same stops. Keep concrete, valid trips
 // inside it: never construct a connection by mixing legs from different runs.
 export type PlanGroup = { key: string; trip: PlannedTrip; options: PlannedTrip[] };
 export function groupPlans(
@@ -1447,16 +1486,9 @@ export function groupPlans(
   const groups = new Map<string, Map<string, PlannedTrip>>();
   for (const p of rows) {
     const key = JSON.stringify([
-      p.leave,
-      p.reach,
-      p.depart,
-      p.arrive,
-      p.legs.map(({ ride: r, board, alight }) => [r.mode, r.agency, r.line, r.head, board.id, alight.id]),
+      p.legs.map(({ ride: r, board, alight }) => [r.mode, r.agency, r.line, board.id, alight.id]),
       p.walkParts,
       p.estimated,
-      [...p.legs.map((l) => l.before), p.finish].map(
-        (w) => w && [w.meters, w.minutes, w.stairs, w.offset, w.plaza],
-      ),
     ]);
     let times = groups.get(key);
     if (!times) {
@@ -1476,9 +1508,7 @@ export function groupPlans(
       ),
     );
     const selected = selections?.get(key);
-    const trip =
-      options.find((p) => p.key === selected) ??
-      (order === 'slack' ? rankPlans(options, order)[0] : options[0]);
+    const trip = options.find((p) => p.key === selected) ?? rankPlans(options, order)[0];
     cards.set(trip, { key, trip, options });
   }
   return rankPlans([...cards.keys()], order).map((p) => cards.get(p)!);

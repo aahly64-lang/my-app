@@ -322,3 +322,10 @@ relative to firstDay, so this is a different mix of weekdays from the newer down
 
 - TypeScript and 12 staged tests passed. New tests cover the live client (shared cache, request limit, unknown stop, stale report, refusal and 429 waits), a late bus missing from the timetable list, cancellation, live time on a trip card and leg, fallback text, and the editor being the first visible element.
 - All live answers are synthetic. curlbus.app answered HTTP 403 to the development environment. Real answers, the keyboard and the layout still need a physical phone.
+
+### 0.19.0
+
+- TypeScript, 12 staged screen tests and 24 query tests (CHECK_MOT=1) passed. New tests cover the estimator, a late bus that left the timetable list, a bus that already passed, the departures line and one card per route.
+- LiveFeedCheck reads a small synthetic file in CI. Locally it also read real national files (about 6,700 usable vehicles).
+- Backtest on real files of 2026-12-22, about 07:10: for arrivals one to five minutes ahead, 92% of the estimates were within two minutes of the recorded passing time, against 38% of the timetable. Longer horizons were still being collected when this was written.
+- The native reader, layout and accuracy on a physical phone are not tested.

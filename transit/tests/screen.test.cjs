@@ -120,12 +120,15 @@ const stubs = {
   react: React,
 };
 // No test may reach the real service.
-let liveAnswer = async () => ({ status: 503, headers: { get: () => null }, json: async () => ({}) });
-const liveUrls = [];
-globalThis.fetch = (url, init) => {
-  liveUrls.push(url);
-  return liveAnswer(url, init);
+let liveAnswer = async () => { throw Object.assign(Error('503'), { code: '503' }); };
+const liveAsked = [];
+stubs['react-native'].NativeModules.LiveBuses = {
+  vehicles: (routes) => {
+    liveAsked.push(routes.split(','));
+    return liveAnswer(routes);
+  },
 };
+globalThis.fetch = () => { throw Error('Unexpected request'); };
 const cache = new Map();
 function load(file) {
   if (cache.has(file)) return cache.get(file);
@@ -1381,12 +1384,12 @@ test('GPS origin: chronological door times, one card for three tram departures, 
   assert.match(labels()[2], /^יציאה 09:08, הגעה 12:12, קו 140/);
   assert.equal(labels().filter((v) => v.startsWith('יציאה 08:38, הגעה 12:12')).length, 1);
   const count = Number(content(tree.root).match(/(\d+) מסלולים · יציאות/)[1]);
-  assert.equal(count, 33);
+  assert.equal(count, 21);
   const times = () => cards()[0].findAllByProps({ testID: 'boarding-time' }).map(content);
   assert.equal(times().length, 3);
   assert.equal(times()[1], '09:32');
   assert.equal(times()[0], '08:42');
-  assert.ok(content(cards()[0]).includes('עלייה בעוד 16 דק׳'));
+  assert.ok(content(cards()[0]).includes('יוצא בעוד 16 דק׳ מתחנת'));
   assert.ok(times()[2] > '09:32');
   while (cards().length < count) await tap('עוד מסלולים');
   assert.equal(cards().length, count);
@@ -1416,62 +1419,47 @@ test('GPS origin: chronological door times, one card for three tram departures, 
   assert.ok(!labels()[0].includes('אפשרויות לרכבת'));
 });
 
-test('Live service client: limits, unknown stops, stale reports and failures', async () => {
+test('Estimated arrival: delay, pace, early, passed, waiting and unusable reports', async () => {
   const live = load(path.resolve('transit/src/Live.ts'));
-  const at = Date.parse('2026-12-20T08:26:00+02:00') / 1000;
-  const iso = (t) => new Date((t + 7200) * 1000).toISOString().slice(0, 19).replace('T', ' ') + '+02:00';
-  assert.equal(live.readTime(iso(at)), at);
-  for (const junk of ['None', null, 5, '2026-12-20 08:26:00', 'x']) assert.equal(live.readTime(junk), undefined);
-  const visit = (extra) => ({ line_id: '9', line_name: '1', eta: iso(at + 300), departed: iso(at - 600), timestamp: iso(at - 20), ...extra });
-  assert.equal(live.parseVisits([visit()], at).length, 1);
-  assert.equal(live.parseVisits([visit({ timestamp: iso(at - 900) })], at).length, 0, 'old report');
-  assert.equal(live.parseVisits([visit({ eta: iso(at - 300) })], at).length, 0, 'already passed');
-  assert.equal(live.parseVisits([visit({ eta: 'None' }), null], at).length, 0);
-  assert.equal(live.parseVisits([visit(), visit({ eta: iso(at + 330), timestamp: iso(at) })], at)[0].eta, at + 330);
-  let clock = at;
-  const urls = [];
-  let answer = (url) => ({ status: 200, body: { errors: null, visits: {} } });
-  const make = () => live.createClient(async (url) => {
-    urls.push(url);
-    const a = answer(url);
-    return { status: a.status, headers: { get: () => a.retry ?? null }, json: async () => a.body };
-  }, () => clock);
-  let read = make();
-  await Promise.all([read(['10', '11']), read(['11', '10'])]);
-  await read(['10']);
-  assert.deepEqual(urls, ['https://curlbus.app/10+11'], 'shared and cached');
-  clock += 50;
-  await read(['10']);
-  assert.equal(urls.length, 2);
-  for (const c of ['20', '21', '22']) await read([c]);
-  await assert.rejects(read(['23']), { reason: 'busy' });
-  assert.equal(urls.length, 5, 'never a fifth request within the window');
-  clock += 11;
-  answer = (url) => url.includes('99')
-    ? { status: 200, body: { errors: ['Invalid stop code 99\n'] } }
-    : { status: 200, body: { errors: null, visits: { 30: [visit({ eta: iso(clock + 60), timestamp: iso(clock) })] } } };
-  const board = await read(['30', '99']);
-  assert.equal(board.get('30').length, 1);
-  assert.ok(!board.has('99'));
-  await assert.rejects(read(['99']), { reason: 'stop' });
-  read = make();
-  answer = () => ({ status: 403, body: {} });
-  const before = urls.length;
-  await assert.rejects(read(['40']), { reason: '403' });
-  await assert.rejects(read(['41']), { reason: '403' });
-  assert.equal(urls.length, before + 1, 'backs off after a refusal');
-  clock += 31;
-  answer = () => ({ status: 429, retry: '15', body: {} });
-  await assert.rejects(read(['40']), { reason: '429' });
-  clock += 14;
-  await assert.rejects(read(['40']), { reason: '429' });
-  assert.equal(urls.length, before + 2);
-  assert.equal(live.delayText(at + 240, at), 'איחור 4 דק׳');
-  assert.equal(live.delayText(at - 120, at), 'מקדים ב־2 דק׳');
-  assert.equal(live.delayText(at + 20, at), 'בזמן');
+  const now = 1_797_900_000;
+  // Ten stops about 1.1 km apart, three minutes between them.
+  const calls = Array.from({ length: 10 }, (_, i) => ({ seq: i + 1, arr: i * 180, dep: i * 180, lat: 32 + i / 100, lon: 34.8 }));
+  const bus = (extra) => ({ route: '9', origin: 0, seen: now, order: 5, lat: 32.04, lon: 34.8, ...extra });
+  const at = (origin, extra, seq = 8) => live.estimate(calls, seq, origin, bus(extra), now);
+  // Standing at the fifth stop, planned 12 minutes after departure.
+  assert.equal(at(now - 720).eta, now + 540, 'on time');
+  assert.equal(at(now - 720, { order: 6 }).eta, now + 540, 'the next stop is reported');
+  assert.equal(at(now - 720, { lat: 32.045 }).eta, now + 450, 'between two stops');
+  assert.equal(at(now - 792).eta, now + 594, 'ten percent slower than planned so far');
+  assert.equal(at(now - 1720).eta, now + 702, 'the pace is limited');
+  assert.equal(at(now - 600).eta, now + 540, 'early');
+  assert.equal(at(now - 720, { seen: now - 60 }).eta, now + 480, 'an older report');
+  assert.equal(at(now - 720, {}, 5).eta, now, 'at the stop');
+  assert.equal(at(now - 720, {}, 5).gone, false);
+  assert.equal(at(now - 720, {}, 3).gone, true);
+  assert.equal(at(now + 300, { order: 1, lat: 32 }), undefined, 'not on its way');
+  assert.equal(at(now - 240, { order: 1, lat: 32 }, 2).eta, now + 180, 'left late');
+  assert.equal(at(now - 720, { seen: now - 500 }), undefined, 'old');
+  assert.equal(at(now - 720, { lat: 31 }), undefined, 'far from the route');
+  assert.equal(at(now - 9000), undefined, 'a different trip');
+  const board = live.parseBuses('1;9,100,200,3,32.1,34.8;9,100,260,3,32.2,34.8;bad;8,1,x,1,2,3');
+  assert.deepEqual([...board.keys()], ['9']);
+  assert.equal(board.get('9')[0].seen, 260);
+  assert.equal(live.parseBuses('1').size, 0);
+  const ride = (depart) => ({ trip: 't', seq: 1, depart });
+  const rides = [ride(now - 300), ride(now - 240), ride(now + 60), ride(now + 600), ride(now + 1200), ride(now + 1800)];
+  const known = new Map([
+    [live.liveKey(rides[0]), { eta: now + 120, scheduled: now - 300, gone: false }],
+    [live.liveKey(rides[2]), { eta: now, scheduled: now + 60, gone: true }],
+  ]);
+  assert.deepEqual(live.nextDepartures(rides, known, now, now + 60).map((d) => [d.at - now, d.live]), [[120, true], [600, false], [1200, false]]);
+  assert.equal(live.nextDepartures(rides, known, now, now + 180)[0].at, now + 60 + 540, 'a live bus that cannot be reached');
+  assert.equal(live.delayText(now + 240, now), 'איחור 4 דק׳');
+  assert.equal(live.delayText(now - 120, now), 'מקדים ב־2 דק׳');
+  assert.equal(live.delayText(now + 20, now), 'בזמן');
 });
 
-test('Search opens at the top; live times, delay and cancellation on the stop board and on a trip', async (t) => {
+test('Search opens at the top; live times, late and passed buses on the stop board and on a trip', async (t) => {
   const d = new DatabaseSync('israel.db', { readOnly: true });
   const db = { getAllAsync: async (sql, ...args) => d.prepare(sql).all(...args) };
   const previous = Date.now, priorAnswer = liveAnswer;
@@ -1479,19 +1467,34 @@ test('Search opens at the top; live times, delay and cancellation on the stop bo
   Date.now = () => at * 1000;
   const q = load(path.resolve('transit/src/queries.ts'));
   const meta = await q.metadata(db);
-  const iso = (x) => new Date((x + 7200) * 1000).toISOString().slice(0, 19).replace('T', ' ') + '+02:00';
   const [stop] = await q.findStops(db, '61467');
-  const info = d.prepare('SELECT p.route,v.dep FROM patterns p JOIN visits v ON v.pattern=p.id WHERE p.id=? AND v.seq=?');
-  const visit = (ride, late, extra = {}) => {
-    const row = info.get(ride.pattern, ride.seq);
-    return { line_id: row.route, line_name: ride.line, eta: iso(ride.atStop + late), departed: iso(ride.depart - row.dep), timestamp: iso(at - 10), ...extra };
+  const info = d.prepare('SELECT p.route FROM patterns p WHERE p.id=?');
+  // A bus on its way that is now where the timetable puts it `late` seconds ago.
+  const bus = async (ride, late, position) => {
+    const seen = q.now(), all = await q.calls(db, ride.pattern), stop = all.find((c) => c.seq === ride.seq);
+    const origin = ride.depart - stop.dep, x = position ?? seen - late - origin;
+    const i = all.findIndex((c, n) => all[n + 1]?.arr > x);
+    if (x <= 0 || i < 0) return;
+    const [m, n] = [all[i], all[i + 1]], f = Math.max(0, x - m.dep) / (n.arr - m.dep || 1);
+    const pace = late > 0 && x >= 300 ? Math.min(1.3, 1 + late / x) : 1;
+    return {
+      ride,
+      eta: seen + (stop.arr - x) * pace,
+      row: [info.get(ride.pattern).route, origin, seen, m.seq, m.lat + f * (n.lat - m.lat), m.lon + f * (n.lon - m.lon)].join(','),
+    };
   };
+  const collect = async (rides, late) => (await Promise.all(rides.map((r) => bus(r, late)))).filter(Boolean);
   const upcoming = await q.departures(db, meta, stop.id, at);
   const earlier = (await q.departures(db, meta, stop.id, at - 3600)).filter((r) => r.depart < at - 60);
   assert.ok(upcoming.length > 4 && earlier.length, 'busy stop');
-  const missed = earlier[0];
-  let visits = [visit(upcoming[0], 240), visit(upcoming[1], 0, { status: 'cancelled' }), visit(missed, at - missed.atStop + 120)];
-  liveAnswer = async () => ({ status: 200, headers: { get: () => null }, json: async () => ({ errors: null, visits: { 61467: visits } }) });
+  const onWay = (await collect(upcoming.filter((r) => r.mode === 3 && r.depart > at + 120), 240))[0];
+  const missed = (await collect(earlier.filter((r) => r.mode === 3), 900)).find((b) => b.eta > at + 60);
+  const passed = upcoming.find((r) => r.mode === 3 && r !== onWay.ride && r.depart > at + 60);
+  const beyond = (await q.calls(db, passed.pattern)).find((c) => c.seq === passed.seq + 2);
+  const ahead = await bus(passed, 0, beyond.dep + 1);
+  assert.ok(onWay && missed && ahead, 'buses for the test');
+  let buses = [onWay, missed, ahead];
+  liveAnswer = async () => [String(at), ...buses.map((b) => b.row)].join(';');
   let tree;
   t.after(() => {
     if (tree) act(() => tree.unmount());
@@ -1521,12 +1524,19 @@ test('Search opens at the top; live times, delay and cancellation on the stop bo
   await act(async () => { tree = create(React.createElement(Pane, { db })); });
   await type('61467');
   await tap('תחנה 61467');
-  await until(() => content(tree.root).includes('זמן אמת פעיל'), 'live board');
-  await until(() => content(tree.root).includes('איחור 4 דק׳'), 'delay');
-  assert.ok(content(tree.root).includes('הנסיעה בוטלה לפי זמן אמת'));
-  const rows = buttons().map(content).filter((x) => x.includes('זמן אמת'));
-  assert.equal(rows.length, 3);
-  assert.ok(rows.some((x) => x.includes('בעוד 2 דק׳') && x.includes('בלוח ' + q.clock(missed.atStop))), 'a late bus that left the timetable list');
+  await until(() => content(tree.root).includes('זמן אמת משוער'), 'live board');
+  const rows = () => buttons().map(content).filter((x) => x.includes('זמן אמת · '));
+  await until(() => rows().length, 'live rows');
+  assert.equal(rows().length, 2);
+  for (const b of [onWay, missed]) {
+    const row = rows().find((x) => x.includes('בלוח ' + q.clock(b.ride.atStop)));
+    assert.ok(row, rows().join('\n'));
+    const shown = Number(row.match(/איחור (\d+) דק׳/)[1]);
+    assert.ok(Math.abs(shown - (b.eta - b.ride.atStop) / 60) <= 1.1, row);
+  }
+  const stationRows = await load(path.resolve('transit/src/Live.ts')).stationRows(db, meta, stop.id, at, upcoming, load(path.resolve('transit/src/Live.ts')).parseBuses(await liveAnswer()), at);
+  assert.ok(!stationRows.some((r) => r.ride.trip === passed.trip && r.ride.seq === passed.seq), 'a bus that already passed is not offered');
+  assert.equal(stationRows.length, upcoming.length, 'one late bus is added and one passed bus removed');
 
   // The destination editor is the first visible thing on the page.
   await tap('מסלול מכאן');
@@ -1544,23 +1554,27 @@ test('Search opens at the top; live times, delay and cancellation on the stop bo
 
   // Direct trip from the same stop: the live time replaces the printed one.
   const all = await q.departures(db, meta, stop.id, at);
-  const ride = all.find((r) => r.mode === 3 && r.depart > at + 300);
+  buses = await collect(all.filter((r) => r.mode === 3 && r.depart > at + 300 && r.depart <= at + 3600), 180);
+  const { ride, eta } = buses[0];
   const target = (await q.calls(db, ride.pattern)).find((c) => c.seq >= ride.seq + 8 && c.alight === 0);
-  visits = all.filter((r) => r.depart <= at + 3600).map((r) => visit(r, 180));
-  // The first answer is cached for the station, so move past it.
-  Date.now = () => (at + 60) * 1000;
   await type(target.code);
   await tap('תחנה ' + target.code);
   const cards = () => buttons().filter((e) => e.props.accessibilityLabel?.startsWith('יציאה '));
-  await until(() => cards().some((e) => e.props.accessibilityLabel.includes('בזמן אמת ב־')), 'live trip');
-  const card = cards().find((e) => e.props.accessibilityLabel.includes('קו ' + ride.line + ' בזמן אמת ב־' + q.clock(ride.atStop + 180) + ' איחור 3 דק׳'));
-  assert.ok(card, cards()[0].props.accessibilityLabel);
-  assert.ok(card.findAllByProps({ testID: 'boarding-time' }).map(content).includes(q.clock(ride.atStop + 180)));
-  await act(async () => card.props.onPress());
-  await until(() => content(tree.root).includes('זמן אמת · מגיע לתחנה ב־' + q.clock(ride.atStop + 180) + ' · איחור 3 דק׳'), 'live leg');
-  assert.ok(liveUrls.at(-1).split('/').at(-1).split('+').length <= 12);
+  await until(() => cards().some((e) => e.props.accessibilityLabel.includes('בזמן אמת')), 'live trip');
+  const card = () => cards().find((e) => e.props.accessibilityLabel.includes('קו ' + ride.line + ' בזמן אמת ב־'));
+  assert.ok(card(), cards().map((e) => e.props.accessibilityLabel).join('\n'));
+  const board = content(card().findByProps({ testID: 'next-departures' }));
+  assert.match(board, /^יוצא בעוד \d+ דק׳, \d\d:\d\d, \d\d:\d\d מתחנת /);
+  assert.ok(Math.abs(Number(board.match(/בעוד (\d+)/)[1]) - (eta - at) / 60) <= 1.1, board);
+  await act(async () => card().props.onPress());
+  const chips = () => buttons().filter((e) => e.props.accessibilityLabel?.startsWith('בחירת חלופה')).length;
+  assert.equal(chips(), 6);
+  await act(async () => buttons().find((e) => /^כל \d+ המועדים$/.test(content(e))).props.onPress());
+  assert.ok(chips() > 6);
+  await until(() => /זמן אמת · מגיע לתחנה ב־\d\d:\d\d · איחור \d+ דק׳/.test(content(tree.root)), 'live leg');
+  assert.ok(liveAsked.at(-1).every((r) => /^\d+$/.test(r)));
   // A refusal must fall back to the timetable and say so.
-  liveAnswer = async () => ({ status: 403, headers: { get: () => null }, json: async () => ({}) });
+  liveAnswer = async () => { throw Object.assign(Error('403'), { code: '403' }); };
   Date.now = () => (at + 180) * 1000;
   await tap('תחנות');
   await type('61467');

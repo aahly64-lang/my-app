@@ -510,7 +510,7 @@ if (process.env.CHECK_MOT) {
   });
 }
 
-test('Group transfer schedules by actual route and door times without dropping usable choices', async () => {
+test('Group trips by route and stops, keep every departure, and list the next departures of the line', async () => {
   const [a, b] = await q.getStops(tiny, ['1', '4']);
   const [via] = await q.plan(tiny, m, a.id, b.id, tue);
   const one = q.completeTrip(q.asItinerary(a, b, via), a, b, 'normal');
@@ -532,19 +532,31 @@ test('Group transfer schedules by actual route and door times without dropping u
   for (const other of [
     change({ line: 'other' }),
     change({ mode: 2 }),
-    change({ head: 'opposite' }),
     change({ agency: 'other' }),
     change({}, { ...one.legs[1].board, id: 'other' }),
-    { ...one, reach: one.reach + 60 },
-    { ...one, leave: one.leave + 60 },
-    { ...one, leave: one.leave + 86400, reach: one.reach + 86400 },
   ])
     assert.equal(q.groupPlans([one, other], 'depart').length, 2);
-  const quick = { ...one, reach: one.reach - 60 },
-    late = { ...one, leave: one.leave + 60 };
-  assert.deepEqual(
-    q.groupPlans([late, one, quick], 'depart').map((g) => g.trip),
-    [quick, one, late],
-  );
-  assert.equal(q.groupPlans([late, one, quick], 'latest')[0].trip, late);
+  // Another departure of the same route belongs to the same card.
+  const move = (p, by) => ({
+    ...p,
+    key: p.key + by,
+    leave: p.leave + by,
+    reach: p.reach + by,
+    depart: p.depart + by,
+    legs: p.legs.map((l) => ({ ...l, arrive: l.arrive + by, ride: { ...l.ride, depart: l.ride.depart + by } })),
+  });
+  const next = move(one, 600);
+  for (const [order, first] of [['depart', one], ['arrive', one], ['latest', next]]) {
+    const [card, ...rest] = q.groupPlans([next, one], order);
+    assert.equal(rest.length, 0);
+    assert.equal(card.trip, first, order);
+    assert.deepEqual(card.options, [one, next]);
+  }
+  const leg = one.legs[0];
+  const rides = await q.lineDepartures(tiny, m, leg, tue);
+  assert.ok(rides.some((r) => r.trip === leg.ride.trip && r.depart === leg.ride.depart));
+  assert.ok(rides.every((r, i) => r.line === leg.ride.line && (!i || r.depart >= rides[i - 1].depart)));
+  assert.equal((await q.lineDepartures(tiny, m, { ...leg, alight: { ...leg.alight, id: 'none' } }, tue)).length, 0);
+  assert.equal((await q.patternRoute(tiny, leg.ride.pattern)).mode, leg.ride.mode);
+  assert.equal((await q.stopRoutes(tiny, leg.board.id)).length > 0, leg.ride.mode !== 2);
 });

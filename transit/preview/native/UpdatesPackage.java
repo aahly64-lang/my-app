@@ -19,7 +19,7 @@ import javax.net.ssl.HttpsURLConnection;
 
 public final class UpdatesPackage implements ReactPackage {
   @Override public List<NativeModule> createNativeModules(ReactApplicationContext ctx) {
-    return Arrays.<NativeModule>asList(new ScheduleUpdates(ctx), new TransitPosition(ctx));
+    return Arrays.<NativeModule>asList(new ScheduleUpdates(ctx), new TransitPosition(ctx),new LiveBuses(ctx));
   }
   @Override public List<ViewManager> createViewManagers(ReactApplicationContext ctx) {
     return Collections.emptyList();
