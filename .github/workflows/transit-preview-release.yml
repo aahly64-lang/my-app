@@ -20,8 +20,8 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       RELEASE_TAG: transit-preview-v0.20.0
-      TESTED_COMMIT: ea47ed1282edca5fbb78c441a809184ad5af5e82
-      BUILD_RUN: "50986364670"
+      TESTED_COMMIT: 64d6050f2d8b9ac3bb12e4fcc7134c1089a70824
+      BUILD_RUN: "50986687973"
       EXPECTED_SIGNER: fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c
     steps:
       - name: Wait for and verify the pinned build
