@@ -1715,6 +1715,10 @@ test('Opening screen: add home and work, the next trip and price from here, stop
   storage.clear();
   gpsAllowed = false;
   const rn = stubs['react-native'];
+  // Earlier tests leave their own positions behind.
+  const geo = stubs['expo-location'], savedGeo = { ...geo };
+  geo.getLastKnownPositionAsync = async () => null;
+  geo.getCurrentPositionAsync = async () => ({ coords: fix, timestamp: Date.now() });
   rn.Platform = { OS: 'android' };
   let prompts = 0;
   rn.PermissionsAndroid = {
@@ -1740,6 +1744,7 @@ test('Opening screen: add home and work, the next trip and price from here, stop
     liveAnswer = previous.answer;
     gpsAllowed = previous.allowed;
     fix = previous.fix;
+    Object.assign(geo, savedGeo);
     storage.clear();
     previous.stored.forEach((v, k) => storage.set(k, v));
     delete rn.Platform;
