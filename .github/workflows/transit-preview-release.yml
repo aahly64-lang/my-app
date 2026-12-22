@@ -1,0 +1,94 @@
+name: Publish Transit preview 0.22.0
+on:
+  push:
+    branches: ['feature/smart-transit']
+    paths: ['.github/workflows/transit-preview-release.yml']
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: transit-preview-v0.22.0-release
+  cancel-in-progress: false
+
+jobs:
+  publish-tested-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: transit-preview-v0.22.0
+      TESTED_COMMIT: 67b8bfea210b63e256936017b4cc9ffed45a3915
+      BUILD_RUN: "51034720643"
+      EXPECTED_SIGNER: fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c
+    steps:
+      - name: Wait for and verify the pinned build
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/verified-transit"
+          cd "$RUNNER_TEMP/verified-transit"
+          [[ "$(gh api "repos/$GH_REPO" --jq .visibility)" == public ]]
+          [[ "$(gh api "repos/$GH_REPO/actions/runs/$BUILD_RUN" --jq .head_sha)" == "$TESTED_COMMIT" ]]
+          gh run watch "$BUILD_RUN" --repo "$GH_REPO" --exit-status --interval 15
+          [[ "$(gh api "repos/$GH_REPO/actions/runs/$BUILD_RUN" --jq .conclusion)" == success ]]
+          artifacts=$(gh api "repos/$GH_REPO/actions/runs/$BUILD_RUN/artifacts" --jq '[.artifacts[] | select(.name=="transit-preview" and .expired==false)]')
+          [[ "$(jq length <<< "$artifacts")" == 1 ]]
+          aid=$(jq -r '.[0].id' <<< "$artifacts")
+          checksum=$(jq -r '.[0].digest' <<< "$artifacts")
+          [[ "$checksum" =~ ^sha256:[a-f0-9]{64}$ ]]
+          gh api "repos/$GH_REPO/actions/artifacts/$aid/zip" > artifact.zip
+          echo "${checksum#sha256:}  artifact.zip" | sha256sum --check
+          unzip -p artifact.zip transit-preview.apk > transit-preview-0.22.0.apk
+          apk=transit-preview-0.22.0.apk
+          tool=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$tool" verify --verbose --print-certs "$apk" | tee signature.txt
+          grep -Fx "Number of signers: 1" signature.txt
+          grep -Ex "(Signer #1|V2 Signer:) certificate SHA-256 digest: $EXPECTED_SIGNER" signature.txt
+          grep -Fx 'Verified using v2 scheme (APK Signature Scheme v2): true' signature.txt
+          "$(dirname "$tool")/aapt" dump badging "$apk" > badging.txt
+          grep -E "^package: name='com.avi.personalboard.transitpreview' versionCode='25' versionName='0.22.0'" badging.txt
+          python3 - <<'PYCODE'
+          import sqlite3, zipfile, pathlib
+          with zipfile.ZipFile('transit-preview-0.22.0.apk') as z:
+              assert z.testzip() is None
+              dbs=sorted((n for n in z.namelist() if n.endswith('.db')),key=lambda n:z.getinfo(n).file_size)
+              assert len(dbs)==2
+              pathlib.Path('schedule.db').write_bytes(z.read(dbs[-1]))
+              db=sqlite3.connect('schedule.db')
+              assert db.execute('pragma quick_check').fetchone()==('ok',)
+              assert db.execute('select firstDay,lastDay from meta').fetchone()==('2026-12-18','2027-01-17')
+              assert db.execute('select digest from meta').fetchone()[0]=='54645ff39195caf6cba98ea0dd1d3d1b958ca725afee4e9569e870eb4d01aebf'
+              assert db.execute('select count(*) from shape_geometry').fetchone()[0]==6787
+              assert any(b'il/board/transit/FeedStatus' in z.read(n) for n in z.namelist() if n.endswith('.dex'))
+              for name in [b'il/board/transit/LiveFeed', b'il/board/transit/TripService', b'org/brotli/dec/BrotliInputStream', b'com/google/gson/stream/JsonReader']:
+                  assert any(name in z.read(n) for n in z.namelist() if n.endswith('.dex')), name
+              bundle=z.read('assets/index.android.bundle')
+              for phrase in ['בדיקת עדכונים','הורדת עדכון','הלוח בתוקף עד','גרסת בדיקה 0.22.0','נסיעה חדשה','הסדנא לידע ציבורי','המומלץ ביותר','לאן נוסעים?','לפני שבת','הצד המוצל']:
+                  assert phrase.encode('utf-16-le') in bundle or phrase.encode() in bundle,phrase
+          PYCODE
+          echo "EXPECTED_SHA256=$(sha256sum "$apk" | cut -d ' ' -f1)" >> "$GITHUB_ENV"
+      - name: Publish an independent prerelease
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/verified-transit"
+          if gh release view "$RELEASE_TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo "The prerelease already exists. Refusing to replace it."
+            exit 1
+          fi
+          gh release create "$RELEASE_TAG" transit-preview-0.22.0.apk \
+            --repo "$GH_REPO" \
+            --prerelease --latest=false \
+            --title "Transit preview 0.22.0" \
+            --notes "Standalone Android test build from verified commit $TESTED_COMMIT. Install only for testing. A backup when a change is missed, the last trip of the day and before Shabbat, and the shaded side of the bus. Scheduled public transit data through 2027-01-17; real device validation is incomplete. This prerelease does not update the primary app. SHA-256: $EXPECTED_SHA256"
+          gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json url,isPrerelease,isDraft,tagName,assets
+      - name: Verify public APK download without authentication
+        env:
+          GH_TOKEN: ''
+        run: |
+          set -euo pipefail
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/transit-preview-0.22.0.apk"
+          curl --fail --location --silent --show-error --retry 3 --max-time 120 "$url" --output "$RUNNER_TEMP/public-apk.apk"
+          echo "$EXPECTED_SHA256  $RUNNER_TEMP/public-apk.apk" | sha256sum --check
+          echo "Verified public download: $url"

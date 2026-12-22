@@ -1,0 +1,95 @@
+name: Transit preview APK
+on:
+  push:
+    branches: ['feature/smart-transit']
+    paths: ['.github/workflows/transit-preview.yml', 'transit/preview/app.json']
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 32
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify importer and router
+        run: |
+          python3 transit/tests/test_import.py
+          python3 transit/tests/test_import.py --fixture
+          node --test transit/tests/queries.test.mjs
+      - name: Verify pinned timetable and test national queries
+        run: |
+          echo '763e3b49e198023d0b661628cc713a922c4c019e192cce1981ac7b181bfd12f8  transit/tests/fixtures/il-20261217.sqlite.xz' | sha256sum --check
+          xz -dc transit/tests/fixtures/il-20261217.sqlite.xz > transit/.cache/israel.db
+          echo '90a7ec11dfab6ab19a5f59f896be393c5ecb359d418c60139ec1998575b6cdc3  transit/.cache/israel.db' | sha256sum --check
+          python3 - <<'PY'
+          from datetime import datetime
+          import sqlite3
+          from zoneinfo import ZoneInfo
+          db = sqlite3.connect("file:transit/.cache/israel.db?mode=ro",uri=True)
+          start, end, digest = db.execute('select firstDay,lastDay,digest from meta').fetchone()
+          today = datetime.now(ZoneInfo("Asia/Jerusalem")).date().isoformat()
+          print("Schedule",start,end,digest)
+          if not start <= today <= end:
+              raise SystemExit("Refresh schedule before building this preview.")
+          PY
+          CHECK_MOT=1 node --test transit/tests/queries.test.mjs
+          echo "PREVIEW=$(python3 transit/tools/preview.py)" >> "$GITHUB_ENV"
+      - name: Typecheck and test screen
+        run: |
+          cd "$PREVIEW"
+          npm install --ignore-scripts --no-fund --no-audit
+          npm run check
+          npm test
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Test header-only update checking
+        run: |
+          javac -d "$RUNNER_TEMP/feed-test" transit/preview/native/FeedStatus.java transit/tests/FeedStatusCheck.java
+          java -cp "$RUNNER_TEMP/feed-test" il.board.transit.FeedStatusCheck
+      - name: Test the live bus reader
+        run: |
+          mkdir -p "$RUNNER_TEMP/jars"
+          # Maven Central sometimes answers 429 to shared runners. The checksums below cover both sources.
+          fetch() {
+            curl -fsSL --retry 2 -o "$RUNNER_TEMP/jars/$1.jar" "https://repo1.maven.org/maven2/$2" ||
+              curl -fsSL --retry 3 -o "$RUNNER_TEMP/jars/$1.jar" "https://maven-central.storage-download.googleapis.com/maven2/$2"
+          }
+          fetch brotli org/brotli/dec/0.1.2/dec-0.1.2.jar
+          fetch gson com/google/code/gson/gson/2.11.0/gson-2.11.0.jar
+          echo "615c0c3efef990d77831104475fba6a1f7971388691d4bad1471ad84101f6d52  $RUNNER_TEMP/jars/brotli.jar" | sha256sum --check
+          echo "57928d6e5a6edeb2abd3770a8f95ba44dce45f3b23b7a9dc2b309c581552a78b  $RUNNER_TEMP/jars/gson.jar" | sha256sum --check
+          JARS="$RUNNER_TEMP/jars/brotli.jar:$RUNNER_TEMP/jars/gson.jar"
+          javac -cp "$JARS" -d "$RUNNER_TEMP/live-test" transit/preview/native/LiveFeed.java transit/preview/native/TripWatch.java transit/tests/LiveFeedCheck.java transit/tests/TripWatchCheck.java
+          java -cp "$RUNNER_TEMP/live-test:$JARS" il.board.transit.LiveFeedCheck transit/tests/fixtures/live-sample.br
+          java -cp "$RUNNER_TEMP/live-test:$JARS" il.board.transit.TripWatchCheck
+      - name: Build isolated Android test package
+        run: |
+          cd "$PREVIEW"
+          template=$(npm pack --silent expo-template-bare-minimum@52.0.79)
+          npx --no-install expo prebuild --platform android --no-install --template "./$template"
+          cd android
+          grep -F 'com.avi.personalboard.transitpreview' app/build.gradle
+          ./gradlew assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a,armeabi-v7a
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/transit-preview.apk"
+          sha256sum "$RUNNER_TEMP/transit-preview.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transit-preview
+          path: ${{ runner.temp }}/transit-preview.apk
+          retention-days: 5
+          if-no-files-found: error
