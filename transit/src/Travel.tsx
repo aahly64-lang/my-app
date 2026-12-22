@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useMemo, useRef } from 'react';
-import { ActivityIndicator, View, Text, ScrollView, Pressable, Linking } from 'react-native';
+import { ActivityIndicator, View, Text, ScrollView, Pressable, Linking, NativeModules } from 'react-native';
 import * as Location from 'expo-location';
 import * as FileSystem from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
@@ -14,10 +14,23 @@ import { useTheme, useThemedStyles } from '../../src/theme';
 import { styles } from './styles';
 import { Button } from './Places';
 import * as q from './queries';
+import { connections, delayText, failureText, followTrip, rideRoutes, stopsText, watchPlan, type LegLive } from './Live';
+import { useLive } from './useLive';
 
 const channel = 'travel-schedule';
 const prefix = 'board-travel-';
 type Trip = q.PlannedTrip;
+type Follower = {
+  watch(plan: string): Promise<void>;
+  watching(): Promise<string>;
+  unwatch(): Promise<void>;
+};
+const follower = () => {
+  const native = NativeModules?.LiveBuses as Partial<Follower> | undefined;
+  return native?.watch ? (native as Follower) : undefined;
+};
+// The follower keeps a notification on the screen, so it starts only close to the trip.
+const followAhead = 2 * 3600;
 async function pending() {
   return (await Notifications.getAllScheduledNotificationsAsync()).filter((n) =>
     n.identifier.startsWith(prefix),
@@ -27,17 +40,22 @@ async function remove(ids: string[]) {
   await Promise.all(ids.map((id) => Notifications.cancelScheduledNotificationAsync(id)));
 }
 let editing = false;
-export function Alerts({ trip }: { trip?: Trip }) {
+export function Alerts({ trip, db }: { trip?: Trip; db?: q.Reader }) {
   const s = useThemedStyles(styles);
   const [message, show] = useState(''),
     [busy, wait] = useState(false),
-    [count, set] = useState(0);
+    [count, set] = useState(0),
+    [following, follow] = useState('');
   useEffect(() => {
     if (!trip)
       pending()
         .then((list) => set(list.length))
         .catch(() => {});
+    follower()
+      ?.watching()
+      .then(follow, () => {});
   }, [trip]);
+  const active = trip ? following === trip.key : !!following;
   async function schedule() {
     if (editing) return;
     editing = true;
@@ -45,6 +63,14 @@ export function Alerts({ trip }: { trip?: Trip }) {
     show('');
     const added: string[] = [];
     try {
+      if (active) {
+        await follower()?.unwatch();
+        follow('');
+        if (trip) {
+          show('התזכורות הופסקו');
+          return;
+        }
+      }
       if (!trip) {
         await remove((await pending()).map((n) => n.identifier));
         set(0);
@@ -52,7 +78,10 @@ export function Alerts({ trip }: { trip?: Trip }) {
         return;
       }
       const times = q.alertTimes(trip, q.now());
-      if (!times.length) {
+      const now = q.now();
+      const native = follower();
+      const live = !!native && !!db && trip.leave - now <= followAhead && trip.reach > now;
+      if (!times.length && !live) {
         show('כל מועדי התזכורות לנסיעה כבר עברו.');
         return;
       }
@@ -63,6 +92,20 @@ export function Alerts({ trip }: { trip?: Trip }) {
       if (!(await Notifications.requestPermissionsAsync()).granted) {
         show('יש לאפשר התראות בהגדרות המכשיר.');
         return;
+      }
+      if (live) {
+        try {
+          await native.watch(await watchPlan(db, trip));
+          // The follower replaces reminders that were set earlier for the same trip by the timetable.
+          await remove(
+            (await pending()).map((n) => n.identifier).filter((id) => id.startsWith(prefix + trip.key + '-')),
+          );
+          follow(trip.key);
+          show('התזכורות פועלות לפי זמן אמת, גם כשהאפליקציה סגורה. ההתראה הקבועה תיעלם בסוף הנסיעה.');
+          return;
+        } catch {
+          if (!times.length) throw Error('No reminders');
+        }
       }
       const existing = await pending();
       const key = prefix + trip.key + '-';
@@ -96,19 +139,26 @@ export function Alerts({ trip }: { trip?: Trip }) {
   if (!trip && !count && !message) return null;
   return (
     <View style={s.section}>
-      {(!!trip || !!count) && (
+      {(!!trip || !!count || active) && (
         <View style={s.wrap}>
           <Button
-            icon={trip ? 'bell' : 'bell-off'}
+            icon={trip && !active ? 'bell' : 'bell-off'}
             disabled={busy}
             action={schedule}
-            label={trip ? 'תזכורות יציאה וירידה' : 'ביטול כל תזכורות הנסיעה · ' + count}
+            label={
+              trip
+                ? active
+                  ? 'הפסקת התזכורות'
+                  : 'תזכורות יציאה וירידה'
+                : 'ביטול כל תזכורות הנסיעה · ' + (count + (active ? 1 : 0))
+            }
           />
         </View>
       )}
       {trip && (
         <Text style={s.small}>
-          לפי הלוח בלבד, 10 דקות לפני יציאה ועד 3 דקות לפני ירידה. ההתראות עשויות להתעכב.
+          10 דקות לפני יציאה, ביציאה ולקראת ירידה. בנסיעה שיוצאת בשעתיים הקרובות לפי זמן אמת, אחרת לפי הלוח.
+          ההתראות עשויות להתעכב.
         </Text>
       )}
       {!!message && (
@@ -120,12 +170,14 @@ export function Alerts({ trip }: { trip?: Trip }) {
   );
 }
 export function TripTools({
+  db,
   trip,
   start,
   back,
   children,
 }: {
   children?: React.ReactNode;
+  db: q.Reader;
   trip: Trip;
   start: () => void;
   back: () => void;
@@ -157,10 +209,12 @@ export function TripTools({
       </View>
       {problem && <Text style={s.warning}>לא ניתן לשתף את קובץ היומן.</Text>}
       {children}
-      <Alerts trip={trip} />
+      <Alerts trip={trip} db={db} />
     </View>
   );
 }
+const agoText = (seconds: number) =>
+  seconds < 60 ? 'לפני פחות מדקה' : seconds < 120 ? 'לפני דקה' : 'לפני ' + Math.floor(seconds / 60) + ' דק׳';
 type Stops = ReturnType<typeof q.mappedLeg>;
 export function Companion({
   db,
@@ -287,6 +341,38 @@ export function Companion({
       sub?.remove();
     };
   }, [gps]);
+  const near2h = trip.leave - time <= followAhead && trip.reach > time - 3600;
+  const [routes, setRoutes] = useState<string[]>([]);
+  useEffect(() => {
+    let active = true;
+    rideRoutes(db, trip.legs.map((l) => l.ride)).then(
+      (r) => {
+        if (active) setRoutes(r);
+      },
+      () => {},
+    );
+    return () => {
+      active = false;
+    };
+  }, [db, trip]);
+  const { board, error: liveError } = useLive(routes, near2h);
+  const [live, setLive] = useState<LegLive[]>([]);
+  useEffect(() => {
+    if (!board) {
+      setLive([]);
+      return;
+    }
+    let active = true;
+    followTrip(db, board, trip, q.now()).then(
+      (r) => {
+        if (active) setLive(r);
+      },
+      () => {},
+    );
+    return () => {
+      active = false;
+    };
+  }, [db, trip, board]);
   const point = gps && fix && time * 1000 - fix.timestamp < 90000 ? fix.point : undefined;
   const leg = trip.legs[step],
     points = stops?.[step] ?? [];
@@ -308,7 +394,22 @@ export function Companion({
   const prev = trip.legs[step - 1]?.alight ?? from;
   const final = step === trip.legs.length - 1;
   const distance = point ? q.metersBetween(point, leg.alight) : undefined;
-  const minutes = Math.ceil((leg.arrive - time) / 60);
+  const on = live[step]?.board,
+    off = live[step]?.alight;
+  const bus = (off ?? on)?.bus;
+  const arrive = off?.eta ?? leg.arrive;
+  const minutes = Math.ceil((arrive - time) / 60);
+  const change = final ? undefined : connections(trip, live)[step];
+  const buses = useMemo(
+    () =>
+      live.flatMap((l, i) => {
+        const seen = (l.alight ?? l.board)?.bus;
+        // A bus that already dropped its passengers is of no interest.
+        if (!seen || l.alight?.gone || (!all && i !== step)) return [];
+        return [{ lat: seen.lat, lon: seen.lon, line: trip.legs[i].ride.line }];
+      }),
+    [live, all, step, trip],
+  );
   const near = distance != null && distance <= 400 && (point?.accuracy ?? Infinity) < 100;
   const walk = (a: q.Platform, b: q.Platform) =>
     Linking.openURL(q.walkingUrl(a, b)).catch(() => show('לא ניתן לפתוח מפות.'));
@@ -322,7 +423,16 @@ export function Companion({
         <Text style={s.title}>
           {from.name} ← {to.name}
         </Text>
-        <Text style={s.small}>{q.localDay(trip.leave).split('-').reverse().join('/')} · לוח מתוכנן בלבד</Text>
+        <Text style={s.small}>{q.localDay(trip.leave).split('-').reverse().join('/')}</Text>
+        {near2h && !!routes.length && (
+          <Text style={board ? s.live : s.small} accessibilityLiveRegion="polite">
+            {liveError
+              ? failureText(liveError) + ' · מוצגות שעות הלוח'
+              : board
+                ? 'זמן אמת משוער לפי מיקום האוטובוס · מתעדכן כל דקה'
+                : 'בודק זמן אמת…'}
+          </Text>
+        )}
         <View style={s.wrap}>
           <Button action={() => full(true)} label="כל הדרך" on={all} />
           {trip.legs.map((l, i) => (
@@ -340,7 +450,7 @@ export function Companion({
         {err ? (
           <Text style={s.warning}>חסרים נתוני תחנות לתצוגת המפה.</Text>
         ) : stops && geometry && walking ? (
-          <TransitMap segments={lines} pins={pins} point={point} />
+          <TransitMap segments={lines} pins={pins} point={point} buses={buses} />
         ) : (
           <ActivityIndicator color={c.accentText} />
         )}
@@ -355,10 +465,44 @@ export function Companion({
         <Text style={s.title}>
           ירידה · {q.clock(leg.arrive, trip.leave)} · {leg.alight.name}
         </Text>
-        {time >= leg.ride.depart && minutes > 0 && (
-          <Text style={s.detail}>לפי הלוח נותרו כ־{minutes} דקות לירידה</Text>
+        {on && !on.gone && (
+          <Text style={s.live}>
+            {[
+              'האוטובוס מגיע אליך ' + (q.scheduledWait(on.eta, time) || 'עכשיו'),
+              stopsText(on),
+              delayText(on.eta, on.scheduled),
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </Text>
         )}
-        {minutes <= 0 && <Text style={s.detail}>שעת הירידה המתוכננת עברה</Text>}
+        {on?.gone && off && !off.gone && (
+          <Text style={s.live}>
+            {['האוטובוס כבר עבר בתחנת העלייה · ירידה ב־' + q.clock(off.eta, trip.leave), stopsText(off)]
+              .filter(Boolean)
+              .join(' · ')}
+          </Text>
+        )}
+        {off?.gone && <Text style={s.detail}>לפי המיקום, האוטובוס כבר עבר בתחנת הירידה</Text>}
+        {near2h && !!board && !on && !off && !q.isTrain(leg.ride) && time > leg.ride.depart - 600 && (
+          <Text style={s.detail}>האוטובוס הזה עוד לא משדר מיקום. ייתכן שלא יצא.</Text>
+        )}
+        {!off?.gone && time >= (on && !on.gone ? on.eta : leg.ride.depart) && minutes > 0 && (
+          <Text style={s.detail}>
+            {off ? 'נותרו' : 'לפי הלוח נותרו'} כ־{minutes} דקות לירידה
+          </Text>
+        )}
+        {!off && minutes <= 0 && <Text style={s.detail}>שעת הירידה המתוכננת עברה</Text>}
+        {!!bus && !off?.gone && (
+          <Text style={s.small}>מיקום האוטובוס נקלט {agoText(time - bus.seen)}</Text>
+        )}
+        {change?.live && change.slack < 3 && (
+          <Text style={s.warning} accessibilityRole="alert">
+            {change.slack < 0
+              ? 'לפי זמן אמת לא תספיק להחלפה לקו ' + trip.legs[step + 1].ride.line + '. כדאי לחפש מסלול חדש.'
+              : 'ההחלפה לקו ' + trip.legs[step + 1].ride.line + ' צמודה: יישארו כ־' + change.slack + ' דק׳ אחרי ההליכה.'}
+          </Text>
+        )}
         <View style={s.wrap}>
           {prev.id !== leg.board.id && (
             <Button label="הליכה לתחנת העלייה במפות" action={() => walk(prev, leg.board)} />

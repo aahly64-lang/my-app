@@ -17,6 +17,8 @@ export interface LiveCall {
   eta: number;
   scheduled: number;
   gone: boolean;
+  bus: Bus;
+  stops: number; // Stops still to go, counting this one.
 }
 export class LiveError extends Error {
   constructor(public reason: string) {
@@ -76,7 +78,13 @@ export function estimate(calls: q.Call[], seq: number, origin: number, bus: Bus,
   const place = locate(calls, bus);
   if (!place) return;
   const scheduled = origin + calls[target].arr;
-  const call = (eta: number, gone = false) => ({ eta: Math.max(eta, now), scheduled, gone });
+  const call = (eta: number, gone = false) => ({
+    eta: Math.max(eta, now),
+    scheduled,
+    gone,
+    bus,
+    stops: Math.max(0, target - place.index),
+  });
   if (place.index >= target) return place.index === target && place.past < 80 ? call(now) : call(now, true);
   const delay = bus.seen - origin - place.planned;
   if (delay < -maxEarly || delay > maxLate) return;
@@ -197,4 +205,71 @@ export function failureText(reason: string) {
     missing: 'לא זמין בגרסה הזו',
   };
   return 'אין זמן אמת כרגע · ' + (why[reason] ?? 'שגיאה ' + reason);
+}
+
+/** "עוד 3 תחנות" for a bus on its way. */
+export function stopsText(call: LiveCall) {
+  if (call.gone || !call.stops) return '';
+  return call.stops === 1 ? 'בתחנה שלפניך' : 'עוד ' + call.stops + ' תחנות';
+}
+export type LegLive = { board?: LiveCall; alight?: LiveCall };
+/** Live times of the chosen trip at both ends of every leg. */
+export async function followTrip(db: q.Reader, board: Board, trip: q.Itinerary, now: number): Promise<LegLive[]> {
+  const ends = await Promise.all(
+    trip.legs.map(async (leg) => {
+      const points = q.mappedLeg(await q.calls(db, leg.ride.pattern), leg);
+      const last = points[points.length - 1];
+      return last && { ...leg.ride, seq: last.seq, depart: last.at - last.arr + last.dep };
+    }),
+  );
+  const boards = await matchRides(db, board, trip.legs.map((l) => l.ride), now);
+  const alights = await matchRides(db, board, ends.filter((r) => !!r), now);
+  return trip.legs.map((leg, i) => ({
+    board: boards.get(liveKey(leg.ride)),
+    alight: ends[i] && alights.get(liveKey(ends[i])),
+  }));
+}
+export type Connection = { slack: number; live: boolean };
+/** Minutes left at the change after each leg, once the walk is done. */
+export function connections(trip: q.PlannedTrip, live: LegLive[]): Connection[] {
+  return trip.legs.slice(1).map((leg, i) => {
+    const arrive = live[i]?.alight,
+      next = live[i + 1]?.board;
+    const reach = arrive?.eta ?? trip.legs[i].arrive;
+    // A bus that has already left counts from its planned time, so the change is reported as missed.
+    const leave = next && !next.gone ? next.eta : leg.ride.depart;
+    return {
+      slack: Math.floor((leave - reach) / 60) - trip.walkParts[i + 1],
+      live: !!arrive || !!next,
+    };
+  });
+}
+/** What the background follower needs. It has no access to the timetable. */
+export async function watchPlan(db: q.Reader, trip: q.PlannedTrip) {
+  const legs = await Promise.all(
+    trip.legs.map(async (leg, i) => {
+      const [{ route, mode }, calls] = await Promise.all([
+        q.patternRoute(db, leg.ride.pattern),
+        q.calls(db, leg.ride.pattern),
+      ]);
+      const points = q.mappedLeg(calls, leg);
+      const boarding = calls.find((c) => c.seq === leg.ride.seq);
+      if (!boarding || points.length < 2) throw Error('Incomplete trip');
+      return {
+        route: mode === 2 ? '' : route,
+        line: leg.ride.line,
+        origin: leg.ride.depart - boarding.dep,
+        board: leg.ride.seq,
+        alight: points[points.length - 1].seq,
+        from: leg.board.name,
+        to: leg.alight.name,
+        depart: leg.ride.depart,
+        arrive: leg.arrive,
+        // Someone who is already at the stop still wants a short warning.
+        walk: i ? trip.walkParts[i] * 60 : Math.max(120, trip.depart - trip.leave),
+        calls: calls.map((c) => [c.seq, c.arr, c.dep, c.lat, c.lon]),
+      };
+    }),
+  );
+  return JSON.stringify({ key: trip.key, legs });
 }

@@ -552,6 +552,14 @@ test('Group trips by route and stops, keep every departure, and list the next de
     assert.equal(card.trip, first, order);
     assert.deepEqual(card.options, [one, next]);
   }
+  // Best first: a trip that another one beats is dropped, a slightly later simple trip wins.
+  const trip = (leave, reach, changes, walkingTime = 0) => ({ ...one, key: [leave, reach, changes, walkingTime].join(), leave: leave * 60, reach: reach * 60, changes, walkingTime });
+  const slow = trip(0, 130, 2), direct = trip(10, 40, 0), fast = trip(5, 38, 2), next2 = trip(30, 60, 0), stroll = trip(10, 39, 0, 25);
+  const good = q.worthwhile([slow, direct, fast, next2, stroll]);
+  assert.deepEqual(good, [direct, fast, next2, stroll]);
+  assert.deepEqual(q.rankPlans(good, 'best'), [direct, fast, stroll, next2]);
+  assert.equal(q.rankPlans(good, 'best', true)[0], next2, 'arriving by a time: the latest leave');
+  assert.deepEqual(q.worthwhile([direct, { ...direct }]).length, 2, 'equal trips are both kept');
   const leg = one.legs[0];
   const rides = await q.lineDepartures(tiny, m, leg, tue);
   assert.ok(rides.some((r) => r.trip === leg.ride.trip && r.depart === leg.ride.depart));

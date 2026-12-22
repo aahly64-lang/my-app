@@ -1445,15 +1445,39 @@ export function completeTrip(row: Itinerary, from: Stop, to: Stop, pace: Pace): 
     estimated,
   };
 }
-export type PlanOrder = TripOrder | 'slack' | 'latest';
+export type PlanOrder = 'best' | TripOrder | 'slack' | 'latest';
 export const planOrders: Record<PlanOrder, string> = {
+  best: 'המומלץ ביותר',
   ...orders,
   latest: 'יציאה מאוחרת',
   slack: 'מרווח להחלפה',
 };
-export function rankPlans(rows: PlannedTrip[], order: PlanOrder) {
+// Minutes, counted from the wanted end of the trip. A change costs six minutes and walking costs half
+// as much again, so a slightly later but simpler trip can come first.
+const effort = (p: PlannedTrip, arriveBy: boolean) =>
+  (arriveBy ? -p.leave : p.reach) / 60 +
+  (0.3 * (p.reach - p.leave)) / 60 +
+  6 * p.changes +
+  0.5 * p.walkingTime;
+/** Trips that no other trip beats: none leaves as late, arrives as early and is as simple. */
+export function worthwhile(rows: PlannedTrip[]) {
+  return rows.filter(
+    (p) =>
+      !rows.some(
+        (o) =>
+          o.leave >= p.leave &&
+          o.reach <= p.reach &&
+          (o.leave > p.leave || o.reach < p.reach) &&
+          o.changes <= p.changes &&
+          o.walkingTime <= p.walkingTime + 5,
+      ),
+  );
+}
+export function rankPlans(rows: PlannedTrip[], order: PlanOrder, arriveBy = false) {
   const value = (p: PlannedTrip) =>
-    order === 'slack'
+    order === 'best'
+      ? effort(p, arriveBy)
+      : order === 'slack'
       ? -(p.buffer ?? Infinity)
       : order === 'latest'
         ? -p.leave
@@ -1482,6 +1506,7 @@ export function groupPlans(
   rows: PlannedTrip[],
   order: PlanOrder,
   selections?: ReadonlyMap<string, string>,
+  arriveBy = false,
 ): PlanGroup[] {
   const groups = new Map<string, Map<string, PlannedTrip>>();
   for (const p of rows) {
@@ -1508,10 +1533,10 @@ export function groupPlans(
       ),
     );
     const selected = selections?.get(key);
-    const trip = options.find((p) => p.key === selected) ?? rankPlans(options, order)[0];
+    const trip = options.find((p) => p.key === selected) ?? rankPlans(options, order, arriveBy)[0];
     cards.set(trip, { key, trip, options });
   }
-  return rankPlans([...cards.keys()], order).map((p) => cards.get(p)!);
+  return rankPlans([...cards.keys()], order, arriveBy).map((p) => cards.get(p)!);
 }
 
 export function searchStart(meta: Schedule, at: number, arriveBy = false) {

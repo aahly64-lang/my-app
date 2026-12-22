@@ -131,7 +131,7 @@ public final class UpdatesPackage implements ReactPackage {
       return e.putLong("feed.modified."+hash,h.modified).putString("feed.etag."+hash,h.etag);
     }
     @ReactMethod public void refresh(String current,boolean automatic,Promise p){
-      if(automatic){p.resolve("skip");return;}
+      if(automatic&&!unmetered()){p.resolve("skip");return;}
       if(!legal(current)||!running.compareAndSet(false,true)){p.reject("busy","busy");return;}
       cancel=false;status="מתחבר למשרד התחבורה…";
       executor.execute(()->{
@@ -150,7 +150,7 @@ public final class UpdatesPackage implements ReactPackage {
         }
       });
     }
-    FeedStatus.Headers download(File file)throws Exception {
+    FeedStatus.Headers download(File file,boolean automatic)throws Exception {
       HttpsURLConnection conn=(HttpsURLConnection)new URL(SOURCE).openConnection();
       try{
         conn.setInstanceFollowRedirects(false);
@@ -166,6 +166,7 @@ public final class UpdatesPackage implements ReactPackage {
           while((n=in.read(buf))!=-1){
             continuing();written+=n;check(written<=MAX,"unsafe");out.write(buf,0,n);
             if(written>=report){
+              check(!automatic||unmetered(),"metered");
               status="מוריד לוח · "+written/1048576+(bytes>0?" / "+bytes/1048576:"")+" MB";
               report=written+1048576;
             }
@@ -184,7 +185,7 @@ public final class UpdatesPackage implements ReactPackage {
         prior=scalar(old,"SELECT digest FROM meta");first=scalar(old,"SELECT firstDay FROM meta");last=scalar(old,"SELECT lastDay FROM meta");
       }
       FeedStatus.Headers headers;
-      try{headers=download(zip);}catch(IOException e){
+      try{headers=download(zip,automatic);}catch(IOException e){
         continuing();
         if("metered".equals(e.getMessage())||"unsafe".equals(e.getMessage()))throw e;
         throw new IOException("network");

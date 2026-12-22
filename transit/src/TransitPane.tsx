@@ -38,6 +38,7 @@ import {
   nextDepartures,
   rideRoutes,
   stationRows,
+  stopsText,
 } from './Live';
 
 type Icon = React.ComponentProps<typeof Feather>['name'];
@@ -469,7 +470,7 @@ function Departures({
                 <Row
                   key={liveKey(r)}
                   title={towards(r)}
-                  live={'זמן אמת · ' + wait}
+                  live={['זמן אמת', wait, stopsText(live)].filter(Boolean).join(' · ')}
                   sub={[
                     agencyName(r),
                     delayText(live.eta, r.atStop),
@@ -581,18 +582,31 @@ function TripResults({
     0,
     chosen === undefined,
   );
-  const rows = React.useMemo(
-    () =>
-      q.groupPlans(
-        (result.value?.rows ?? []).filter((t) => prefs.arriveBy || t.leave >= time),
-        order,
-        selections,
-      ),
-    [result.value, time, order, prefs, selections],
-  );
+  const [showAll, setShowAll] = useState(false);
+  useEffect(() => setShowAll(false), [chosen, from, to, prefs]);
+  const { rows, hidden } = React.useMemo(() => {
+    const possible = (result.value?.rows ?? []).filter((t) => prefs.arriveBy || t.leave >= time);
+    const good = new Set(q.worthwhile(possible));
+    const groups = q.groupPlans(possible, order, selections, prefs.arriveBy);
+    // A card stays when one of its departures is worth taking, and opens on such a departure.
+    const kept = groups.filter((g) => g.options.some((p) => good.has(p)));
+    const best = kept.map((g) => {
+      if (selections.has(g.key) || good.has(g.trip)) return g;
+      return { ...g, trip: q.rankPlans(g.options.filter((p) => good.has(p)), order, prefs.arriveBy)[0] };
+    });
+    const place = new Map(best.map((g) => [g.trip, g]));
+    return {
+      rows: showAll
+        ? groups
+        : q.rankPlans([...place.keys()], order, prefs.arriveBy).map((p) => place.get(p)!),
+      hidden: groups.length - kept.length,
+    };
+  }, [result.value, time, order, prefs, selections, showAll]);
   const nowSearch = chosen === undefined && !prefs.arriveBy;
   const shown = prefs.arriveBy ? [] : rows.slice(0, limit);
   const shownKeys = shown.map((g) => g.options.map((p) => p.key).join()).join();
+  // Old departures stay on the cards until the new ones are read, otherwise they blink.
+  const linesVersion = React.useMemo(() => ({}), [shownKeys, time]);
   const lines = useRead(
     async () => {
       const start = nowSearch && q.inRange(meta, time - maxLate) ? time - maxLate : time;
@@ -607,7 +621,7 @@ function TripResults({
       const rides = [...new Map([...near, ...legs.map((l) => l.ride)].map((r) => [liveKey(r), r])).values()];
       return { rides, byCard: new Map(found), routes: nowSearch ? await rideRoutes(db, rides) : [] };
     },
-    [db, meta, nowSearch, shownKeys, time],
+    [db, meta, nowSearch, linesVersion],
     0,
     true,
   ).value;
@@ -792,7 +806,7 @@ function TripResults({
             time + trip.beforeMinutes * 60,
           )}
           tools={
-            <TripTools key={trip.key} trip={trip} start={() => startTrip(trip)} back={() => returnTrip(trip)}>
+            <TripTools key={trip.key} db={db} trip={trip} start={() => startTrip(trip)} back={() => returnTrip(trip)}>
               <ReturnCheck
                 db={db}
                 meta={meta}
@@ -812,6 +826,20 @@ function TripResults({
           icon="chevron-down"
           onPress={() => setLimit((v) => v + 12)}
         />
+      )}
+      {!!hidden && (
+        <>
+          <Text style={s.small}>
+            {showAll
+              ? 'מוצגים גם מסלולים שיש עדיף מהם.'
+              : hidden + ' מסלולים הוסתרו: יש מסלול אחר שיוצא לא לפניהם, מגיע לא אחריהם בלי יותר החלפות ובלי הרבה יותר הליכה.'}
+          </Text>
+          <Action
+            label={showAll ? 'הסתרת מסלולים פחות טובים' : 'הצגת כל המסלולים'}
+            icon={showAll ? 'eye-off' : 'eye'}
+            onPress={() => setShowAll(!showAll)}
+          />
+        </>
       )}
       {!prefs.arriveBy &&
         !prefs.minBuffer &&
@@ -861,7 +889,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
   const [line, setLine] = useState<{ route?: Route; ride?: Ride }>();
   const [direct, setDirect] = useState(false);
   const [form, setForm] = useState(false);
-  const [order, setOrder] = useState<q.PlanOrder>('depart');
+  const [order, setOrder] = useState<q.PlanOrder>('best');
   const [withRail, setWithRail] = useState(false);
   const [positionVersion, changePosition] = useState(0);
   const [tripSession, nextTripSession] = useState(0);
@@ -919,7 +947,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
         plan
           ? (arriveBy) => {
               if (arriveBy && fixed === undefined) fix(Math.ceil((time + 7200) / 60) * 60);
-              setOrder('depart');
+              setOrder('best');
               update({ ...prefs, arriveBy });
             }
           : undefined
@@ -928,7 +956,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
         setTime(q.now());
         if (seconds === undefined && prefs.arriveBy) {
           update({ ...prefs, arriveBy: false });
-          setOrder('depart');
+          setOrder('best');
         }
         fix(seconds);
       }}
@@ -1088,7 +1116,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
     fix(undefined);
     setTime(q.now());
     update({});
-    setOrder('depart');
+    setOrder('best');
     setDirect(false);
     setWithRail(false);
     setRailKind('all');
@@ -1646,7 +1674,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
           fix(undefined);
           setTime(q.now());
           update({});
-          setOrder('depart');
+          setOrder('best');
           setPace('normal');
           setDirect(false);
           setWithRail(false);
@@ -1723,7 +1751,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
               {notice}
             </>
           )}
-          {plan && !editing && !compact && <Alerts />}
+          {plan && !editing && !compact && <Alerts db={db} />}
           {plan && !editing && !compact && (
             <SavedPairs
               db={db}
@@ -1748,7 +1776,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
                 setTo(b);
                 update({ arriveBy: v.arriveBy });
                 fix(v.at);
-                setOrder('depart');
+                setOrder('best');
                 setDirect(v.direct);
                 setPace(v.noWalk ? 'none' : 'normal');
                 setWithRail(v.railOnly);
@@ -2005,7 +2033,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
               setForm(!selectedReturn);
               fix(selectedReturn?.leave ?? Math.ceil(trip.reach / 60) * 60 + 3600);
               update({ ...prefs, arriveBy: false, extended: selectedReturn ? true : prefs.extended });
-              setOrder('depart');
+              setOrder('best');
               scroll.current?.scrollTo({ y: 0, animated: false });
             }}
             db={db}
@@ -2042,7 +2070,7 @@ export default function TransitPane({ db, addresses, active = true, source }: Pr
       {meta && (
         <Text style={s.footer}>
           משרד התחבורה · שעון ישראל · עד {displayDate(meta.lastDay)}
-          {'\n'}שעות בלי סימון ״זמן אמת״ הן לפי הלוח, בלי עיכובים וביטולים.{'\n'}זמן אמת הוא אומדן שלנו לפי מיקום האוטובוסים מהסדנא לידע ציבורי. המיקום והחיפושים שלך לא נשלחים לשם.{'\n'}גרסת בדיקה 0.19.0
+          {'\n'}שעות בלי סימון ״זמן אמת״ הן לפי הלוח, בלי עיכובים וביטולים.{'\n'}זמן אמת הוא אומדן שלנו לפי מיקום האוטובוסים מהסדנא לידע ציבורי. המיקום והחיפושים שלך לא נשלחים לשם.{'\n'}גרסת בדיקה 0.20.0
         </Text>
       )}
       <LocationDiagnostics link />

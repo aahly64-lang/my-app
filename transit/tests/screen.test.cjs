@@ -645,6 +645,40 @@ test('Search, favorite, plan, inspect direction and deny GPS', async (t) => {
   ]);
   await press('הפעלת הלוח החדש');
   assert.deepEqual(switched, [updateResult]);
+
+  // Without the user: only an old timetable, on Wi-Fi, once a day, unless it is switched off.
+  const { ScheduleControl, needsUpdate } = load(path.resolve('transit/src/ScheduleControl.tsx'));
+  assert.equal(needsUpdate('2026-12-22', '2026-12-18', '2027-01-17'), false);
+  assert.equal(needsUpdate('2026-12-25', '2026-12-18', '2027-01-17'), true);
+  assert.equal(needsUpdate('2027-01-10', '2027-01-08', '2027-01-17'), true);
+  const open = async (index, today) => {
+    act(() => tree.unmount());
+    refreshLog.length = 0;
+    const name = 'schedule-' + String(index).repeat(16) + '.db';
+    await act(async () => {
+      tree = create(React.createElement(ScheduleControl, {
+        source: { name, base: name, activate: (n) => switched.push(n) },
+        firstDay: '2026-12-18', lastDay: '2027-01-17', today, active: true,
+      }));
+      await delay(850);
+    });
+    return refreshLog.map((x) => x[1]);
+  };
+  updateResult = 'skip';
+  assert.deepEqual(await open(1, '2026-12-22'), [], 'fresh');
+  assert.deepEqual(await open(2, '2026-12-26'), [true]);
+  assert.deepEqual(await open(3, '2026-12-26'), [true], 'no Wi-Fi before, tries again');
+  updateResult = 'invalid';
+  assert.deepEqual(await open(4, '2026-12-26'), [true]);
+  assert.ok(!contains('הלוח הנוכחי נשמר'), 'a silent failure');
+  assert.deepEqual(await open(5, '2026-12-26'), [], 'once a day');
+  storage.delete('transit.autoUpdateTried.v1');
+  await press('לוח מתוכנן ועדכונים').catch(() => tapLabel('לוח מתוכנן ועדכונים'));
+  await press('עדכון לבד ב־Wi-Fi');
+  assert.equal(storage.get('transit.autoUpdate.v2'), 'off');
+  assert.deepEqual(await open(6, '2026-12-26'), []);
+  assert.equal(switched.length, 1, 'never replaces an open timetable');
+  storage.delete('transit.autoUpdate.v2');
 });
 
 test('Decode, clip and validate published route and pedestrian geometry', async () => {
@@ -1379,6 +1413,16 @@ test('GPS origin: chronological door times, one card for three tram departures, 
   await tap('תחנה 57919');
   await until(() => cards().length, 'results');
   const labels = () => cards().map((e) => e.props.accessibilityLabel);
+  // The best trip leaves half an hour later, arrives at the same time and has one change less.
+  assert.match(labels()[0], /^יציאה 09:08, הגעה 12:12, קו 140, קו 953/);
+  const shown = Number(content(tree.root).match(/(\d+) מסלולים · יציאות/)[1]);
+  const note = tree.root.findAllByType('Text').map(content).find((v) => v.includes('מסלולים הוסתרו'));
+  const hidden = parseInt(note, 10);
+  assert.equal(shown + hidden, 21);
+  assert.ok(!labels().some((v) => v.startsWith('יציאה 08:38, הגעה 12:33')));
+  await tap('הצגת כל המסלולים');
+  await tap('מיון מסלולים');
+  await tap('שעת יציאה');
   assert.match(labels()[0], /^יציאה 08:38, הגעה 12:12, קו 141, רכבת קלה 1, קו 953/);
   assert.match(labels()[1], /^יציאה 08:38, הגעה 12:33, קו 141, רכבת 728/);
   assert.match(labels()[2], /^יציאה 09:08, הגעה 12:12, קו 140/);
@@ -1389,7 +1433,7 @@ test('GPS origin: chronological door times, one card for three tram departures, 
   assert.equal(times().length, 3);
   assert.equal(times()[1], '09:32');
   assert.equal(times()[0], '08:42');
-  assert.ok(content(cards()[0]).includes('יוצא בעוד 16 דק׳ מתחנת'));
+  await until(() => content(cards()[0]).includes('יוצא בעוד 16 דק׳ מתחנת'), 'next departures');
   assert.ok(times()[2] > '09:32');
   while (cards().length < count) await tap('עוד מסלולים');
   assert.equal(cards().length, count);
@@ -1573,6 +1617,39 @@ test('Search opens at the top; live times, late and passed buses on the stop boa
   assert.ok(chips() > 6);
   await until(() => /זמן אמת · מגיע לתחנה ב־\d\d:\d\d · איחור \d+ דק׳/.test(content(tree.root)), 'live leg');
   assert.ok(liveAsked.at(-1).every((r) => /^\d+$/.test(r)));
+
+  // Reminders of a near trip are handed to the background follower, with everything it needs.
+  const native = stubs['react-native'].NativeModules.LiveBuses;
+  let plan, stopped = 0;
+  native.watching = async () => (plan ? JSON.parse(plan).key : '');
+  native.watch = async (p) => { plan = p; };
+  native.unwatch = async () => { plan = undefined; stopped++; };
+  const before = reminders.size;
+  await tap('תזכורות יציאה וירידה');
+  await until(() => content(tree.root).includes('התזכורות פועלות לפי זמן אמת'), 'live reminders');
+  assert.equal(reminders.size, before, 'no second set of reminders');
+  const [leg] = JSON.parse(plan).legs;
+  assert.equal(leg.route, info.get(ride.pattern).route);
+  assert.equal(leg.line, ride.line);
+  assert.ok(leg.walk >= 120 && leg.alight > leg.board && leg.calls.every((c) => c.length === 5));
+  assert.equal(leg.origin + leg.calls.find((c) => c[0] === leg.board)[2], leg.depart);
+  assert.equal(leg.origin + leg.calls.find((c) => c[0] === leg.alight)[1], leg.arrive);
+  await tap('הפסקת התזכורות');
+  await until(() => content(tree.root).includes('התזכורות הופסקו'), 'stopped');
+  assert.equal(stopped, 1);
+  native.watch = async () => { throw Error('watch'); };
+  await tap('תזכורות יציאה וירידה');
+  await until(() => content(tree.root).includes('תזכורות לפי הלוח'), 'falls back to the timetable');
+  delete native.watch; delete native.watching; delete native.unwatch;
+
+  // The companion shows the bus, how far it is and when it comes.
+  await tap('מפה וליווי נסיעה');
+  await until(() => content(tree.root).includes('האוטובוס מגיע אליך בעוד'), 'live companion');
+  assert.match(content(tree.root), /האוטובוס מגיע אליך בעוד \d+ דק׳ · (עוד \d+ תחנות|בתחנה שלפניך) · /);
+  assert.match(content(tree.root), /מיקום האוטובוס נקלט לפני/);
+  assert.ok(content(tree.root).includes('נותרו') === false, 'not on the bus yet');
+  await until(() => tree.root.findAllByType('Marker').some((m) => m.props.title === 'קו ' + ride.line + ' · מיקום אחרון'), 'bus on the map');
+  await tap('חזרה למסלולים');
   // A refusal must fall back to the timetable and say so.
   liveAnswer = async () => { throw Object.assign(Error('403'), { code: '403' }); };
   Date.now = () => (at + 180) * 1000;

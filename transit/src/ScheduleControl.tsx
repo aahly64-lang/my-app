@@ -90,6 +90,15 @@ export type ScheduleSource = {
   base: string;
   activate: (name: string) => void;
 };
+// A new timetable is published almost daily and weighs about 150 MB. Without the user it is fetched
+// only on an unmetered network (checked natively), and only when the installed one is getting old.
+const autoKey = "transit.autoUpdate.v2";
+const autoTriedKey = "transit.autoUpdateTried.v1";
+const day = 86400000;
+export function needsUpdate(today: string, firstDay: string, lastDay: string) {
+  const at = (v: string) => Date.parse(v + "T00:00:00Z");
+  return at(today) - at(firstDay) >= 7 * day || at(lastDay) - at(today) <= 7 * day;
+}
 const errors: Record<string, string> = {
   network: "ההורדה ממשרד התחבורה נכשלה. בדקו את חיבור הרשת ונסו שוב.",
   storage: "אין אפשרות לשמור את העדכון.",
@@ -129,7 +138,16 @@ export function ScheduleControl({
     name ? cache.get(name) : undefined,
   );
   const [checking, setChecking] = useState(false);
+  const [auto, setAuto] = useState(true);
   const alive = useRef(true);
+  useEffect(() => {
+    AsyncStorage.getItem(autoKey).then(
+      (v) => {
+        if (alive.current) setAuto(v !== "off");
+      },
+      () => {},
+    );
+  }, []);
   const checkingRef = useRef(false);
   useEffect(() => {
     alive.current = true;
@@ -144,10 +162,24 @@ export function ScheduleControl({
     try {
       const result = await checkStatus(name, manual);
       if (alive.current) setCheck(result);
+      return result;
     } finally {
       checkingRef.current = false;
       if (alive.current) setChecking(false);
     }
+  }
+  async function automatic() {
+    const result = await verify(false);
+    if (!alive.current || !result || !["new", "unknown"].includes(result.kind)) return;
+    if (!firstDay || !lastDay || !needsUpdate(today, firstDay, lastDay)) return;
+    try {
+      if ((await AsyncStorage.getItem(autoKey)) === "off") return;
+      const tried = Number(await AsyncStorage.getItem(autoTriedKey));
+      if (Math.abs(Date.now() - tried) < day) return;
+    } catch {
+      return;
+    }
+    if (alive.current) await refresh(true);
   }
   useEffect(() => {
     if (!active || !name || !lastDay || !updater) return;
@@ -156,14 +188,14 @@ export function ScheduleControl({
       if (mounted && v) setCheck(v);
     });
     const timer = setTimeout(() => {
-      void verify(false);
+      void automatic();
     }, 700);
     return () => {
       mounted = false;
       clearTimeout(timer);
     };
   }, [active, name, lastDay]);
-  async function refresh() {
+  async function refresh(quiet = false) {
     if (!updater || !name || busy || checkingRef.current) return;
     loading(true);
     confirm(false);
@@ -171,7 +203,10 @@ export function ScheduleControl({
     fail(false);
     show("");
     try {
-      const response = await updater.refresh(name, false);
+      const response = await updater.refresh(name, quiet);
+      // "skip" means that there is no Wi-Fi now, so the next opening may try again.
+      if (quiet && response !== "skip")
+        void AsyncStorage.setItem(autoTriedKey, String(Date.now())).catch(() => {});
       if (response === "same") {
         show("הלוח במכשיר זהה ללוח שפורסם.");
         const next: Check = { kind: "same", modified: 0, at: Date.now() };
@@ -183,9 +218,15 @@ export function ScheduleControl({
       } else if (response !== "skip") {
         ready(response);
         show("הלוח עבר בדיקת תקינות. הוא יופעל בפתיחה הבאה של האפליקציה.");
-        toggle(true);
+        if (!quiet) toggle(true);
       }
     } catch (e) {
+      const code = (e as { code?: string })?.code;
+      if (quiet) {
+        if (code !== "metered" && code !== "busy")
+          void AsyncStorage.setItem(autoTriedKey, String(Date.now())).catch(() => {});
+        return;
+      }
       fail(true);
       show(
         (errors[(e as { code: string }).code] ?? "לא ניתן לעדכן את הלוח.") +
@@ -325,8 +366,19 @@ export function ScheduleControl({
             </Text>
           )}
           <Text style={s.small}>
-            בדיקה אוטומטית ברקע עד פעם ביום. הבדיקה אינה מורידה את הלוח.
+            {auto
+              ? "לוח בן שבוע מתעדכן לבד, רק ב־Wi-Fi וכשהאפליקציה פתוחה. כ־150 מ״ב."
+              : "בדיקה אוטומטית עד פעם ביום, בלי הורדה."}
           </Text>
+          <Button
+            label="עדכון לבד ב־Wi-Fi"
+            icon={auto ? "check-square" : "square"}
+            on={auto}
+            action={() => {
+              setAuto(!auto);
+              void AsyncStorage.setItem(autoKey, auto ? "off" : "on").catch(() => {});
+            }}
+          />
           {busy ? (
             <>
               <Text style={s.highlight}>{progress}</Text>

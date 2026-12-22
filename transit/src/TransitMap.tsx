@@ -10,7 +10,8 @@ import * as q from './queries';
 const coordinate = (p: Point): LatLng => ({ latitude: p.lat, longitude: p.lon });
 const color = { bus: '#1264cb', rail: '#8740bb', walk: '#626e7a' };
 export type MapPin = Point & { name: string };
-function Surface({ segments, pins, point, schematic, height }: { segments: Segment[]; pins: MapPin[]; point?: q.Stop; schematic: boolean; height: number }) {
+export type MapBus = Point & { line: string };
+function Surface({ segments, pins, point, buses, schematic, height }: { segments: Segment[]; pins: MapPin[]; point?: q.Stop; buses: MapBus[]; schematic: boolean; height: number }) {
   const map = useRef<MapView>(null), [ready, setReady] = useState(false), [loaded, setLoaded] = useState(false), [slow, setSlow] = useState(false), [laidOut,setLaidOut]=useState(false);
   const path = useMemo(() => segments.flatMap(s=>s.points).map(coordinate),[segments]);
   const fit = () => {
@@ -36,6 +37,9 @@ function Surface({ segments, pins, point, schematic, height }: { segments: Segme
           <Polyline key={i} coordinates={seg.points.map(coordinate)} strokeColor={seg.kind==='walk'&&seg.verified?'#087e71':color[seg.kind]} strokeWidth={seg.kind==='walk'?4:5}
             lineDashPattern={!seg.verified||seg.kind==='walk'?[7,7]:undefined} geodesic={false}/>)}
         {pins.map((p,i)=><Marker key={i} coordinate={coordinate(p)} title={p.name} pinColor={i===0?'green':i===pins.length-1?'red':'blue'}/>)}
+        {buses.map((b,i)=><Marker key={'bus'+i} coordinate={coordinate(b)} title={'קו '+b.line+' · מיקום אחרון'} anchor={{x:0.5,y:0.5}} zIndex={5}>
+          <View style={s.busPin}><Text style={s.busPinText}>{b.line}</Text></View>
+        </Marker>)}
         {point&&<>
           {!!point.accuracy&&<Circle center={coordinate(point)} radius={point.accuracy} fillColor="rgba(36,110,245,0.15)" strokeColor="#5391ef" strokeWidth={1}/>}
           <Circle center={coordinate(point)} radius={8} fillColor="#246ef5" strokeColor="#ffffff" strokeWidth={2}/>
@@ -49,10 +53,11 @@ function Surface({ segments, pins, point, schematic, height }: { segments: Segme
     <View style={s.wrap}>
       <Button label="התאמה למסלול" icon="maximize" action={fit}/>
       {point&&<Button label="המיקום שלי במפה" icon="crosshair" action={()=>map.current?.animateToRegion({...coordinate(point),latitudeDelta:0.015,longitudeDelta:0.015},300)}/>}
+      {buses.map((b,i)=><Button key={'bus'+i} label={'איפה קו '+b.line} icon="truck" action={()=>map.current?.animateToRegion({...coordinate(b),latitudeDelta:0.015,longitudeDelta:0.015},300)}/>)}
     </View>
   </View>;
 }
-export function TransitMap({segments,pins,point}:{segments:Segment[];pins:MapPin[];point?:q.Stop}){
+export function TransitMap({segments,pins,point,buses=[]}:{segments:Segment[];pins:MapPin[];point?:q.Stop;buses?:MapBus[]}){
   const s=useThemedStyles(styles);
   const {height:windowHeight}=useWindowDimensions();
   const [open,setOpen]=useState(false),[schematic,setSchematic]=useState(false);
@@ -65,7 +70,7 @@ export function TransitMap({segments,pins,point}:{segments:Segment[];pins:MapPin
   // Only one native map is mounted at a time. No Places/Routes requests.
   return <View style={s.section}>
     <Text style={s.title}>{schematic?'תרשים מסלול':'Google Maps'}</Text>
-    {!open&&<Surface segments={segments} pins={pins} point={point} schematic={schematic} height={340}/>}
+    {!open&&<Surface segments={segments} pins={pins} point={point} buses={buses} schematic={schematic} height={340}/>}
     {!open&&controls}
     <Text style={s.small}>כחול: אוטובוס · סגול: רכבת · ירוק מקווקו: שביל הליכה · אפור: מעבר משוער</Text>
     {missing&&<Text style={s.small}>תוואי מקווקו של קו הוא חיבור משוער בין תחנות, לא נתיב כביש. עדכון הלוח עשוי להוסיף תוואים רשמיים.</Text>}
@@ -76,7 +81,7 @@ export function TransitMap({segments,pins,point}:{segments:Segment[];pins:MapPin
       <View style={[s.page,{padding:16,flex:1}]}>
         {controls}
         {osm}
-        <View style={{flex:1}}><Surface segments={segments} pins={pins} point={point} schematic={schematic} height={Math.max(260,windowHeight-185)}/></View>
+        <View style={{flex:1}}><Surface segments={segments} pins={pins} point={point} buses={buses} schematic={schematic} height={Math.max(260,windowHeight-185)}/></View>
       </View>
     </Modal>}
   </View>;

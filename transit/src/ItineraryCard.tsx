@@ -5,7 +5,7 @@ import Icon from '@expo/vector-icons/MaterialCommunityIcons';
 import { useTheme, useThemedStyles } from '../../src/theme';
 import { styles } from './styles';
 import * as q from './queries';
-import { delayText, liveKey, type Departure, type LiveCall } from './Live';
+import { delayText, liveKey, stopsText, type Departure, type LiveCall } from './Live';
 
 type Point = q.Platform & { current?: boolean };
 type Props = {
@@ -220,7 +220,8 @@ function RideRow({
           <Text style={live.gone ? s.warning : s.live}>
             {live.gone
               ? 'לפי המיקום האוטובוס כבר עבר בתחנה'
-              : 'זמן אמת · מגיע לתחנה ב־' + q.clock(live.eta, time) + ' · ' + delayText(live.eta, live.scheduled)}
+              : 'זמן אמת · מגיע לתחנה ב־' + q.clock(live.eta, time) + ' · ' + delayText(live.eta, live.scheduled) +
+                (live.stops ? ' · ' + stopsText(live) : '')}
           </Text>
         )}
         <View style={s.stopLine}>
