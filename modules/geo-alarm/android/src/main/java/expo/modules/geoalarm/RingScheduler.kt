@@ -201,6 +201,7 @@ object RingScheduler {
     store(ctx, all)
     setAlarm(ctx, id, ring.getLong("at"))
     if (TimerRing.isTimer(ring)) TimerRing.syncWarn(ctx, ring)
+    if (isAlarmId(id)) Canary.sync(ctx) // 🐤 1.67.0
   }
 
   /** Cancels a ring (and a timer's minute-before warning with it). */
@@ -218,6 +219,7 @@ object RingScheduler {
     val was = all.optJSONObject(id)
     all.remove(id)
     store(ctx, all)
+    if (isAlarmId(id)) Canary.sync(ctx) // 🐤 1.67.0
     if (was != null && isAlarmId(id)) log(ctx, "🗑 בוטל: " + label(was) + " (" + timeText(was.optLong("at", 0L)) + ")" + srcText(src))
   }
 
@@ -231,7 +233,9 @@ object RingScheduler {
    * failure while showing can't end a repeating alarm.
    */
   fun fire(ctx: Context, id: String) {
-    val shown = fireUpdate(ctx, id) ?: return
+    val shown = fireUpdate(ctx, id)
+    if (isAlarmId(id)) Canary.sync(ctx) // 🐤 1.67.0: the next alarm clock gets its check
+    if (shown == null) return
     try {
       when (shown.optString("kind")) {
         "timer" -> TimerRing.onFire(ctx, shown)
@@ -468,6 +472,7 @@ object RingScheduler {
     store(ctx, all)
     for ((id, at) in toSet) setAlarm(ctx, id, at)
     if (source != "android.intent.action.LOCKED_BOOT_COMPLETED") NightCheck.schedule(ctx) // 🌙 1.62.0
+    Canary.sync(ctx) // 🐤 1.67.0
     if (source != "app") log(ctx, "🔄 נרשמו מחדש " + toSet.size + " (" + sourceText(source) + ")")
     for (ring in missed) {
       try { AlarmNotifier.showMissed(ctx, ring) } catch (e: Exception) {}
@@ -499,6 +504,7 @@ object RingScheduler {
       val prefs = prefs(ctx, LOG_PREFS)
       val arr = try { org.json.JSONArray(prefs.getString(KEY, "[]")) } catch (e: Exception) { org.json.JSONArray() }
       arr.put(timeText(System.currentTimeMillis()) + " · " + text)
+      android.util.Log.i("RingLog", text) // 1.67.0: the automated tests read the log from logcat
       val out = org.json.JSONArray()
       for (i in maxOf(0, arr.length() - LOG_MAX) until arr.length()) out.put(arr.optString(i))
       prefs.edit().putString(KEY, out.toString()).apply()
@@ -557,8 +563,19 @@ object RingScheduler {
     return if (sysNext == 0L || sysNext > earliest + 1000L) future else out
   }
 
+  /** 🧪 tests only (CiHook): Android "forgets" a ring the way a phone might – it stays stored. */
+  @Synchronized
+  fun forgetForTest(ctx: Context, id: String): Boolean {
+    if (get(ctx, id) == null) return false
+    val pi = firePendingIntent(ctx, id)
+    (ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager).cancel(pi)
+    pi.cancel()
+    return true
+  }
+
   /** 1.66.0: how many future rings Android doesn't know right now. Changes nothing. */
   @Synchronized
+
   fun unregistered(ctx: Context): Int = lost(ctx, load(ctx), System.currentTimeMillis()).size
 
   /**
