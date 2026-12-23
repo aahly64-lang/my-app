@@ -49,7 +49,7 @@ class CiHook : BroadcastReceiver() {
         .put("nextAt", st.optLong("nextAt"))
         .put("systemNextAt", st.optLong("systemNextAt"))
         .put("ringing", AlarmRingService.isRinging())
-        .put("lastLog", st.optJSONArray("log")?.let { if (it.length() > 0) it.optString(it.length() - 1) else "" } ?: "")
+        .put("lastLog", st.optJSONArray("log")?.optString(0) ?: "") // the log is newest first
     } catch (e: Exception) {
       out.put("error", e.javaClass.simpleName + ": " + (e.message ?: ""))
     }
