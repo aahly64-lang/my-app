@@ -201,3 +201,9 @@
 - התראות מ־`TripWatch.WAKE` (50 ועוד מספר הרגל) הן הצלצול לפני הירידה, דרך `expo.modules.geoalarm.TransitRingReceiver`.
 - החיפוש החוזר מעוגן לשעת החיפוש הראשונה (`search.at`), אחרת סוף חלון שש השעות נחתך.
 - שום דבר מזה לא נבדק על טלפון.
+
+## בתוך האפליקציה 1.67.0
+
+- `Leg.backup` ב־`TripWatch` הוחלף ב־`Leg.ways`: כמה דרכי המשך, כל אחת עם `leave`, השעה האחרונה שאפשר עוד להספיק. מזהי ההתראות: 30 ועוד מספר הרגל לסכנה, 40 להחלפה שהתפספסה.
+- `src/queries.ts`, `Addresses.ts` ו־`TripText.ts` רצים גם בשרת (`supabase/functions/trips`). לא להוסיף להם ייבוא של React Native.
+- שינוי במבנה טבלאות הלוח דורש גם את `tools/server_data.py`.
