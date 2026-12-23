@@ -1,0 +1,41 @@
+# The timetable that Claude / ChatGPT search in (supabase/functions/trips). The app itself updates on the phone.
+# Published as a pre-release named "transit-data", so the app's own "latest" release never changes.
+name: Transit data for the server
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 2 * * 0,3' # Sunday and Wednesday
+permissions:
+  contents: write
+concurrency: transit-server-data
+jobs:
+  data:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # The Ministry's site refuses GitHub. The public archive of the Hasadna keeps the same file for every day.
+      - name: Download the national timetable
+        run: |
+          for back in 0 1 2 3; do
+            day=$(date -u -d "-$back day" +%Y/%m/%d)
+            if curl -fsS --retry 3 -o /tmp/gtfs.zip "https://openbus-stride-public.s3.eu-west-1.amazonaws.com/gtfs_archive/$day/israel-public-transportation.zip"; then
+              echo "$day"; exit 0
+            fi
+          done
+          exit 1
+      - name: Build
+        run: |
+          python transit/tools/server_data.py out /tmp/gtfs.zip
+          version=$(sed -n "s/.*npm:sql.js@\([0-9.]*\)'.*/\1/p" supabase/functions/trips/index.ts)
+          (cd /tmp && npm pack "sql.js@$version" && tar xzf "sql.js-$version.tgz")
+          cp /tmp/package/dist/sql-wasm.wasm out/
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view transit-data >/dev/null 2>&1 || gh release create transit-data --prerelease --latest=false --title 'Transit data' --notes 'Timetable for the server search. Not an app version.'
+          gh release upload transit-data out/* --clobber
