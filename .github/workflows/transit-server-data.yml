@@ -3,6 +3,9 @@
 name: Transit data for the server
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [transit/tools/server_data.py, .github/workflows/transit-server-data.yml]
   schedule:
     - cron: '17 2 * * 0,3' # Sunday and Wednesday
 permissions:

@@ -73,7 +73,7 @@ interface SyncBody {
   results?: Array<{ id: number; result: string }>;
   reset?: boolean; // "🔄 החלף מפתח": forget everything of this key
 }
-const KINDS = ['task', 'list', 'note', 'alarm', 'exercise', 'workout', 'plan', 'doc', 'step', 'walk', 'coach', 'activity', 'clean', 'cleanitem', 'cleanthumb', 'cleanlog', 'cleanrule', 'cleanpending', 'ringlog']; // ring log from 1.62.0 // cleaner from 1.61.0 // activity profile from 1.49.0 // AI coach sets from 1.45.0 // steps from 1.40.0 // fitness from 1.34.0, documents from 1.35.0
+const KINDS = ['task', 'list', 'note', 'alarm', 'exercise', 'workout', 'plan', 'doc', 'step', 'walk', 'coach', 'activity', 'clean', 'cleanitem', 'cleanthumb', 'cleanlog', 'cleanrule', 'cleanpending', 'ringlog', 'transit']; // home, work and saved trips from 1.67.0 // ring log from 1.62.0 // cleaner from 1.61.0 // activity profile from 1.49.0 // AI coach sets from 1.45.0 // steps from 1.40.0 // fitness from 1.34.0, documents from 1.35.0
 
 async function appSync(req: Request): Promise<Response> {
   const key = req.headers.get('x-board-key');
@@ -638,6 +638,31 @@ const TOOLS = [
     },
     annotations: { readOnlyHint: false, destructiveHint: true, title: 'ניקוי – כללים קבועים' },
   },
+  // 🚌 1.67.0: public transport. The search runs in supabase/functions/trips on the public timetable.
+  {
+    name: 'plan_trip',
+    description:
+      'Public transport in Israel (bus, train, light rail): when to leave and which lines to take. Use it for "מתי לצאת כדי להגיע לחיפה ב-09:00?". Give arrive_by or depart_at (else: leaving now). Places in Hebrew: "street number, town", a town, a stop name or number, or בית / עבודה (the user\'s own, when shared). Without "from" the trip starts at home. If the answer has needs_choice, choose or ask, and call again with the "place" value as is. Always say from which point and to which point the answer is, and that times are planned, without live delays.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        from: { type: 'string', description: 'Where the trip starts. Default: בית' },
+        to: { type: 'string', description: 'Destination' },
+        arrive_by: { type: 'string', description: 'YYYY-MM-DD HH:MM, Israel time: be there by then' },
+        depart_at: { type: 'string', description: 'YYYY-MM-DD HH:MM, Israel time: leave from then on' },
+        count: { type: 'integer', minimum: 1, maximum: 6, description: 'How many different ways (default 4)' },
+      },
+      required: ['to'],
+    },
+    annotations: { readOnlyHint: true, title: 'תכנון נסיעה' },
+  },
+  {
+    name: 'list_saved_trips',
+    description:
+      "The user's saved trips in the app (from, to, fixed days and hour) and the ready lines \"צא ב-…\" for this week's fixed trips, tasks and meetings with a place (about = fixed:…, task:<task id> or event:…). Use plan_trip for the times of one of them.",
+    inputSchema: { type: 'object', properties: {} },
+    annotations: { readOnlyHint: true, title: 'נסיעות שמורות' },
+  },
 ];
 const WRITE_TOOLS = new Set(['clean_up', 'manage_clean_rules', 'create_task', 'complete_task', 'create_note', 'create_alarm', 'update_alarm', 'delete_alarm', 'create_exercise', 'log_workout', 'save_workout_plan', 'update_document']);
 
@@ -709,6 +734,26 @@ function planToday(plan: any, ymd: string) {
   const i = sc.weekdays.findIndex((w: any) => w === weekday(ymd));
   return i >= 0 ? plan.days[i]?.name ?? null : null;
 }
+
+/** The search has its own function: a heavy one never slows the rest. A second try when the first ran out of time. */
+async function searchTrips(ask: Record<string, unknown>): Promise<any> {
+  for (let i = 0; i < 2; i++) {
+    try {
+      const r = await fetch(Deno.env.get('SUPABASE_URL') + '/functions/v1/trips', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-trips-key': Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')! },
+        body: JSON.stringify(ask),
+        signal: AbortSignal.timeout(25000),
+      });
+      if (r.ok) return await r.json();
+      await r.body?.cancel();
+    } catch {
+      // tried again
+    }
+  }
+  return { error: 'The trip search did not answer. Try again in a minute, or use 🚌 תחבורה in the app.' };
+}
+const TRANSIT_OFF = 'Saved trips are not shared. The user can turn on "🚌 גם נסיעות" in the app: ⚙️ → "✨ חיבור ל-Claude ו-ChatGPT". plan_trip works without it when both places are given.';
 
 const text = (o: unknown) => ({ content: [{ type: 'text', text: typeof o === 'string' ? o : JSON.stringify(o) }] });
 const fail = (msg: string) => ({ content: [{ type: 'text', text: msg }], isError: true });
@@ -895,6 +940,23 @@ async function callTool(dev: Device, name: string, a: Args, source: string) {
         if (row?.data?.b64) content.push({ type: 'image', data: row.data.b64, mimeType: 'image/jpeg' });
       }
       return { content };
+    }
+    case 'plan_trip': {
+      const shared = await items(dev.owner, 'transit');
+      const places = shared.find((x) => x.id === 'places')?.places ?? [];
+      const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v : undefined);
+      const r = await searchTrips({ from: str(a.from), to: str(a.to), arrive_by: str(a.arrive_by), depart_at: str(a.depart_at), count: Number(a.count) || undefined, places });
+      return r.error ? fail(r.error) : text({ now, ...r });
+    }
+    case 'list_saved_trips': {
+      const shared = await items(dev.owner, 'transit');
+      if (!shared.length) return text(TRANSIT_OFF);
+      return text({
+        now,
+        places: (shared.find((x) => x.id === 'places')?.places ?? []).map((p: any) => ({ name: p.name, label: p.label })),
+        saved_trips: shared.find((x) => x.id === 'trips')?.trips ?? [],
+        leave_lines: shared.find((x) => x.id === 'leave')?.lines ?? [],
+      });
     }
     case 'list_documents': {
       let docs = await items(dev.owner, 'doc');
@@ -1323,9 +1385,9 @@ async function mcp(req: Request, key: string): Promise<Response> {
         return ok({
           protocolVersion: v,
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: 'yoman-shulchan-avoda', title: 'יומן ושולחן עבודה', version: '1.62.0' },
+          serverInfo: { name: 'yoman-shulchan-avoda', title: 'יומן ושולחן עבודה', version: '1.67.0' },
           instructions:
-            "Personal Hebrew Android app 'יומן ושולחן עבודה' (tasks, notes, alarm clocks, fitness: exercises, workout journal, workout plan, steps and activity history/summary/goals/trends; documents: details and scanned text, if shared; cleaner: phone storage, Gmail and Drive cleaning with an app trash and fixed rules, if shared). Call get_overview first for today's date in the user's time zone. Answer in Hebrew. Changes are queued to the phone and can be undone there.",
+            "Personal Hebrew Android app 'יומן ושולחן עבודה' (tasks, notes, alarm clocks, fitness: exercises, workout journal, workout plan, steps and activity history/summary/goals/trends; documents: details and scanned text, if shared; cleaner: phone storage, Gmail and Drive cleaning with an app trash and fixed rules, if shared; public transport in Israel: plan_trip answers when to leave and which lines to take). Call get_overview first for today's date in the user's time zone. Answer in Hebrew. Changes are queued to the phone and can be undone there.",
         });
       }
       case 'ping':

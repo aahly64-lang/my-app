@@ -10,14 +10,12 @@ const KEEP = 12 * 3600000; // a warm function looks for a newer timetable twice 
 
 async function file(name: string): Promise<Uint8Array> {
   const r = await fetch(DATA + name);
-  if (!r.ok || !r.body) throw new Error(`${name}: ${r.status}`);
-  const body = name.endsWith('.gz') ? r.body.pipeThrough(new DecompressionStream('gzip')) : r.body;
-  return new Uint8Array(await new Response(body).arrayBuffer());
+  if (!r.ok) throw new Error(`${name}: ${r.status}`);
+  return new Uint8Array(await r.arrayBuffer());
 }
 type Files = { db: Reader; addresses: Reader; at: number };
 async function open(): Promise<Files> {
-  const [wasm, timetable, streets] = await Promise.all([file('sql-wasm.wasm'), file('israel.db.gz'), file('addresses.db.gz')]);
-  const SQL = await initSqlJs({ wasmBinary: wasm.buffer as ArrayBuffer });
+  const SQL = await initSqlJs({ wasmBinary: (await file('sql-wasm.wasm')).buffer as ArrayBuffer });
   const reader = (bytes: Uint8Array): Reader => {
     const db = new SQL.Database(bytes);
     return {
@@ -26,7 +24,13 @@ async function open(): Promise<Files> {
         try {
           st.bind(values);
           const rows: T[] = [];
-          while (st.step()) rows.push(st.getAsObject() as T);
+          // getAsObject() reads the names of the columns again for every row.
+          let names: string[] | undefined;
+          while (st.step()) {
+            const columns: string[] = (names ??= st.getColumnNames());
+            const row = st.get();
+            rows.push(Object.fromEntries(columns.map((n, i) => [n, row[i]])) as T);
+          }
           return rows;
         } finally {
           st.free();
@@ -34,14 +38,21 @@ async function open(): Promise<Files> {
       },
     };
   };
-  return { db: reader(timetable), addresses: reader(streets), at: Date.now() };
+  // One after the other: together they would be in the memory twice.
+  const db = reader(await file('israel.db'));
+  return { db, addresses: reader(await file('addresses.db')), at: Date.now() };
 }
-let files: Promise<Files> | undefined;
-async function opened(): Promise<Files> {
-  const kept = await files?.catch(() => undefined);
-  if (kept && Date.now() - kept.at < KEEP) return kept;
-  files = open();
-  return files;
+let files: Files | undefined;
+let queue: Promise<unknown> = Promise.resolve();
+/** One search at a time, and the files are opened once. The memory is enough for one copy. */
+function inTurn<T>(work: (f: Files) => Promise<T>): Promise<T> {
+  const next = queue.then(async () => {
+    if (files && Date.now() - files.at > KEEP) files = undefined;
+    files ??= await open();
+    return work(files);
+  });
+  queue = next.catch(() => {});
+  return next;
 }
 
 Deno.serve(async (req) => {
@@ -49,8 +60,7 @@ Deno.serve(async (req) => {
   if (req.headers.get('x-trips-key') !== Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')) return json({ error: 'unauthorized' }, 401);
   try {
     const ask = (await req.json()) as Ask;
-    const { db, addresses } = await opened();
-    return json(await planTrip(db, addresses, ask));
+    return json(await inTurn(({ db, addresses }) => planTrip(db, addresses, ask)));
   } catch (e) {
     return json({ error: 'search failed: ' + String((e as Error)?.message ?? e) }, 500);
   }

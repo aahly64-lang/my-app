@@ -2,7 +2,6 @@
 
 python3 transit/tools/server_data.py OUT [GTFS.zip]   without an archive: the pinned timetable of the app
 """
-import gzip
 import json
 import shutil
 import sqlite3
@@ -22,6 +21,16 @@ JOIN old.stops a ON w.a=a.id JOIN old.stops b ON w.b=b.id
 JOIN main.stops x ON x.id=a.id AND x.code=a.code AND x.lat=a.lat AND x.lon=a.lon
 JOIN main.stops y ON y.id=b.id AND y.code=b.code AND y.lat=b.lat AND y.lon=b.lon;
 CREATE INDEX IF NOT EXISTS walks_b ON walks(b);
+"""
+
+# Where "to Haifa" leads: the central station of a town when that is a busy one, else its busiest stop.
+TOWNS = """
+CREATE TABLE towns(town TEXT PRIMARY KEY, stop TEXT, stops INTEGER) WITHOUT ROWID;
+WITH used AS (SELECT stop,count(*) n FROM visits GROUP BY stop),
+busy AS (SELECT s.city,s.id,n,s.name LIKE '%מרכזית%' AND n>=0.4*max(n) OVER (PARTITION BY s.city) central,
+         count(*) OVER (PARTITION BY s.city) stops FROM stops s JOIN used ON used.stop=s.id WHERE s.city<>''),
+best AS (SELECT *,row_number() OVER (PARTITION BY city ORDER BY central DESC,n DESC,id) place FROM busy)
+INSERT INTO towns SELECT city,id,stops FROM best WHERE place=1;
 """
 
 
@@ -46,14 +55,15 @@ def main(out, archive=None):
             # Half a country is worse than last week's timetable.
             if report[2] < 25000 or report[3] < 50000 or report[4] < 1000:
                 raise SystemExit(f"Incomplete timetable: {report}")
+            d.executescript(TOWNS)
             d.commit()
             d.execute("VACUUM")
         d.close()
         streets = tmp / "addresses.db"
         create_addresses(streets)
-        for source, name in ((db, "israel.db.gz"), (streets, "addresses.db.gz")):
-            with source.open("rb") as raw, gzip.open(out / name, "wb", 9) as packed:
-                shutil.copyfileobj(raw, packed)
+        # Not packed: a function on the server has little time, and unpacking takes a tenth of it.
+        shutil.copyfile(db, out / "israel.db")
+        shutil.copyfile(streets, out / "addresses.db")
         print(*report)
 
 

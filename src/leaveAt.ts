@@ -44,6 +44,13 @@ export async function fixedLines(): Promise<{ day: string; text: string }[]> {
   return Object.values((await kept()).lines).filter((l): l is Line => !!l && l.about.startsWith('fixed:'));
 }
 
+/** Everything that is ready, for Claude / ChatGPT. */
+export async function weekLines(): Promise<{ day: string; about: string; text: string }[]> {
+  return Object.values((await kept()).lines)
+    .filter((l): l is Line => !!l)
+    .map((l) => ({ day: l.day, about: l.about, text: l.text }));
+}
+
 const unix = (ymd: string, time: string) => {
   const [y, m, d] = ymd.split('-').map(Number);
   const [h, min] = time.split(':').map(Number);

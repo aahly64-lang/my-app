@@ -1,6 +1,5 @@
 // 🚌 "מתי לצאת כדי להגיע לחיפה ב-09:00?" for Claude / ChatGPT (1.67.0): the same route search as in the app
 // (transit/src/queries.ts), on a copy of the public timetable. Pure logic: index.ts opens the files.
-// Tested by scripts/test-trips.mjs.
 import * as q from '../../../transit/src/queries.ts';
 import { suggestAddresses } from '../../../transit/src/Addresses.ts';
 import { tripLines, tripText } from '../../../transit/src/TripText.ts';
@@ -17,19 +16,14 @@ const stopName = (s: q.Stop) => s.name + (s.city && !s.name.includes(s.city) ? '
 const HOME = new Set(['בית', 'הבית', 'הביתה', 'מהבית', 'home']);
 const WORK = new Set(['עבודה', 'העבודה', 'לעבודה', 'מהעבודה', 'work']);
 
-/** A town alone: its central station when that is a busy one, else its busiest stop. */
+/** A town alone: its main stop, chosen when the timetable is prepared (transit/tools/server_data.py). */
 async function town(db: q.Reader, text: string): Promise<q.Stop | undefined> {
   const name = q.normalize(text);
-  const towns = await db.getAllAsync<{ city: string; n: number }>("SELECT city,count(*) n FROM stops WHERE city<>'' GROUP BY city ORDER BY n DESC");
-  const same = towns.find((t) => q.normalize(t.city) === name) ?? towns.find((t) => q.normalize(t.city).startsWith(name + ' '));
+  const towns = await db.getAllAsync<{ town: string; stop: string }>('SELECT town,stop FROM towns ORDER BY stops DESC');
+  const same = towns.find((t) => q.normalize(t.town) === name) ?? towns.find((t) => q.normalize(t.town).startsWith(name + ' '));
   if (!same) return;
-  const busy = await db.getAllAsync<q.Stop & { n: number }>(
-    'SELECT s.id,s.name,s.code,s.city,s.lat,s.lon,count(*) n FROM stops s JOIN visits v ON v.stop=s.id WHERE s.city=? GROUP BY s.id ORDER BY n DESC',
-    same.city,
-  );
-  if (!busy.length) return;
-  const central = busy.find((s) => s.name.includes('מרכזית') && s.n >= busy[0].n * 0.4) ?? busy[0];
-  return q.addressPoint(stopName(central), central.lat, central.lon);
+  const [main] = await q.getStops(db, [same.stop]);
+  return main && q.addressPoint(stopName(main), main.lat, main.lon);
 }
 
 export async function resolve(db: q.Reader, addresses: q.Reader, raw: string, places: Known[] = []): Promise<Found> {

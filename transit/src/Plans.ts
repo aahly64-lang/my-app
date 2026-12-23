@@ -8,13 +8,21 @@ async function anyMode(db: q.Reader, id: string): Promise<q.Stop | undefined> {
   const [stop] = await q.getStops(db, [id]);
   return stop && { ...stop, modes: undefined };
 }
-export type Backup = { trip: q.PlannedTrip; next: q.RailLeg; late: number };
+/** `leave`: when to be at the stop of the change at the latest. */
+export type Backup = { trip: q.PlannedTrip; next: q.RailLeg; leave: number; late: number };
 /**
  * The trip that remains when the vehicle after leg `index` leaves without the traveller: the legs up
  * to the change, and the best way on from there. Null when nothing leaves in the next six hours.
  * `live` moves the clock when the first vehicle is late or the next one is.
  */
-export async function backupTrip(
+export async function backupTrip(...args: Parameters<typeof waysOn>): Promise<Backup | null> {
+  return (await waysOn(...args))[0] ?? null;
+}
+/**
+ * The same, and after it the best way for whoever comes later than that, up to `most`. The follower in
+ * the background cannot search, and does not know in advance how late the first vehicle will be.
+ */
+export async function waysOn(
   db: q.Reader,
   meta: q.Schedule,
   trip: q.PlannedTrip,
@@ -23,7 +31,8 @@ export async function backupTrip(
   to: q.Stop,
   choices: Pick<q.Choices, 'pace' | 'avoidStairs'> = {},
   live: { arrive?: number; leave?: number } = {},
-): Promise<Backup | null> {
+  most = 1,
+): Promise<Backup[]> {
   const off = trip.legs[index],
     missed = trip.legs[index + 1];
   const here = await anyMode(db, off.alight.id);
@@ -33,22 +42,26 @@ export async function backupTrip(
   const { rows, warning } = await q.searchTrips(db, meta, here, to, start, choices);
   // Whatever left before the missed vehicle has gone too.
   const left = rows.filter((p) => p.depart > gone && p.legs[0].ride.trip !== missed.ride.trip);
-  const [best] = q.rankPlans(left, 'best');
-  if (!best) {
-    if (warning) throw Error('Incomplete search');
-    return null;
+  const ways: Backup[] = [];
+  for (let after = -Infinity; ways.length < most; ) {
+    const [best] = q.rankPlans(left.filter((p) => p.leave > after), 'best');
+    if (!best) break;
+    after = best.leave;
+    const whole = q.completeTrip(
+      q.itinerary(from, to, [...trip.legs.slice(0, index + 1), ...best.legs], best.finish),
+      from,
+      to,
+      choices.pace ?? 'normal',
+    );
+    ways.push({
+      trip: whole,
+      next: best.legs[0],
+      leave: best.leave,
+      late: Math.floor(whole.reach / 60) - Math.floor(trip.reach / 60),
+    });
   }
-  const whole = q.completeTrip(
-    q.itinerary(from, to, [...trip.legs.slice(0, index + 1), ...best.legs], best.finish),
-    from,
-    to,
-    choices.pace ?? 'normal',
-  );
-  return {
-    trip: whole,
-    next: best.legs[0],
-    late: Math.floor(whole.reach / 60) - Math.floor(trip.reach / 60),
-  };
+  if (!ways.length && warning) throw Error('Incomplete search');
+  return ways;
 }
 const vehicle = (r: q.Ride) =>
   r.mode === 2 ? 'רכבת' : r.mode === 0 ? 'רכבת קלה ' + r.line : r.line ? 'קו ' + r.line : 'נסיעה אחרת';

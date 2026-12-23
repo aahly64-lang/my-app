@@ -311,15 +311,11 @@ export function liveOrder(
 
 /** `remind`: the ordinary reminders. `wake`: an alarm this many stops before getting off, 0 without one. */
 export type WatchOptions = { remind: boolean; wake: number };
-/** What the background follower needs. It has no access to the timetable. */
-export async function watchPlan(
-  db: q.Reader,
-  trip: q.PlannedTrip,
-  backups: string[] = [],
-  options: WatchOptions = { remind: true, wake: 0 },
-) {
-  const legs = await Promise.all(
-    trip.legs.map(async (leg, i) => {
+/** The legs of a trip for the follower, from leg `first` on. */
+function watchLegs(db: q.Reader, trip: q.PlannedTrip, first = 0) {
+  return Promise.all(
+    trip.legs.slice(first).map(async (leg, n) => {
+      const i = first + n;
       const [{ route, mode }, calls] = await Promise.all([
         q.patternRoute(db, leg.ride.pattern),
         q.calls(db, leg.ride.pattern),
@@ -335,7 +331,6 @@ export async function watchPlan(
         alight: points[points.length - 1].seq,
         from: leg.board.name,
         to: leg.alight.name,
-        backup: backups[i - 1] ?? '',
         depart: leg.ride.depart,
         arrive: leg.arrive,
         // Someone who is already at the stop still wants a short warning.
@@ -344,5 +339,29 @@ export async function watchPlan(
       };
     }),
   );
-  return JSON.stringify({ key: trip.key, legs, ...options });
+}
+/** One way on after a missed change: the whole trip with it, and how to say it in a line. */
+export type WayOn = { trip: q.PlannedTrip; leave: number; text: string };
+/** What the background follower needs. It has no access to the timetable. `ways[i]`: after a missed change to leg i + 1. */
+export async function watchPlan(
+  db: q.Reader,
+  trip: q.PlannedTrip,
+  ways: WayOn[][] = [],
+  options: WatchOptions = { remind: true, wake: 0 },
+) {
+  const legs = await watchLegs(db, trip);
+  const all = await Promise.all(
+    legs.map(async (leg, i) => ({
+      ...leg,
+      // A way on that cannot be followed is left out. The trip itself matters more.
+      ways: (
+        await Promise.all(
+          (ways[i - 1] ?? []).map((w) =>
+            watchLegs(db, w.trip, i).then((legs) => [{ leave: w.leave, text: w.text, legs }], () => []),
+          ),
+        )
+      ).flat(),
+    })),
+  );
+  return JSON.stringify({ key: trip.key, legs: all, ...options });
 }

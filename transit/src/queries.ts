@@ -712,9 +712,20 @@ export async function nearbyChanges(
   if (!exits.size || !entries.size) return [];
   // Only compare adjacent cells, then test the actual distance and the two clocks at the interchange.
   const grid = new Map<number, PlatformEvents[]>();
+  // Every onward trip gets a number. Comparing by a text key took most of the time in a dense city.
+  const numbers = new Map<string, number>();
+  const onward = new Map<Service, number>();
+  for (const entry of entries.values()) {
+    entry.events.sort((a, b) => a.at - b.at);
+    for (const { service } of entry.events) {
+      if (onward.has(service)) continue;
+      const trip = service.trip + '@' + service.base;
+      if (!numbers.has(trip)) numbers.set(trip, numbers.size);
+      onward.set(service, numbers.get(trip)! * 2);
+    }
+  }
   for (const entry of entries.values()) {
     const key = cellOf(entry.stop);
-    entry.events.sort((a, b) => a.at - b.at);
     if (!grid.has(key)) grid.set(key, []);
     grid.get(key)!.push(entry);
   }
@@ -723,7 +734,8 @@ export async function nearbyChanges(
     exits.size < entries.size ? [...exits.keys()] : [...entries.keys()],
     pace,
   );
-  const best = new Map<string, { score: number; option: Connection }>();
+  const best = new Map<number, Connection>();
+  const scores = new Float64Array(numbers.size * 2).fill(Infinity);
   for (const { stop: off, events } of exits.values()) {
     const key = cellOf(off);
     events.sort((a, b) => a.at - b.at);
@@ -764,33 +776,29 @@ export async function nearbyChanges(
                 (b.at - a.at) +
                 (on.id !== off.id && !transfer ? 240 : 0);
               const shorterWalk = (from.current && start.meters <= 400) || (to.current && end.meters <= 400);
-              const id = b.trip + '@' + b.base + (shorterWalk ? '/near' : '');
-              if ((best.get(id)?.score ?? Infinity) <= score) continue;
+              const id = onward.get(b)! + (shorterWalk ? 1 : 0);
+              if (scores[id] <= score) continue;
+              scores[id] = score;
               const next: Ride = { ...b, seq: entry.seq, depart: entry.at };
               const change = { name: off.name, code: off.code, at: exit.at, next };
               const ride = { ...a, depart: a.at, arrive: b.at, endSeq: b.seq, change };
               best.set(id, {
-                score,
-                option: {
-                  start,
-                  end,
-                  off,
-                  on,
-                  gap,
-                  ride,
-                  transfer,
-                  approach: accessWalk(from.id, start.id),
-                  finish: accessWalk(end.id, to.id),
-                },
+                start,
+                end,
+                off,
+                on,
+                gap,
+                ride,
+                transfer,
+                approach: accessWalk(from.id, start.id),
+                finish: accessWalk(end.id, to.id),
               });
             }
           }
         }
       }
   }
-  return [...best.values()]
-    .map((x) => x.option)
-    .sort((a, b) => a.ride.depart - b.ride.depart || a.ride.arrive - b.ride.arrive);
+  return [...best.values()].sort((a, b) => a.ride.depart - b.ride.depart || a.ride.arrive - b.ride.arrive);
 }
 
 // Cells are wider than 300 m across Israel, so only adjacent cells have to be compared.

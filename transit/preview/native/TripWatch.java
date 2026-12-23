@@ -11,10 +11,16 @@ import java.util.*;
 final class TripWatch {
   static final class Leg {
     String route="",line="",from="",to="";
-    String backup=""; // What to take when the change to this leg is missed.
+    Way[] ways; // How to go on when the change to this leg is missed, the earliest first.
     long origin,depart,arrive;
     int board,alight,walk;
     double[][] calls; // seq, arr, dep, lat, lon
+  }
+  /** Another way on from the stop of a missed change. */
+  static final class Way {
+    long leave; // The latest time to be at the stop.
+    String text="";
+    Leg[] legs;
   }
   static final class Plan {
     String key="";Leg[] legs;
@@ -27,11 +33,13 @@ final class TripWatch {
   }
   static final class Alert {
     final int id;final String title,body;
-    Alert(int id,String title,String body){this.id=id;this.title=title;this.body=body;}
+    final int leg,way; // The way on that this alert offers to take. Without one, -1.
+    Alert(int id,String title,String body){this(id,title,body,-1,-1);}
+    Alert(int id,String title,String body,int leg,int way){this.id=id;this.title=title;this.body=body;this.leg=leg;this.way=way;}
     /** Rings like an alarm clock until it is stopped. */
     boolean loud(){return id>=WAKE;}
   }
-  static final int WAKE=50;
+  static final int MISSED=40,WAKE=50;
   static final class Ahead {
     final long at;final Alert alert;
     Ahead(long at,Alert alert){this.at=at;this.alert=alert;}
@@ -57,8 +65,24 @@ final class TripWatch {
   TripWatch(String json){
     plan=new Gson().fromJson(json,Plan.class);
     if(plan==null||plan.legs==null||plan.legs.length==0)throw new IllegalArgumentException("plan");
-    for(Leg l:plan.legs)if(l.calls==null||l.calls.length<2)throw new IllegalArgumentException("calls");
+    for(Leg l:plan.legs)if(!whole(l))throw new IllegalArgumentException("calls");
   }
+  private static boolean whole(Leg l){return l!=null&&l.calls!=null&&l.calls.length>=2;}
+  /** The user goes on with another way instead of the legs from `leg` on. False when there is no such way. */
+  boolean take(int leg,int way){
+    if(leg<1||leg>=plan.legs.length)return false;
+    Way[] ways=plan.legs[leg].ways;
+    if(ways==null||way<0||way>=ways.length)return false;
+    Leg[] on=ways[way].legs;
+    if(on==null||on.length==0)return false;
+    for(Leg l:on)if(!whole(l))return false;
+    Leg[] all=Arrays.copyOf(plan.legs,leg+on.length);
+    System.arraycopy(on,0,all,leg,on.length);
+    plan.legs=all;
+    sent.remove(30+leg-1);sent.remove(MISSED+leg-1); // It has a change of its own.
+    return true;
+  }
+  String json(){return new Gson().toJson(plan);}
   String routes(){
     Set<String> all=new LinkedHashSet<>();
     for(Leg l:plan.legs)if(!l.route.isEmpty())all.add(l.route);
@@ -162,6 +186,8 @@ final class TripWatch {
       s.body=(leg==0&&leave>now?"לצאת ב־"+clock(leave)+" · ":"")+"עלייה ב־"+clock(board)+" · "+l.from+stops(on);
       if(on!=null&&!on.gone)arrive=l.arrive+Math.max(0,on.eta-l.depart);
       else if(waiting)arrive=Math.max(l.arrive,l.arrive+now-l.depart);
+      // Worth knowing before getting on: with this delay the next vehicle will have left.
+      if(!last&&arrive-l.arrive>=120)change(s,rows,now,arrive,true,true);
       if(leg==0&&plan.remind){
         Alert soon=new Alert(1,"בעוד 10 דקות יוצאים","קו "+l.line+" יגיע ב־"+clock(board)+" · "+l.from);
         Alert go=new Alert(2,"לצאת עכשיו","קו "+l.line+" יגיע ב־"+clock(board)+" · "+l.from);
@@ -180,16 +206,7 @@ final class TripWatch {
       // After an alarm that came a few stops early, a short reminder at the stop itself.
       if((plan.wake>0?early>1&&woken:plan.remind)&&(now>=Math.max(l.depart,arrive-180)||(off!=null&&off.stops==1)))
         fire(s,down(leg,arrive));
-      if(!last&&plan.remind){
-        Leg n=plan.legs[leg+1];
-        Call next=estimate(n,n.board,rows,now);
-        long leaves=next!=null&&!next.gone?next.eta:n.depart;
-        long slack=leaves-arrive-n.walk;
-        // Only a live time says something that the planned trip did not.
-        if((off!=null||next!=null)&&slack<60)
-          fire(s,new Alert(30+leg,"ההחלפה לקו "+n.line+" בסכנה","הגעה "+clock(arrive)+", קו "+n.line+" יוצא "+clock(leaves)+" · "+n.from+
-            (n.backup.isEmpty()?"":" · "+n.backup)));
-      }
+      if(!last)change(s,rows,now,arrive,off!=null,false);
     }
     for(int j=leg;j<plan.legs.length;j++){
       long end=j==leg?arrive:plan.legs[j].arrive;
@@ -197,6 +214,29 @@ final class TripWatch {
       else if(plan.remind)plan(s,Math.max(plan.legs[j].depart,end-180),down(j,end),now);
     }
     return s;
+  }
+  /**
+   * Will the next vehicle still be there? Tells once that it is close and once that it is missed, each
+   * with the first way on that can be caught. `live`: the arrival is more than the timetable.
+   */
+  private void change(Step s,String rows,long now,long arrive,boolean live,boolean before){
+    Leg n=plan.legs[leg+1];
+    Call next=estimate(n,n.board,rows,now);
+    // Only a live time says something that the planned trip did not.
+    if(!live&&next==null)return;
+    long leaves=next==null?n.depart:next.gone?Math.min(n.depart,now):next.eta;
+    long slack=leaves-arrive-n.walk;
+    if(slack>=60||before&&slack>=0)return;
+    int way=-1;
+    if(n.ways!=null)for(int i=0;i<n.ways.length&&way<0;i++)if(n.ways[i].leave>=arrive&&n.ways[i].leave>=now)way=i;
+    String on=way>=0?"במקום זה: "+n.ways[way].text:"פתחו את האפליקציה לחיפוש מסלול אחר";
+    String times="הגעה "+clock(arrive)+", קו "+n.line+" יוצא "+clock(leaves)+" · "+n.from;
+    if(slack>=0){
+      if(!sent.contains(MISSED+leg))fire(s,new Alert(30+leg,"ההחלפה לקו "+n.line+" בסכנה",times+(way>=0?" · אם לא מספיקים: "+n.ways[way].text:""),leg+1,way));
+      return;
+    }
+    fire(s,new Alert(MISSED+leg,"כנראה לא תספיק להחלפה לקו "+n.line,on+" · "+times,leg+1,way));
+    sent.add(30+leg);
   }
   private void fire(Step s,Alert a){if(sent.add(a.id))s.alerts.add(a);}
   private void plan(Step s,long at,Alert a,long now){

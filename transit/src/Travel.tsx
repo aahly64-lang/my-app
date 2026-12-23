@@ -21,7 +21,7 @@ import { bounded } from './Position';
 import { TripSheet } from './TripSheet';
 import { onMyWay } from './TripText';
 import { PlanB, ShadeRow, type Tips } from './Insights';
-import { backupText, backupTrip } from './Plans';
+import { backupText, waysOn } from './Plans';
 
 const channel = 'travel-schedule';
 const prefix = 'board-travel-';
@@ -39,6 +39,8 @@ const follower = () => {
 };
 // The follower keeps a notification on the screen, so it starts only close to the trip.
 const followAhead = 2 * 3600;
+/** Ways on after each missed change that the follower takes along. */
+const waysAhead = 4;
 const wakeStops = 'transit.wakeStops.v1';
 type Followed = WatchOptions & { key: string };
 /** The trip that is followed now, or whose alarm is already set for later. */
@@ -59,14 +61,16 @@ async function remove(ids: string[]) {
 type Ends = { from: q.Stop; to: q.Stop };
 /** The follower cannot search, so it gets the way on after each missed change in advance. */
 async function followPlan(trip: Trip, tips: Tips, { from, to }: Ends, options: WatchOptions) {
-  const backups = await bounded(
-    Promise.all(trip.legs.slice(1).map((_, i) => backupTrip(tips.db, tips.meta, trip, i, from, to, tips.choices))),
+  const ways = await bounded(
+    Promise.all(
+      trip.legs.slice(1).map((_, i) => waysOn(tips.db, tips.meta, trip, i, from, to, tips.choices, {}, waysAhead)),
+    ),
     15000,
   ).catch(() => []);
   return watchPlan(
     tips.db,
     trip,
-    backups.map((b) => (b ? 'אם לא מספיקים: ' + backupText(b, trip.leave) : '')),
+    ways.map((list) => list.map((b) => ({ trip: b.trip, leave: b.leave, text: backupText(b, trip.leave) }))),
     options,
   );
 }
@@ -300,7 +304,8 @@ export function Alerts({ trip, tips, ends }: { trip?: Trip; tips?: Tips; ends?: 
       )}
       {trip && (
         <Text style={s.small}>
-          10 דקות לפני יציאה, ביציאה ולקראת ירידה. בנסיעה שיוצאת בשעתיים הקרובות לפי זמן אמת, אחרת לפי הלוח.
+          10 דקות לפני יציאה, ביציאה, לקראת ירידה, ואם כנראה לא תספיק להחלפה.
+          בנסיעה שיוצאת בשעתיים הקרובות לפי זמן אמת, אחרת לפי הלוח.
           ההתראות עשויות להתעכב.
         </Text>
       )}

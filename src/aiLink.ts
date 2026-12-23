@@ -42,6 +42,8 @@ import { refreshMorning } from './morning';
 import { activeMinutes, daySum, goalFor, isTrainingDay, loadStepsSettings, stepsKcal, stepsKm, stepsMinutes, strideCm, walksOf } from './steps';
 import { loadCoachSets } from './coach/store';
 import { profileOf } from './coach/profiles';
+import { loadTransit } from './transitStore';
+import { weekLines } from './leaveAt';
 import { applyCleanCommand, cleanSnapshot, markCleanDirty, restoreTrash } from './clean/aiClean';
 
 export const AI_LINK_BASE = 'https://nuceplkxlbtezwslhumj.supabase.co/functions/v1/board';
@@ -71,6 +73,8 @@ export interface AiLinkConfig {
   cleanSig?: string;
   cleanAt?: number;
   cleanThumbSig?: string;
+  /** 🚌 home, work and the saved trips (1.67.0), so that the AI can plan from home; off by default */
+  transit?: boolean;
 }
 export interface AiChanged {
   tasks?: boolean;
@@ -157,7 +161,24 @@ const localStamp = (at: number) => {
   return `${localDateString(d)} ${hhmm(d.getHours(), d.getMinutes())}`;
 };
 
-async function snapshot() {
+/** 🚌 Only what the user saved: never the phone's position. */
+async function transitSnapshot() {
+  const { places, saved: trips } = ((await loadTransit()) ?? {}) as { places?: any; saved?: any };
+  const known = (['home', 'work'] as const).flatMap((name) => {
+    const p = places?.[name];
+    return p && Number.isFinite(p.lat) && Number.isFinite(p.lon) ? [{ name, label: String(p.name), lat: p.lat, lon: p.lon }] : [];
+  });
+  const saved = (Array.isArray(trips) ? trips : [])
+    .filter((t: any) => t?.from?.name && t?.to?.name)
+    .map((t: any) => ({ from: t.from.name, to: t.to.name, fixed: t.fixed ? { weekdays: t.fixed.days, time: t.fixed.time } : undefined }));
+  return [
+    { id: 'places', places: known },
+    { id: 'trips', trips: saved },
+    { id: 'leave', lines: await weekLines() },
+  ];
+}
+
+async function snapshot(cfg: AiLinkConfig) {
   const lists = await loadTaskLists();
   const listName = new Map(lists.map((l) => [l.id, l.name]));
   const tasks = (await loadTasks()).map((t) => ({
@@ -331,7 +352,7 @@ async function snapshot() {
     weight: x.weight,
     saved_in_log: !!x.entryId,
   }));
-  return { task: tasks, list: lists.map((l) => ({ id: l.id, name: l.name })), note: notes, alarm: alarms, exercise, workout, plan, step, walk, coach, activity, ringlog };
+  return { task: tasks, list: lists.map((l) => ({ id: l.id, name: l.name })), note: notes, alarm: alarms, exercise, workout, plan, step, walk, coach, activity, ringlog, transit: cfg.transit ? await transitSnapshot() : [] };
 }
 
 // ------------------------------------------------------------------ documents (1.35.0)
@@ -817,7 +838,7 @@ export function syncAiLink(opts: { background?: boolean } = {}): Promise<AiChang
     try {
       for (let round = 0; round < 3; round++) {
         const results = cfg.results ?? [];
-        const items: Record<string, any[]> = await snapshot();
+        const items: Record<string, any[]> = await snapshot(cfg);
         const docs = await docsSnapshot(cfg).catch(() => undefined);
         if (docs) items.doc = docs.items;
         const cl = await cleanSnapshot({ on: !!cfg.clean, thumbs: !!(cfg.clean && cfg.cleanThumbs), sig: cfg.cleanSig, at: cfg.cleanAt, thumbSig: cfg.cleanThumbSig }).catch(() => undefined);

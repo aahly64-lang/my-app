@@ -170,6 +170,26 @@ export function AiLinkSettings({ styles, visible }: { styles: Styles; visible: b
       ]
     );
   };
+  // 🚌 1.67.0: home, work and the saved trips
+  const setTransit = (v: boolean) => {
+    const save = async () => {
+      setCfg(await updateAiLink({ transit: v }));
+      syncAiLink().catch(() => {});
+    };
+    if (!v) {
+      save();
+      return;
+    }
+    Alert.alert(
+      '🚌 גם נסיעות',
+      'יישלחו: כתובות הבית והעבודה ששמרת בתחבורה, הנסיעות השמורות ושורות "צא ב-". המיקום של הטלפון לא נשלח אף פעם.\n\n' +
+        'ככה אפשר לשאול "מתי לצאת כדי להגיע לחיפה ב-09:00?" והחישוב יהיה מהבית. בלי זה אפשר לשאול רק כשאומרים מאיפה יוצאים.',
+      [
+        { text: 'ביטול', style: 'cancel' },
+        { text: 'הדלק', onPress: save },
+      ]
+    );
+  };
   const setWrite = async (v: boolean) => {
     setCfg(await updateAiLink({ allowWrite: v }));
     syncAiLink().then(refresh);
@@ -262,6 +282,13 @@ export function AiLinkSettings({ styles, visible }: { styles: Styles; visible: b
               <Switch trackColor={{ false: c.switchOff, true: c.accent }} thumbColor="#FFFFFF" value={!!cfg.cleanThumbs} onValueChange={setThumbs} />
             </View>
           ) : null}
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.stepTitle}>🚌 גם נסיעות</Text>
+              <Text style={[styles.intro, { marginBottom: 0 }]}>"מתי לצאת מהבית כדי להגיע ב-09:00?" – שולח את הבית, העבודה והנסיעות השמורות, בלי המיקום שלך</Text>
+            </View>
+            <Switch trackColor={{ false: c.switchOff, true: c.accent }} thumbColor="#FFFFFF" value={!!cfg.transit} onValueChange={setTransit} />
+          </View>
           <TouchableOpacity style={styles.backupBtn} onPress={() => copy()} disabled={busy}>
             <Text style={styles.backupBtnText}>📋 העתק כתובת חיבור</Text>
           </TouchableOpacity>

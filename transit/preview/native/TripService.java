@@ -13,7 +13,7 @@ import java.util.*;
  * even if the phone stops this service.
  */
 public final class TripService extends Service {
-  static final String LIVE="travel-live",ALERTS="travel-alerts",STOP="il.board.transit.STOP";
+  static final String LIVE="travel-live",ALERTS="travel-alerts",STOP="il.board.transit.STOP",TAKE="il.board.transit.TAKE";
   static final int ONGOING=7301,FALLBACK=7302,ALARMS=7400,START=7399,IDS=50;
   static final long LIMIT=5*3600;
   static volatile String following="";
@@ -53,10 +53,16 @@ public final class TripService extends Service {
   }
   static void alert(Context c,TripWatch.Alert a){
     if(a.loud()){ring(c,a.id,a.title,a.body,0);return;}
-    c.getSystemService(NotificationManager.class).notify(FALLBACK+a.id,new Notification.Builder(c,ALERTS)
+    Notification.Builder b=new Notification.Builder(c,ALERTS)
       .setSmallIcon(android.R.drawable.ic_menu_directions).setContentTitle(a.title).setContentText(a.body)
       .setStyle(new Notification.BigTextStyle().bigText(a.body))
-      .setCategory(Notification.CATEGORY_REMINDER).setAutoCancel(true).setContentIntent(open(c)).build());
+      .setCategory(Notification.CATEGORY_REMINDER).setAutoCancel(true).setContentIntent(open(c));
+    if(a.way>=0){
+      Intent take=new Intent(c,TripService.class).setAction(TAKE).putExtra("alert",a.id).putExtra("leg",a.leg).putExtra("way",a.way);
+      b.addAction(new Notification.Action.Builder(null,"עובר למסלול הזה",
+        PendingIntent.getForegroundService(c,100+a.id,take,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT)).build());
+    }
+    c.getSystemService(NotificationManager.class).notify(FALLBACK+a.id,b.build());
   }
   private Notification ongoing(String title,String body){
     PendingIntent stop=PendingIntent.getService(this,1,new Intent(this,TripService.class).setAction(STOP),PendingIntent.FLAG_IMMUTABLE);
@@ -69,7 +75,9 @@ public final class TripService extends Service {
   @Override public int onStartCommand(Intent intent,int flags,int id){
     channels(this);
     boolean stop=intent!=null&&STOP.equals(intent.getAction());
-    boolean again=intent==null||intent.getBooleanExtra("resume",false)||(flags&START_FLAG_REDELIVERY)!=0;
+    // From the button of an alert: the same trip goes on with other vehicles.
+    boolean take=intent!=null&&TAKE.equals(intent.getAction());
+    boolean again=take||intent==null||intent.getBooleanExtra("resume",false)||(flags&START_FLAG_REDELIVERY)!=0;
     SharedPreferences memory=saved(this);
     String before=memory.getString("plan",null),said=memory.getString("said","");
     String plan=again&&before!=null||intent==null?before:intent.getStringExtra("plan");
@@ -77,6 +85,10 @@ public final class TripService extends Service {
     if(plan!=null&&!stop)try{
       next=new TripWatch(plan);
       if(again)next.restore(said);
+      if(take){
+        next.take(intent.getIntExtra("leg",0),intent.getIntExtra("way",-1));
+        getSystemService(NotificationManager.class).cancel(FALLBACK+intent.getIntExtra("alert",0));
+      }
       // Only the settings of the same trip changed: what was said stays said, the alarm is set anew.
       else if(next.plan.key.equals(following))for(String s:said.split(","))
         if(!s.isEmpty()&&Integer.parseInt(s)<10)next.restore(s);
@@ -94,7 +106,7 @@ public final class TripService extends Service {
     // After a step of the previous trip that may still be running.
     handler.post(()->{
       if(!again)clear(this);
-      saved(this).edit().putString("plan",plan).putString("said",now.said()).apply();
+      saved(this).edit().putString("plan",now.json()).putString("said",now.said()).apply();
       watch=now;alarms.clear();look(0);
       until=Math.min(System.currentTimeMillis()/1000+LIMIT,now.end()+5400);
       tick();

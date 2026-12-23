@@ -1858,7 +1858,7 @@ test('Plan B after a missed change, the last trip of the day and the shaded side
   const previous = Date.now;
   const clockAt = (text) => { const v = Date.parse(text) / 1000; Date.now = () => v * 1000; return v; };
   const q = load(path.resolve('transit/src/queries.ts'));
-  const { backupTrip, backupText, lastTrip, lastMatters, lastWhen, worstBackup } = load(path.resolve('transit/src/Plans.ts'));
+  const { backupTrip, waysOn, backupText, lastTrip, lastMatters, lastWhen, worstBackup } = load(path.resolve('transit/src/Plans.ts'));
   const { sun, sunnySide } = load(path.resolve('transit/src/Shade.ts'));
   let tree;
   t.after(() => {
@@ -1916,6 +1916,15 @@ test('Plan B after a missed change, the last trip of the day and the shaded side
   // A first bus that is an hour late moves the search with it.
   const late = await backupTrip(db, meta, trip, 0, from, to, {}, { arrive: trip.legs[0].arrive + 3600 });
   assert.ok(late.next.ride.depart >= trip.legs[0].arrive + 3600);
+  // The follower takes several ways on: each can still be caught later than the one before it.
+  const ways = await waysOn(db, meta, trip, 0, from, to, {}, {}, 4);
+  assert.equal(ways[0].trip.key, backup.trip.key);
+  assert.ok(ways.length > 1 && ways.every((w, i) => !i || w.leave > ways[i - 1].leave));
+  const { watchPlan } = load(path.resolve('transit/src/Live.ts'));
+  const plan = JSON.parse(await watchPlan(db, trip, [ways.map((w) => ({ ...w, text: 'x' }))]));
+  assert.equal(plan.legs[0].ways.length, 0);
+  assert.deepEqual(plan.legs[1].ways.map((w) => w.leave), ways.map((w) => w.leave));
+  assert.ok(plan.legs[1].ways.every((w) => w.legs[0].depart >= w.leave && w.legs[0].calls.length > 1));
   assert.equal(worstBackup([backup, null]), null);
   assert.equal(worstBackup([backup, { ...backup, late: 999 }]).late, 999);
 

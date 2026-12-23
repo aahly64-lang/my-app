@@ -74,6 +74,43 @@ public final class TripWatchCheck {
     w.located(32.04,34.8,20,o+1300);s=w.step(null,o+1300);
     if(s.ahead.get(0).at<=o+1300)throw new AssertionError("the alarm moves with a late bus");
   }
+  static TripWatch.Way way(long leave,String text,TripWatch.Leg... legs){
+    TripWatch.Way w=new TripWatch.Way();w.leave=leave;w.text=text;w.legs=legs;return w;
+  }
+  static void changes(long o){
+    // Arrives at stop 8 at o+1260 and walks two minutes. The next bus leaves its stop 3 at o+1260+slack+120.
+    java.util.function.LongFunction<TripWatch> trip=slack->{
+      TripWatch.Leg n=line("7",o+1380+slack-360,3,6,120);
+      n.ways=new TripWatch.Way[]{way(o+1300,"קו 18",line("18",o+1300,1,4,0)),way(o+1800,"קו 20",line("20",o+1800,1,4,0))};
+      return watch(0,true,line("9",o,5,8,0),n);
+    };
+    // A minute and a half late with two and a half to spare: close, and later missed.
+    TripWatch w=trip.apply(150);
+    List<String> all=new ArrayList<>();
+    for(int late:new int[]{0,90,240}){
+      long t=o+900+late;
+      for(TripWatch.Alert a:w.step("1"+bus("9",o,t,6,32.05),t).alerts)if(a.way>=0)all.add(late+" "+a.title+" "+a.leg+"/"+a.way+" "+a.id);
+    }
+    same(all,Arrays.asList("90 ההחלפה לקו 7 בסכנה 1/1 30","240 כנראה לא תספיק להחלפה לקו 7 1/1 40"),"close, then missed");
+    // On time: nothing. Without anything live: nothing.
+    w=trip.apply(150);
+    for(long t=o+700;t<o+1240;t+=20)for(TripWatch.Alert a:w.step("1"+bus("9",o,t,6,32+(t-o)/180.0/100),t).alerts)
+      if(a.id>=30)throw new AssertionError("on time: "+a.title);
+    w=trip.apply(-600);
+    for(long t=o;t<o+1240;t+=20)for(TripWatch.Alert a:w.step(null,t).alerts)if(a.id>=30)throw new AssertionError("timetable: "+a.title);
+    // Known before getting on, also when only the alarm before getting off is on.
+    w=watch(2,false,line("9",o,5,8,0),line("7",o+900,3,6,120));
+    TripWatch.Step s=w.step("1"+bus("9",o,o+400,1,32),o+400);
+    same(titles(s),Arrays.asList("כנראה לא תספיק להחלפה לקו 7"),"before getting on");
+    same(s.alerts.get(0).way,-1,"no other way");
+    // Taking the way on: the follower goes on with the other bus, also after a restart.
+    w=trip.apply(150);w.step("1"+bus("9",o,o+1140,6,32.05),o+1140);
+    same(w.take(1,5),false,"no such way");same(w.take(0,0),false,"not the first leg");
+    same(w.take(1,1),true,"taken");same(w.routes(),"9,20","other bus");same(w.end(),o+1800+540,"its arrival");
+    TripWatch again=new TripWatch(w.json());again.restore(w.said());
+    same(again.take(1,1),false,"only once");
+    if(!again.step(null,o+1500).title.startsWith("קו 20"))throw new AssertionError(again.step(null,o+1500).title);
+  }
   public static void main(String[] args) throws Exception {
     same(eta(NOW-720,NOW,5,32.04,8),540L,"on time");
     same(eta(NOW-720,NOW,6,32.04,8),540L,"next stop reported");
@@ -91,14 +128,16 @@ public final class TripWatchCheck {
 
     // Planned: board stop 5 at NOW+1200, leave 5 minutes before. The bus runs five minutes late.
     long o=NOW+480;
-    TripWatch.Leg change=line("7",o+900,3,6,120);change.backup="אם לא מספיקים: קו 18";
+    TripWatch.Leg change=line("7",o+900,3,6,120);
+    // Two ways on. The first leaves before the late bus arrives.
+    change.ways=new TripWatch.Way[]{way(NOW+1900,"קו 18",line("18",NOW+1900,1,4,0)),way(NOW+2300,"קו 20",line("20",NOW+2340,1,4,40))};
     TripWatch w=new TripWatch(json("k",line("9",o,5,8,300),change));
     same(w.routes(),"9,7","routes");
     TripWatch.Step s=w.step(null,NOW);
     same(titles(s),Collections.emptyList(),"nothing yet");same(s.ahead.get(0).at,NOW+300,"first alert");same(s.ahead.size(),4,"every alert has its own alarm");
     if(!s.title.contains("לפי הלוח"))throw new AssertionError(s.title);
     s=w.step("1"+bus("9",o,NOW+780,1,32),NOW+780); // Leaves the first stop five minutes late.
-    same(titles(s),Arrays.asList("בעוד 10 דקות יוצאים"),"planned leave passed by, bus is late");
+    same(titles(s),Arrays.asList("כנראה לא תספיק להחלפה לקו 7","בעוד 10 דקות יוצאים"),"planned leave passed by, bus is late");
     if(!s.title.contains("זמן אמת")||!s.body.contains("עוד 4 תחנות"))throw new AssertionError(s.title+s.body);
     same(titles(w.step("1"+bus("9",o,NOW+780,1,32),NOW+790)),Collections.emptyList(),"once");
     s=w.step("1"+bus("9",o,NOW+1200,3,32.024),NOW+1290);
@@ -106,14 +145,14 @@ public final class TripWatchCheck {
     s=w.step("1"+bus("9",o,NOW+1600,6,32.05),NOW+1600);
     if(!s.title.startsWith("ירידה"))throw new AssertionError(s.title);
     // Arrives about NOW+2000 and walks two minutes. The next bus leaves stop 3 as planned at NOW+1740.
-    same(titles(s),Arrays.asList("ההחלפה לקו 7 בסכנה"),"missed change");
-    if(!s.alerts.get(0).body.endsWith(change.backup))throw new AssertionError(s.alerts.get(0).body);
+    same(titles(s),Collections.emptyList(),"missed change was already told");
     s=w.step("1"+bus("9",o,NOW+1880,7,32.062),NOW+1880);
     same(titles(s),Arrays.asList("לקראת ירידה · ב8"),"get off");
     s=w.step("1"+bus("9",o,NOW+2100,8,32.0701),NOW+2100);
     same(s.done,false,"second leg");
     s=w.step("1"+bus("7",o+900,NOW+2400,6,32.0501),NOW+2400);
     same(s.done,true,"finished");
+    changes(o);
     // Without any live data the timetable drives the same alerts.
     w=new TripWatch(json("p",line("9",o,5,8,300)));
     List<String> all=new ArrayList<>();long t=NOW;
