@@ -563,8 +563,6 @@ object RingScheduler {
     return if (sysNext == 0L || sysNext > earliest + 1000L) future else out
   }
 
-  /** 1.66.0: how many future rings Android doesn't know right now. Changes nothing. */
-  @Synchronized
   /** 🧪 tests only (CiHook): Android "forgets" a ring the way a phone might – it stays stored. */
   @Synchronized
   fun forgetForTest(ctx: Context, id: String): Boolean {
@@ -574,6 +572,9 @@ object RingScheduler {
     pi.cancel()
     return true
   }
+
+  /** 1.66.0: how many future rings Android doesn't know right now. Changes nothing. */
+  @Synchronized
 
   fun unregistered(ctx: Context): Int = lost(ctx, load(ctx), System.currentTimeMillis()).size
 
