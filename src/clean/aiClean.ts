@@ -8,7 +8,7 @@
 // - A log of everything, with who asked; "↩ שחזר" from the app trash.
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { CleanApp, CleanFile, CleanMedia, GeoAlarm } from '../../modules/geo-alarm';
-import { readJson, writeJson } from '../storage';
+import { readBig, readJson, writeJson } from '../storage';
 import * as G from './gmail';
 import * as D from './drive';
 import * as P from './phone';
@@ -218,8 +218,8 @@ interface Built {
 async function build(): Promise<Built> {
   const kept = await P.loadKept();
   const prot = await S.loadProtected();
-  const analysis = (await readJson<Record<string, [number, string, number, number]>>(ANALYSIS_KEY)) ?? {};
-  const texts = (await readJson<Record<string, number>>(TEXT_KEY)) ?? {};
+  const analysis = (await readBig<Record<string, [number, string, number, number]>>(ANALYSIS_KEY)) ?? {};
+  const texts = (await readBig<Record<string, number>>(TEXT_KEY)) ?? {};
   const cats: Record<string, { item: Item; src?: string; ref: Ref }[]> = {};
   const add = (cat: string, item: Omit<Item, 'id' | 'cat'>, ref: Ref, src?: string) => {
     const id = idOf(ref.u ?? ref.p ?? ref.f);

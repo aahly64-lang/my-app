@@ -231,6 +231,8 @@ export function buildDays(ctx: Ctx, from: string, to: string): Day[] {
     const isToday = d === ctx.today;
     const status: Day['data_status'] = row ? (isToday || d === first ? 'partial' : 'complete') : first && d > first ? 'missing' : first && d === first ? 'partial' : 'before_tracking';
     const steps = row ? Math.max(0, Math.round(Number(row.steps) || 0)) : null;
+    const inRide = Math.max(0, Number(row?.in_ride) || 0);
+    const forGoal = steps == null ? null : Math.max(0, steps - inRide);
     const est: string[] = [];
     let km: number | null = null;
     let kcal: number | null = null;
@@ -265,10 +267,10 @@ export function buildDays(ctx: Ctx, from: string, to: string): Day[] {
       weekday: DAY_NAMES[weekday(d)],
       data_status: status,
       steps,
-      steps_in_ride_unsure: row ? (Number(row.in_ride) > 0 ? Number(row.in_ride) : 0) : null,
+      steps_in_ride_unsure: row ? inRide : null,
       goal,
-      goal_met: steps == null ? null : steps >= goal,
-      goal_progress_percent: steps == null ? null : pct(steps, goal),
+      goal_met: forGoal == null ? null : forGoal >= goal,
+      goal_progress_percent: forGoal == null ? null : pct(forGoal, goal),
       distance_km: km == null ? null : r2(km),
       active_calories_kcal: kcal,
       resting_calories_kcal: resting,
@@ -304,7 +306,7 @@ export function assumptions(ctx: Ctx): string[] {
 
 export const DEFINITIONS = {
   steps: 'measured by the phone\'s hardware step sensor',
-  steps_in_ride_unsure: 'part of "steps" counted while the phone thought the user was in a car/bike (may be false steps; still included in steps, as in the app)',
+  steps_in_ride_unsure: 'part of "steps" counted while the phone thought the user was in a car/bike (probably false steps; since app 1.68.0 the app\'s screen, the goal, distance and calories leave them out: steps the app shows = steps − steps_in_ride_unsure)',
   distance_km: 'estimate: steps × stride',
   active_calories_kcal: 'estimate of calories burned by walking/running steps above resting: km × 0.57 × weight kg (the app\'s formula)',
   resting_calories_kcal: 'estimate: Mifflin-St Jeor BMR (today: the part of the day that passed)',
@@ -413,7 +415,7 @@ export function goals(ctx: Ctx) {
       steps: today.steps,
       daily_goal_progress_percent: today.goal_progress_percent,
       goal_met: today.goal_met,
-      steps_left: today.steps == null ? null : Math.max(0, daily - today.steps),
+      steps_left: today.steps == null ? null : Math.max(0, daily - Math.max(0, today.steps - (today.steps_in_ride_unsure ?? 0))),
       data_status: today.data_status,
     },
     weekly_steps: {

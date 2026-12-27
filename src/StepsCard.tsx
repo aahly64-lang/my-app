@@ -26,6 +26,7 @@ import {
   stepsKm,
   stepsMinutes,
   strideCm,
+  sureDays,
   useSteps,
 } from './steps';
 import { Palette, useTheme } from './theme';
@@ -66,7 +67,8 @@ export default function StepsCard({ active }: { active: boolean }) {
   if (!GeoAlarm.available) return null;
 
   const today = localDateString();
-  const steps = daySum(state?.days?.[today]);
+  const steps = daySum(sureDays(state, settings)[today]);
+  const inRide = daySum(state?.days?.[today]) - steps;
   const frac = Math.min(1, steps / Math.max(1, todayGoal));
 
   const enable = async () => {
@@ -103,6 +105,7 @@ export default function StepsCard({ active }: { active: boolean }) {
           <Text style={styles.itemSub}>≈ {stepsKcal(steps, settings)} קל'</Text>
           <Text style={styles.itemSub}>{steps >= todayGoal ? '🎉 היעד הושג' : `${Math.round(frac * 100)}%`}</Text>
         </View>
+        {inRide > 0 ? <Text style={[styles.itemSub, { marginTop: 4 }]}>🚗 ועוד {fmtSteps(inRide)} בזמן נסיעה – לא נספרים ביעד</Text> : null}
         {state && !state.started ? <Text style={[styles.itemSub, { marginTop: 4 }]}>הספירה מתחילה מעכשיו.</Text> : null}
         {live.running ? (
           <Text style={[styles.itemSub, { marginTop: 4, color: c.text }]}>
@@ -168,7 +171,7 @@ function StepsScreen({
   const [day, setDay] = useState(today);
   const [showSettings, setShowSettings] = useState(false);
   const [info, setInfo] = useState<StepsSensorInfo | null>(null);
-  const days = state?.days ?? {};
+  const days = useMemo(() => sureDays(state, settings), [state, settings.vehicle]); // without steps during rides (1.68.0)
   const hours = days[day] ?? new Array(24).fill(0);
   const steps = daySum(hours);
   const dayGoal = goalOf(day);
@@ -184,7 +187,7 @@ function StepsScreen({
   const streak = goalStreak(days, settings.goal);
   const peakHour = hours.reduce((b, v, i) => (v > hours[b] ? i : b), 0);
   const lastAt = state?.lastAt ? new Date(state.lastAt) : null;
-  const unsure = daySum(state?.unsure?.[day]);
+  const inRide = daySum(state?.days?.[day]) - steps;
   const dayWalks = history.filter((w) => localDateString(new Date(w.start)) === day);
 
   const [walkRun, setWalkRun] = useState(false);
@@ -309,8 +312,8 @@ function StepsScreen({
               <Text style={styles.itemSub}>{stepsKcal(steps, settings)} קל'</Text>
               <Text style={styles.itemSub}>≈ {stepsMinutes(steps)} דק' הליכה</Text>
             </View>
-            {unsure > 0 ? (
-              <Text style={[styles.itemSub, { marginTop: 6 }]}>🚗 מתוכם כ-{fmtSteps(unsure)} בזמן נסיעה – אולי לא צעדים אמיתיים</Text>
+            {inRide > 0 ? (
+              <Text style={[styles.itemSub, { marginTop: 6 }]}>🚗 ועוד {fmtSteps(inRide)} שנספרו בזמן נסיעה – לא נכללים ביעד. הלכת באמת? אפשר לכבות את הזיהוי ב-⚙️</Text>
             ) : null}
             {day === today && state?.inVehicle ? (
               <Text style={[styles.itemSub, { marginTop: 4 }]}>{state.inVehicle === 'bike' ? '🚲 עכשיו כנראה ברכיבה' : '🚗 עכשיו כנראה בנסיעה'}</Text>
@@ -764,7 +767,7 @@ function StepsScreen({
           )}
 
           <Text style={[styles.label, { marginTop: 14 }]}>📊 ייצוא</Text>
-          <TouchableOpacity style={[styles.grayBtn, { marginTop: 4 }]} onPress={() => exportCsv(days, state?.unsure, history, settings)}>
+          <TouchableOpacity style={[styles.grayBtn, { marginTop: 4 }]} onPress={() => exportCsv(state?.days ?? {}, state?.unsure, history, settings)}>
             <Text style={[styles.grayBtnText, styles.centerText]}>📊 ייצא לאקסל (כל הימים)</Text>
           </TouchableOpacity>
           <Text style={styles.itemSub}>קובץ CSV שנפתח באקסל / Google Sheets: יום, צעדים, ק"מ, קלוריות, דקות פעילות, נסיעה, וצעדים לכל שעה.</Text>

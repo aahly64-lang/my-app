@@ -14,7 +14,7 @@ import {
 import { useScreenFrame } from './ui';
 import * as Location from 'expo-location';
 import * as Notifications from 'expo-notifications';
-import { AutoBackupConfig, listAutoBackups } from './backup';
+import { AutoBackupConfig, beforeRestoreAt, listAutoBackups } from './backup';
 import { DriveBackupConfig, listDriveBackups } from './driveBackup';
 import { GeoAlarm, RingStatus } from '../modules/geo-alarm';
 import { ringNow } from './rings';
@@ -74,6 +74,7 @@ interface Props {
   onBackupNow: () => void;
   onStopAutoBackup: () => void;
   onRestoreAuto: (uri: string) => void;
+  onUndoRestore: () => void;
   driveBackup: DriveBackupConfig;
   onConnectDrive: () => void;
   onDriveBackupNow: () => void;
@@ -279,6 +280,7 @@ export default function SetupScreen({
   onBackupNow,
   onStopAutoBackup,
   onRestoreAuto,
+  onUndoRestore,
   driveBackup,
   onConnectDrive,
   onDriveBackupNow,
@@ -297,6 +299,10 @@ export default function SetupScreen({
   const [picker, setPicker] = useState<null | 'accent' | 'bg'>(null);
   const [page, setPage] = useState<Page | null>(null);
   const frame = useScreenFrame();
+  const [undoAt, setUndoAt] = useState(0);
+  useEffect(() => {
+    if (visible && page === 'backup') beforeRestoreAt().then(setUndoAt);
+  }, [visible, page]);
   const [autoList, setAutoList] = useState<{ uri: string; date: string }[] | null>(null);
   const [driveList, setDriveList] = useState<{ id: string; date: string }[] | null>(null);
   useEffect(() => {
@@ -797,6 +803,12 @@ export default function SetupScreen({
           <TouchableOpacity style={[styles.backupBtn, styles.restoreBtn]} onPress={onImport}>
             <Text style={[styles.backupBtnText, styles.restoreText]}>⬇️ שחזר מקובץ גיבוי</Text>
           </TouchableOpacity>
+          {undoAt ? (
+            <TouchableOpacity style={styles.soundRow} onPress={onUndoRestore}>
+              <Text style={styles.stepTitle}>↩ חזור למה שהיה לפני השחזור</Text>
+              <Text style={styles.soundName}>{new Date(undoAt).toLocaleDateString('he-IL')} ◂</Text>
+            </TouchableOpacity>
+          ) : null}
 
             </>
           ) : null}

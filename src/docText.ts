@@ -3,7 +3,7 @@
 // Locked documents are never read, and their text is dropped once they are locked.
 import { AppState } from 'react-native';
 import { GeoAlarm, DocEntry } from '../modules/geo-alarm';
-import { loadDocFolders, loadDocMeta, readJson, writeJson } from './storage';
+import { loadDocFolders, loadDocMeta, readBig, writeBig } from './storage';
 
 const KEY = '@avi_doc_text_v1';
 const MAX_CHARS = 6000; // per document (2 pages are read)
@@ -23,12 +23,12 @@ const squeeze = (s: string) => s.replace(/\s+/g, ' ').trim().slice(0, MAX_CHARS)
 const readable = (d: { mime: string; name: string }) =>
   d.mime.startsWith('image/') || d.mime.includes('pdf') || /\.pdf$/i.test(d.name);
 
-export const loadDocText = async () => (await readJson<DocTextIndex>(KEY)) ?? {};
+export const loadDocText = async () => (await readBig<DocTextIndex>(KEY)) ?? {};
 
 // one in-memory copy while the indexer runs, so a save from the scan window isn't lost
 let cache: DocTextIndex | null = null;
 const getIndex = async () => (cache ??= await loadDocText());
-const saveIndex = () => (cache ? writeJson(KEY, cache) : Promise.resolve());
+const saveIndex = () => (cache ? writeBig(KEY, cache) : Promise.resolve());
 
 /** The scan window already read the text while saving: keep it, so the document is searchable right away. */
 export async function rememberDocText(uri: string, text: string | null | undefined, name: string, mime: string) {

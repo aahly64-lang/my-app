@@ -1,5 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Location from 'expo-location';
+import * as FileSystem from 'expo-file-system';
+import { keepBrokenCopy, reportReadFailure, reportSaveFailure } from './storageAlert';
 
 export const STORAGE_KEY = '@avi_board_apk_state_v2';
 export const AREAS_KEY = '@avi_geo_areas_v1';
@@ -106,11 +108,41 @@ export const WELCOME_NOTE: StickyNote = {
   scheduleEnabled: false,
 };
 
-export async function readJson<T>(key: string): Promise<T | null> {
+/**
+ * Keys that exist but could not be read (1.68.0). Nothing is saved over them until the app starts again:
+ * a screen that got "nothing" would otherwise write an empty list over the real data.
+ */
+const unread = new Set<string>();
+export const storageReadFailed = () => unread.size > 0;
+/** Before a restore: the backup is meant to replace also what could not be read. */
+export const allowOverwrite = () => unread.clear();
+
+async function getRaw(key: string): Promise<string | null> {
   try {
-    const raw = await AsyncStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : null;
+    return await AsyncStorage.getItem(key);
   } catch {
+    // usually a passing problem (the database is busy): once more
+    await new Promise((r) => setTimeout(r, 300));
+    return AsyncStorage.getItem(key);
+  }
+}
+
+export async function readJson<T>(key: string): Promise<T | null> {
+  let raw: string | null;
+  try {
+    raw = await getRaw(key);
+  } catch {
+    unread.add(key);
+    reportReadFailure();
+    return null;
+  }
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    // damaged text: keep a copy of it before the app starts over
+    if (!(await keepBrokenCopy(key, raw))) unread.add(key);
+    reportReadFailure();
     return null;
   }
 }
@@ -123,16 +155,59 @@ export function onStorageSave(fn: SaveHook) {
 }
 
 export async function writeJson(key: string, value: unknown): Promise<void> {
+  if (unread.has(key)) return reportReadFailure();
   try {
     await AsyncStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // ignore storage errors
+  } catch (e) {
+    return reportSaveFailure(e);
   }
   for (const fn of saveHooks) {
     try {
       fn(key, value);
     } catch {}
   }
+}
+
+/**
+ * Large lists that can be rebuilt (scanned text, photo checks) live in their own files since 1.68.0,
+ * so they don't take room from the notes and the tasks. The first read moves the old copy over.
+ */
+const bigFile = (key: string) => `${FileSystem.documentDirectory}${key.replace(/\W/g, '_')}.json`;
+const bigQueue = new Map<string, Promise<void>>();
+
+export async function readBig<T>(key: string): Promise<T | null> {
+  await bigQueue.get(key);
+  try {
+    if ((await FileSystem.getInfoAsync(bigFile(key))).exists) return JSON.parse(await FileSystem.readAsStringAsync(bigFile(key))) as T;
+  } catch {
+    return null; // rebuilt by its owner
+  }
+  const old = await AsyncStorage.getItem(key).catch(() => null);
+  if (!old) return null;
+  try {
+    const value = JSON.parse(old) as T;
+    await writeBig(key, value);
+    return value;
+  } catch {
+    return null;
+  }
+}
+
+export function writeBig(key: string, value: unknown): Promise<void> {
+  const text = JSON.stringify(value);
+  const run = async () => {
+    const tmp = `${bigFile(key)}.tmp`;
+    try {
+      await FileSystem.writeAsStringAsync(tmp, text);
+      await FileSystem.moveAsync({ from: tmp, to: bigFile(key) });
+      await AsyncStorage.removeItem(key);
+    } catch {
+      // not worth a message: its owner reads the documents / photos again
+    }
+  };
+  const next = (bigQueue.get(key) ?? Promise.resolve()).then(run);
+  bigQueue.set(key, next);
+  return next;
 }
 
 export const loadBoard = () => readJson<BoardState & { locationAlarms?: unknown }>(STORAGE_KEY);

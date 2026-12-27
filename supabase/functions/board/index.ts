@@ -1011,7 +1011,9 @@ async function callTool(dev: Device, name: string, a: Args, source: string) {
       const [from, to] = a.range || a.from ? logRange(a, today) : [addDays(today, -6), today];
       const days = all.filter((d) => d.date >= from && d.date <= to).sort((x, y) => String(y.date).localeCompare(String(x.date)));
       const goal = all.find((d) => d.goal)?.goal ?? 8000;
-      const byDate = new Map(all.map((d) => [String(d.date), Number(d.steps) || 0]));
+      // steps counted during a ride don't count for the goal (1.68.0, as in the app)
+      const forGoal = (d: any) => Math.max(0, (Number(d.steps) || 0) - (Number(d.in_ride) || 0));
+      const byDate = new Map(all.map((d) => [String(d.date), forGoal(d)]));
       let streak = (byDate.get(today) ?? 0) >= goal ? 1 : 0;
       for (let d = addDays(today, -1); (byDate.get(d) ?? 0) >= goal; d = addDays(d, -1)) streak++;
       const past = days.filter((d) => d.date !== today);
@@ -1024,17 +1026,17 @@ async function callTool(dev: Device, name: string, a: Args, source: string) {
         from,
         to,
         goal,
-        note: 'km uses the user\'s stride setting – an estimate. in_ride = steps counted while riding (may be false steps).',
+        note: 'km uses the user\'s stride setting – an estimate. in_ride = steps counted while riding (probably false steps; included in steps, not counted for the goal – the app shows steps minus in_ride).',
         days: days.map((d) => ({
           date: d.date,
           weekday: DAY_NAMES[weekday(d.date)],
           steps: d.steps,
-          goal_met: d.steps >= goal,
+          goal_met: forGoal(d) >= goal,
           in_ride: d.in_ride,
           ...(days.length === 1 && d.hours ? { per_hour: d.hours } : {}),
         })),
         average_per_day: past.length ? Math.round(past.reduce((x, d) => x + (Number(d.steps) || 0), 0) / past.length) : null,
-        days_goal_met: days.filter((d) => d.steps >= goal).length,
+        days_goal_met: days.filter((d) => forGoal(d) >= goal).length,
         streak_days: streak,
         best_day_ever: best ? { date: best.date, steps: best.steps } : null,
         walks,

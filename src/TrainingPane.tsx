@@ -30,6 +30,7 @@ import {
   warmupSets,
 } from './restTimer';
 import { DAY_LETTERS, displayYMD, parseYMD, pickDate } from './pickers';
+import { loadStepsSettings, sureDays } from './steps';
 import { PlanSchedule, WorkoutPlan, loadActivePlanId, loadPlans, plannedInAll, saveActivePlanId, savePlans, suggestWeekdays } from './workoutPlan';
 import { refreshMorning } from './morning';
 import {
@@ -281,6 +282,12 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
       setLog(await loadWorkoutLog());
     })();
   }, [dataVersion]);
+
+  // 🚗 rides not marked → every step counts (as in the step counter)
+  const [ridesOff, setRidesOff] = useState(false);
+  useEffect(() => {
+    if (active) loadStepsSettings().then((x) => setRidesOff(x.vehicle === false));
+  }, [active, dataVersion]);
 
   // Videos can change in the other sub-tab: refresh when this one is shown.
   useEffect(() => {
@@ -573,6 +580,63 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
     setLogDraft(null);
   };
 
+  // ---------- "✓ התאמנתי" (1.68.0): a whole plan day into the journal in one tap ----------
+
+  /** What is written for a planned exercise: the sets of the last time, or the plan's own numbers. */
+  const quickSets = (exerciseId: string | undefined, sets: number, reps: string, forDate: string): { sets: WorkoutSet[]; note?: string } => {
+    const prev = exerciseId ? (byExercise.get(exerciseId) ?? []).filter((e) => e.date < forDate).pop() : undefined;
+    if (prev) return { sets: prev.sets.map(({ reps: r, weight, warmup }) => ({ reps: r, ...(weight ? { weight } : {}), ...(warmup ? { warmup } : {}) })) };
+    const n = Number(/\d+/.exec(reps)?.[0]) || 1;
+    // "30 שניות", "עד כשל": the number alone doesn't tell, so the plan's words are kept as a note
+    const note = /^[\d\s\-–]+$/.test(reps) ? undefined : `לפי התוכנית: ${sets}×${reps}`;
+    return { sets: Array.from({ length: Math.max(1, Math.min(10, Math.round(sets) || 1)) }, () => ({ reps: n })), note };
+  };
+
+  const logPlanDay = (d: AiPlanDay, forDate: string) => {
+    const has = new Set(log.filter((e) => e.date === forDate).map((e) => e.exerciseId));
+    const todo = d.exercises.filter((e, i) => {
+      const x = exercises.find((y) => y.name === e.name);
+      return !(x && has.has(x.id)) && d.exercises.findIndex((y) => y.name === e.name) === i;
+    });
+    if (!todo.length) {
+      Alert.alert('כבר רשום ✓', 'כל התרגילים של האימון הזה כבר נמצאים ביומן של אותו יום.');
+      return;
+    }
+    const save = () => {
+      const added: Exercise[] = [];
+      const entries: WorkoutEntry[] = todo.map((e, i) => {
+        let x = exercises.find((y) => y.name === e.name);
+        const q = quickSets(x?.id, e.sets, e.reps, forDate);
+        if (!x) {
+          x = { id: newId(), name: e.name, group: e.group, en: e.en, createdAt: Date.now() };
+          added.push(x);
+        }
+        return { id: newId(), date: forDate, exerciseId: x.id, sets: q.sets, note: q.note, at: Date.now() + i };
+      });
+      if (added.length) persistEx([...exercises, ...added]);
+      persistLog([...log, ...entries]);
+      const undo = async () => {
+        const ids = new Set(entries.map((e) => e.id));
+        const left = (await loadWorkoutLog()).filter((e) => !ids.has(e.id));
+        persistLog(left);
+        const mine = new Set(added.map((x) => x.id));
+        if (mine.size) persistEx((await loadExercises()).filter((x) => !mine.has(x.id) || left.some((e) => e.exerciseId === x.id)));
+      };
+      Alert.alert('כל הכבוד! 💪', `${entries.length === 1 ? 'תרגיל אחד נרשם' : `${entries.length} תרגילים נרשמו`} ביומן. לחיצה על תרגיל ביומן מאפשרת לתקן.`, [
+        { text: '↩ בטל', style: 'destructive', onPress: undo },
+        { text: 'אישור' },
+      ]);
+    };
+    Alert.alert(
+      '✓ התאמנתי',
+      `לרשום את "${d.name}" ביומן של ${dayTitle(forDate)}?\n\nכל תרגיל יירשם כמו בפעם האחרונה שעשית אותו. תרגיל שעוד לא רשמת – לפי המספרים בתוכנית.`,
+      [
+        { text: 'ביטול', style: 'cancel' },
+        { text: '✓ רשום', onPress: save },
+      ]
+    );
+  };
+
   // ---------- ✓ a set → rest (1.29.0) ----------
 
   const doneSet = async (i: number) => {
@@ -770,7 +834,7 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
     for (let i = 0; i < cells.length; i += 7) rows.push(cells.slice(i, i + 7));
     const today = localDateString();
     // 👣 steps of each day under the number (1.43.0); nothing when the step counter was never used
-    const stepDays = GeoAlarm.available ? GeoAlarm.stepsState()?.days ?? {} : {};
+    const stepDays = GeoAlarm.available ? sureDays(GeoAlarm.stepsState(), { vehicle: ridesOff ? false : undefined }) : {};
     const stepsOf = (ymd: string) => (stepDays[ymd] ?? []).reduce((a, b) => a + (b || 0), 0);
     const hasSteps = Object.keys(stepDays).some((k) => k.startsWith(monthPrefix));
     return (
@@ -1537,6 +1601,9 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
                     </View>
                   );
                 })}
+                <TouchableOpacity style={[styles.grayBtn, { marginTop: 8 }]} onPress={() => logPlanDay(d, localDateString())}>
+                  <Text style={[styles.grayBtnText, styles.centerText]}>✓ התאמנתי היום</Text>
+                </TouchableOpacity>
               </View>
             ))}
             {sched ? (
@@ -1606,6 +1673,11 @@ export default function TrainingPane({ active, dataVersion }: { active: boolean;
                   </View>
                 );
               })}
+              {date <= localDateString() && d.exercises.some((e) => !doneToday.has(exercises.find((x) => x.name === e.name)?.id ?? '')) ? (
+                <TouchableOpacity style={[styles.grayBtn, { marginTop: 8 }]} onPress={() => logPlanDay(d, date)}>
+                  <Text style={[styles.grayBtnText, styles.centerText]}>✓ התאמנתי</Text>
+                </TouchableOpacity>
+              ) : null}
             </View>
           ))}
           {dayEntries.length === 0 ? (

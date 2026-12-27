@@ -307,7 +307,7 @@ export default function TimerCard({ active, command }: Props) {
         <Text style={[styles.grayBtnText, { fontSize: 16 }]}>🕒 זמן אחר / עד שעה / 😴 שינה…</Text>
       </TouchableOpacity>
 
-      <WhenOpen open={pickOpen}>
+      <WhenOpen open={pickOpen} close={() => setPickOpen(false)}>
         <PickPopup
           visible={pickOpen}
           onClose={() => setPickOpen(false)}
@@ -321,7 +321,7 @@ export default function TimerCard({ active, command }: Props) {
           }}
         />
       </WhenOpen>
-      <WhenOpen open={!!editDef}>
+      <WhenOpen open={!!editDef} close={() => setEditDef(null)}>
         {editDef ? (
           <EditPopup
             def={editDef}
@@ -343,7 +343,7 @@ export default function TimerCard({ active, command }: Props) {
           <View />
         )}
       </WhenOpen>
-      <WhenOpen open={settingsOpen}>
+      <WhenOpen open={settingsOpen} close={() => setSettingsOpen(false)}>
         <SettingsPopup
           visible={settingsOpen}
           value={data.settings}
@@ -356,7 +356,7 @@ export default function TimerCard({ active, command }: Props) {
           }}
         />
       </WhenOpen>
-      <WhenOpen open={historyOpen}>
+      <WhenOpen open={historyOpen} close={() => setHistoryOpen(false)}>
         <PopupShell visible={historyOpen} title="🕘 טיימרים אחרונים" yellow={false} onClose={() => setHistoryOpen(false)}>
           {data.history.length === 0 ? <Text style={styles.emptyText}>עוד לא הופעלו טיימרים.</Text> : null}
           {data.history.map((h, i) => (
@@ -385,7 +385,7 @@ export default function TimerCard({ active, command }: Props) {
           ) : null}
         </PopupShell>
       </WhenOpen>
-      <WhenOpen open={!!adjust}>
+      <WhenOpen open={!!adjust} close={() => setAdjust(null)}>
         {adjust ? (
           <PopupShell
             visible
@@ -418,7 +418,7 @@ export default function TimerCard({ active, command }: Props) {
           <View />
         )}
       </WhenOpen>
-      <WhenOpen open={aiOpen}>
+      <WhenOpen open={aiOpen} close={() => setAiOpen(false)}>
         <AiAskPopup
           visible={aiOpen}
           title="✨ טיימר במשפט"

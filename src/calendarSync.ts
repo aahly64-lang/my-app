@@ -1,6 +1,6 @@
 import { PermissionsAndroid, Platform } from 'react-native';
 import { CalendarEvent, CalendarEventInput, GeoAlarm, PhoneCalendar } from '../modules/geo-alarm';
-import { DOC_META_KEY, DocMeta, TASKS_KEY, Task, loadDocMeta, loadTasks, onStorageSave, readJson, writeJson } from './storage';
+import { DOC_META_KEY, DocMeta, TASKS_KEY, Task, loadDocMeta, loadTasks, onStorageSave, readJson, storageReadFailed, writeJson } from './storage';
 import { hasRepeat } from './repeat';
 
 /**
@@ -157,6 +157,7 @@ let again = false;
 
 /** Brings the calendar in line with the tasks and documents (safe to call often). */
 export async function syncCalendarNow() {
+  if (storageReadFailed()) return; // an unread task list would look like "everything was deleted"
   if (running) {
     again = true;
     return;

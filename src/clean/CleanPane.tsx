@@ -31,7 +31,7 @@ import { PopupShell } from '../ui';
 import { AppsScreen, FileViewer, TrashScreen, TrimScreen } from './More';
 import * as AC from './aiClean';
 import { syncAiLink } from '../aiLink';
-import { readJson, writeJson } from '../storage';
+import { readBig, readJson, writeBig, writeJson } from '../storage';
 
 type Styles = ReturnType<typeof useCleanStyles>;
 const useCleanStyles = () => useThemedStyles(makeStyles);
@@ -1194,8 +1194,8 @@ export default function CleanPane({
 
   useEffect(() => {
     P.loadKept().then(setKept);
-    readJson<Record<string, number>>(FACES_KEY).then((x) => x && setFaces(x));
-    readJson<Record<string, number>>(TEXT_KEY).then((x) => x && setTexts(x));
+    readBig<Record<string, number>>(FACES_KEY).then((x) => x && setFaces(x));
+    readBig<Record<string, number>>(TEXT_KEY).then((x) => x && setTexts(x));
     readJson<string[]>(SHRUNK_KEY).then((x) => x && setShrunk(new Set(x)));
     GeoAlarm.cleanWidgetUpdate();
     S.loadProtected().then(setProt);
@@ -1646,7 +1646,7 @@ export default function CleanPane({
     } finally {
       setProg(null);
       setFaces(out);
-      writeJson(FACES_KEY, out);
+      writeBig(FACES_KEY, out);
     }
   };
 
@@ -1662,7 +1662,7 @@ export default function CleanPane({
     } finally {
       setProg(null);
       setTexts(out);
-      writeJson(TEXT_KEY, out);
+      writeBig(TEXT_KEY, out);
     }
   };
 

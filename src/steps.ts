@@ -158,6 +158,20 @@ export function goalStreak(days: Record<string, number[]>, goal: number): number
 
 export const fmtSteps = (n: number) => Math.round(n).toLocaleString('en-US');
 
+/**
+ * The days without the steps counted during a ride (1.68.0): a bumpy road is counted by the phone's chip as
+ * steps, so everything that is about the goal goes by these. Nothing is deleted; with the 🚗 switch off
+ * (rides aren't marked) every step counts.
+ */
+export function sureDays(st: Pick<StepsNativeState, 'days' | 'unsure'> | null | undefined, s: Pick<StepsSettings, 'vehicle'>): Record<string, number[]> {
+  const days = st?.days ?? {};
+  const ride = st?.unsure;
+  if (!ride || s.vehicle === false) return days;
+  const out = { ...days };
+  for (const d of Object.keys(ride)) if (days[d]) out[d] = days[d].map((v, h) => Math.max(0, (v || 0) - (ride[d][h] || 0)));
+  return out;
+}
+
 /** Asks for the "physical activity" permission (Android 10+). true when granted. */
 export async function askStepsPermission(): Promise<boolean> {
   if (Platform.OS !== 'android' || Platform.Version < 29) return true;

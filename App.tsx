@@ -30,7 +30,7 @@ import { refreshMorning } from './src/morning';
 import { syncCalendarNow } from './src/calendarSync';
 import SetupScreen, { allAlarmPermissionsOk } from './src/SetupScreen';
 import WorkoutsTab, { SharedLink, extractUrl } from './src/WorkoutsTab';
-import { applyRemindersDone, upgradeRepeatReminders } from './src/repeat';
+import { applyRemindersDone, restoreTaskReminders, upgradeRepeatReminders } from './src/repeat';
 import TasksTab, { countDueToday } from './src/TasksTab';
 import { AlarmWhen, NextAlarmLine } from './src/AlarmBits';
 import AlarmHealthBanner from './src/AlarmHealth';
@@ -44,7 +44,9 @@ import TimerCard from './src/TimerCard';
 import { applyTimerShortcut, loadTimers, saveTimers } from './src/timers';
 import { DurationWheels } from './src/Wheels';
 import ToolsTab from './src/ToolsTab';
-import { runRules as runMailRules } from './src/clean/gmail';
+import { loadRules as loadMailRules, runRules as runMailRules, saveRules as saveMailRules } from './src/clean/gmail';
+import { loadCleanRules, saveCleanRules } from './src/clean/aiClean';
+import { loadProtected, saveProtected } from './src/clean/stats';
 import DragGrid from './src/DragGrid';
 import { syncGeofences, MIN_RADIUS_M, quietSetup } from './src/geoTask';
 import {
@@ -59,6 +61,8 @@ import {
   runAutoBackup,
   buildPayload,
   parseBackup,
+  keepBeforeRestore,
+  readBeforeRestore,
 } from './src/backup';
 import {
   DriveBackupConfig,
@@ -77,8 +81,16 @@ import { AI_POKE, setupAiLinkBackground } from './src/aiLinkTask';
 
 /** Everything that goes into a backup, read from storage (safe to call from any listener). */
 async function gatherBackup(): Promise<BackupData> {
-  return {
-    notes: (await loadBoard())?.notes ?? [],
+  const board = await loadBoard();
+  const data: BackupData = {
+    notes: board?.notes ?? [],
+    deletedNotes: board?.deletedNotes ?? [],
+    morning: await loadMorning(),
+    docOrder: await loadDocOrder(),
+    activePlan: (await loadActivePlanId()) ?? undefined,
+    cleanRules: await loadCleanRules(),
+    mailRules: await loadMailRules(),
+    cleanProtected: await loadProtected(),
     categories: [],
     groups: (await loadGroups()) ?? [],
     tasks: await loadTasks(),
@@ -114,13 +126,16 @@ async function gatherBackup(): Promise<BackupData> {
       return { favorites: t.favorites, settings: t.settings, history: t.history };
     })(),
   };
+  // a backup made from half-read data would replace a good one
+  if (storageReadFailed()) throw new Error('חלק מהמידע לא נקרא, ולכן לא נוצר גיבוי חדש. סגור ופתח את האפליקציה.');
+  return data;
 }
 import { loadCoachPrefs, loadCoachSets, saveCoachPrefs, saveCoachSets } from './src/coach/store';
 import { loadPosing, savePosing } from './src/coach/posingStore';
 import { loadRehab, saveRehab } from './src/coach/rehabStore';
 import { cancelAllButTrips, loadTransit, restoreTransit } from './src/transitStore';
 import { useAppStyles } from './src/appStyles';
-import { loadPlans, savePlans } from './src/workoutPlan';
+import { loadActivePlanId, loadPlans, saveActivePlanId, savePlans } from './src/workoutPlan';
 import { ThemeContext, ThemeMode, paletteFor, useTheme } from './src/theme';
 import StopwatchCard from './src/Stopwatch';
 import { loadRestSettings, saveRestSettings } from './src/restTimer';
@@ -132,6 +147,7 @@ import { loadStepsSettings, saveStepsSettings, stepsBackup, stepsRestore, walksB
 import { RichText, htmlToPlain, noteBg, plainToHtml } from './src/richNote';
 import NoteScreen from './src/NoteScreen';
 import { canLock, ensureUnlocked, relock } from './src/lock';
+import { ErrorGuard } from './src/ErrorGuard';
 import { installCrashLog, showLastCrash } from './src/crashLog';
 
 installCrashLog();
@@ -173,6 +189,12 @@ import {
   loadAreas,
   migrateCategories,
   loadBoard,
+  loadDocOrder,
+  loadMorning,
+  saveDocOrder,
+  saveMorning,
+  storageReadFailed,
+  allowOverwrite,
   loadDocFolders,
   loadDocMeta,
   saveDocMeta,
@@ -437,6 +459,7 @@ export default function App() {
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <ThemeContext.Provider value={palette}>
+        <ErrorGuard where="app" whole>
         <AppInner
           themeMode={themeMode}
           setThemeMode={setThemeMode}
@@ -446,6 +469,7 @@ export default function App() {
           bg={bg}
           setBg={setBg}
         />
+        </ErrorGuard>
       </ThemeContext.Provider>
     </GestureHandlerRootView>
   );
@@ -1504,62 +1528,89 @@ function AppInner({
     if (data) restoreData(data);
   };
 
+  /** Replaces everything in the app with the backup. The way it was is kept first (1.68.0). */
+  const applyBackup = async (data: BackupData, goingBack = false) => {
+    const groups = data.groups.length ? data.groups : migrateCategories(data.categories);
+    const kept = await gatherBackup()
+      .then(keepBeforeRestore)
+      .then(() => true)
+      .catch(() => false);
+    allowOverwrite();
+    await cancelAllButTrips().catch(() => {});
+    for (const id of scheduledRingIds()) cancelRing(id);
+    const restoredNotes: StickyNote[] = [];
+    for (const n of data.notes) {
+      let ok = false;
+      if (n.scheduleEnabled && !n.done) {
+        ok = await scheduleNoteReminder(n.id, n.title, n.body, reminderFromNote(n), null, true);
+      }
+      restoredNotes.push({ ...n, notificationId: null, scheduleEnabled: ok });
+    }
+    for (const a of data.alarms) await scheduleAlarmClock(a);
+    await persistAlarms(data.alarms);
+    setNotes(restoredNotes);
+    if (data.deletedNotes) setDeletedNotes(data.deletedNotes);
+    await saveGroups(groups);
+    await saveTasks(data.tasks);
+    await restoreTaskReminders(data.tasks);
+    await saveDocFolders(data.docFolders);
+    if (data.docMeta) await saveDocMeta(data.docMeta);
+    if (data.personalHidden) await savePersonalHidden(data.personalHidden);
+    if (data.docFamily) await saveDocFamily(data.docFamily);
+    await saveSounds(data.sounds);
+    if (data.themeMode) setThemeMode(data.themeMode as ThemeMode);
+    if (data.accent) setAccent(data.accent);
+    if (data.bg) setBg(data.bg);
+    if (data.journals) await saveJournals(data.journals);
+    if (data.taskLists) await saveTaskLists(data.taskLists);
+    if (data.taskTemplates) await saveTaskTemplates(data.taskTemplates);
+    if (data.exercises) await saveExercises(data.exercises);
+    if (data.workoutLog) await saveWorkoutLog(data.workoutLog);
+    if (data.restPresets) await saveRestPresets(data.restPresets);
+    if (data.restSettings) await saveRestSettings({ ...(await loadRestSettings()), ...data.restSettings });
+    if (data.timers) {
+      const cur = await loadTimers();
+      await saveTimers({ ...cur, favorites: data.timers.favorites ?? cur.favorites, history: data.timers.history ?? cur.history, settings: { ...cur.settings, ...(data.timers.settings ?? {}) } });
+    }
+    if (data.nutrition) await saveNutrition(data.nutrition);
+    if (data.steps) stepsRestore(data.steps);
+    if (data.walks) walksRestore(data.walks);
+    if (data.stepsSettings) await saveStepsSettings({ ...(await loadStepsSettings()), ...data.stepsSettings });
+    if (data.workoutPlans) await savePlans(data.workoutPlans);
+    if (data.coachSets) await saveCoachSets(data.coachSets);
+    if (data.coachPrefs) await saveCoachPrefs({ ...(await loadCoachPrefs()), ...data.coachPrefs });
+    if (data.coachPosing) await savePosing({ ...(await loadPosing()), ...data.coachPosing });
+    if (data.coachRehab) await saveRehab({ ...(await loadRehab()), ...data.coachRehab });
+    if (data.transit) await restoreTransit(data.transit).catch(() => {});
+    await persistAreas(data.areas, data.areas.map((a) => a.id));
+    if (data.activePlan) await saveActivePlanId(data.activePlan);
+    if (data.docOrder) await saveDocOrder(data.docOrder);
+    if (data.cleanRules) await saveCleanRules(data.cleanRules);
+    if (data.mailRules) await saveMailRules(data.mailRules);
+    if (data.cleanProtected) await saveProtected(data.cleanProtected);
+    if (data.morning) await saveMorning(data.morning);
+    refreshMorning();
+    setDataVersion((v) => v + 1);
+    setSetupVisible(false);
+    Alert.alert(
+      goingBack ? 'חזרנו למה שהיה ✓' : 'השחזור הושלם ✓',
+      goingBack ? 'המידע שהיה לפני השחזור חזר, כולל התזכורות.' : 'כל המידע שוחזר מהגיבוי, וגם התזכורות של המשימות הופעלו מחדש.',
+      kept && !goingBack ? [{ text: '↩ חזור למה שהיה', style: 'destructive', onPress: undoRestore }, { text: 'אישור' }] : [{ text: 'אישור' }]
+    );
+  };
+
+  const undoRestore = async () => {
+    const data = await readBeforeRestore();
+    if (data) await applyBackup(data, true);
+  };
+
   const restoreData = (data: BackupData) => {
     const groups = data.groups.length ? data.groups : migrateCategories(data.categories);
     confirm(
       'שחזור מגיבוי',
-      `הגיבוי כולל ${data.notes.length} פתקים, ${data.tasks.length} משימות, ${groups.length} קבוצות שרירים, ${data.alarms.length} שעונים מעוררים ו-${data.areas.length} אזורים.\nהשחזור יחליף את כל המידע הנוכחי באפליקציה.`,
+      `הגיבוי כולל ${data.notes.length} פתקים, ${data.tasks.length} משימות, ${groups.length} קבוצות שרירים, ${data.alarms.length} שעונים מעוררים ו-${data.areas.length} אזורים.\nהשחזור יחליף את כל המידע הנוכחי באפליקציה. אפשר יהיה לחזור למה שיש עכשיו.`,
       'שחזר',
-      async () => {
-        await cancelAllButTrips().catch(() => {});
-        for (const id of scheduledRingIds()) cancelRing(id);
-        const restoredNotes: StickyNote[] = [];
-        for (const n of data.notes) {
-          let ok = false;
-          if (n.scheduleEnabled && !n.done) {
-            ok = await scheduleNoteReminder(n.id, n.title, n.body, reminderFromNote(n), null, true);
-          }
-          restoredNotes.push({ ...n, notificationId: null, scheduleEnabled: ok });
-        }
-        for (const a of data.alarms) await scheduleAlarmClock(a);
-        await persistAlarms(data.alarms);
-        setNotes(restoredNotes);
-        await saveGroups(groups);
-        await saveTasks(data.tasks);
-        await saveDocFolders(data.docFolders);
-        if (data.docMeta) await saveDocMeta(data.docMeta);
-        if (data.personalHidden) await savePersonalHidden(data.personalHidden);
-        if (data.docFamily) await saveDocFamily(data.docFamily);
-        await saveSounds(data.sounds);
-        if (data.themeMode) setThemeMode(data.themeMode as ThemeMode);
-        if (data.accent) setAccent(data.accent);
-        if (data.bg) setBg(data.bg);
-        if (data.journals) await saveJournals(data.journals);
-        if (data.taskLists) await saveTaskLists(data.taskLists);
-        if (data.taskTemplates) await saveTaskTemplates(data.taskTemplates);
-        if (data.exercises) await saveExercises(data.exercises);
-        if (data.workoutLog) await saveWorkoutLog(data.workoutLog);
-        if (data.restPresets) await saveRestPresets(data.restPresets);
-        if (data.restSettings) await saveRestSettings({ ...(await loadRestSettings()), ...data.restSettings });
-        if (data.timers) {
-          const cur = await loadTimers();
-          await saveTimers({ ...cur, favorites: data.timers.favorites ?? cur.favorites, history: data.timers.history ?? cur.history, settings: { ...cur.settings, ...(data.timers.settings ?? {}) } });
-        }
-        if (data.nutrition) await saveNutrition(data.nutrition);
-        if (data.steps) stepsRestore(data.steps);
-        if (data.walks) walksRestore(data.walks);
-        if (data.stepsSettings) await saveStepsSettings({ ...(await loadStepsSettings()), ...data.stepsSettings });
-        if (data.workoutPlans) await savePlans(data.workoutPlans);
-        if (data.coachSets) await saveCoachSets(data.coachSets);
-        if (data.coachPrefs) await saveCoachPrefs({ ...(await loadCoachPrefs()), ...data.coachPrefs });
-        if (data.coachPosing) await savePosing({ ...(await loadPosing()), ...data.coachPosing });
-        if (data.coachRehab) await saveRehab({ ...(await loadRehab()), ...data.coachRehab });
-        if (data.transit) await restoreTransit(data.transit).catch(() => {});
-        await persistAreas(data.areas, data.areas.map((a) => a.id));
-        setDataVersion((v) => v + 1);
-        setSetupVisible(false);
-        Alert.alert('השחזור הושלם', 'כל המידע שוחזר מהגיבוי. תזכורות של משימות יופעלו מחדש כשתשמור אותן.');
-      }
+      () => applyBackup(data)
     );
   };
 
@@ -1593,7 +1644,7 @@ function AppInner({
           </TouchableOpacity>
         </View>
       </View>
-      <WhenOpen open={searchVisible}>
+      <WhenOpen open={searchVisible} close={() => setSearchVisible(false)}>
       <SearchScreen
         visible={searchVisible}
         notes={notes}
@@ -1894,7 +1945,7 @@ function AppInner({
       </Pane>
       ) : null}
 
-      <WhenOpen open={aiAlarmOpen}>
+      <WhenOpen open={aiAlarmOpen} close={() => setAiAlarmOpen(false)}>
         <AiAskPopup
           visible={aiAlarmOpen}
           title="✨ שעון מעורר במשפט"
@@ -1906,7 +1957,7 @@ function AppInner({
       </WhenOpen>
 
       {/* ---------- note screens (full screen) ---------- */}
-      <WhenOpen open={createVisible}>
+      <WhenOpen open={createVisible} close={() => setCreateVisible(false)}>
       <NoteScreen
         visible={createVisible}
         isNew
@@ -1930,7 +1981,7 @@ function AppInner({
       />
       </WhenOpen>
 
-      <WhenOpen open={!!selectedNote}>
+      <WhenOpen open={!!selectedNote} close={() => setSelectedNote(null)}>
       <NoteScreen
         visible={!!selectedNote}
         isNew={false}
@@ -2020,7 +2071,7 @@ function AppInner({
       {noteSaver.element}
 
       {/* ---------- popup: notes recycle bin (1.30.0) ---------- */}
-      <WhenOpen open={noteBinOpen}>
+      <WhenOpen open={noteBinOpen} close={() => setNoteBinOpen(false)}>
       <PopupShell
         visible={noteBinOpen}
         title="🗑 פתקים שנמחקו"
@@ -2069,7 +2120,7 @@ function AppInner({
       </WhenOpen>
 
       {/* ---------- popup: area details ---------- */}
-      <WhenOpen open={!!areaForm}>
+      <WhenOpen open={!!areaForm} close={() => setAreaForm(null)}>
       <PopupShell
         visible={!!areaForm}
         title={areaForm?.id ? 'עריכת אזור' : 'אזור חדש'}
@@ -2155,7 +2206,7 @@ function AppInner({
       </WhenOpen>
 
       {/* ---------- popup: alarm clock ---------- */}
-      <WhenOpen open={!!alarmForm}>
+      <WhenOpen open={!!alarmForm} close={() => setAlarmForm(null)}>
       <PopupShell
         visible={!!alarmForm}
         title={alarmFormIsNew ? 'שעון מעורר חדש' : 'עריכת שעון מעורר'}
@@ -2437,11 +2488,11 @@ function AppInner({
       </PopupShell>
       </WhenOpen>
 
-      <WhenOpen open={logMapVisible}>
+      <WhenOpen open={logMapVisible} close={() => setLogMapVisible(false)}>
       <GeoLogMap visible={logMapVisible} entries={geoLog ?? []} areas={areas} onClose={() => setLogMapVisible(false)} />
       </WhenOpen>
 
-      <WhenOpen open={mapVisible}>
+      <WhenOpen open={mapVisible} close={onMapClosed}>
       <MapPicker
         visible={mapVisible}
         initial={mapInitial}
@@ -2451,7 +2502,7 @@ function AppInner({
       />
       </WhenOpen>
 
-      <WhenOpen open={geoLog !== null}>
+      <WhenOpen open={geoLog !== null} close={() => setGeoLog(null)}>
       <PopupShell visible={geoLog !== null} title="📋 יומן מיקום" onClose={() => setGeoLog(null)} yellow={false}>
         <Text style={styles.itemSub}>
           כאן רואים מתי הטלפון זיהה כניסה או יציאה מאזור, והאם צלצל. 50 האירועים האחרונים, החדש למעלה.
@@ -2492,14 +2543,15 @@ function AppInner({
       </PopupShell>
       </WhenOpen>
 
-      <WhenOpen open={ringtonesVisible}>
+      <WhenOpen open={ringtonesVisible} close={() => setRingtonesVisible(false)}>
       <RingtonesScreen visible={ringtonesVisible} onClose={() => setRingtonesVisible(false)} />
       </WhenOpen>
 
-      <WhenOpen open={setupVisible}>
-      <WhenOpen open={!!wizard}>
+      <WhenOpen open={!!wizard} close={() => setWizard(null)}>
         <ReliabilityWizard visible={!!wizard} reason={wizard ?? 'manual'} onClose={() => setWizard(null)} />
       </WhenOpen>
+
+      <WhenOpen open={setupVisible} close={() => setSetupVisible(false)}>
       <SetupScreen
         onWizard={() => {
           setSetupVisible(false);
@@ -2518,6 +2570,7 @@ function AppInner({
         onBackupNow={backupNow}
         onStopAutoBackup={stopAutoBackup}
         onRestoreAuto={restoreFromAuto}
+        onUndoRestore={() => confirm('חזרה למה שהיה', 'להחזיר את כל המידע כמו שהיה לפני השחזור האחרון? כל מה ששינית מאז יוחלף.', 'החזר', undoRestore)}
         driveBackup={driveBackup}
         onConnectDrive={connectGoogleDrive}
         onDriveBackupNow={driveBackupNow}

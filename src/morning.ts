@@ -3,8 +3,9 @@ import { GeoAlarm } from '../modules/geo-alarm';
 import { DocMeta, MorningConfig, Task, WorkoutEntry, loadDocMeta, loadMorning, loadTasks, loadWorkoutLog } from './storage';
 import { eventTime, eventYmd, loadMeetings } from './calendarSync';
 import type { CalendarEvent } from '../modules/geo-alarm';
+import { rollDaily } from './repeat';
 import { loadPlans, plannedInAll } from './workoutPlan';
-import { daySum, fmtSteps, goalFor, isTrainingDay, loadStepsSettings } from './steps';
+import { daySum, fmtSteps, goalFor, isTrainingDay, loadStepsSettings, sureDays } from './steps';
 import { fixedLines, leaveLines, meetingKey, taskKey } from './leaveAt';
 import { morningCleanLines, recordFree } from './clean/stats';
 
@@ -65,7 +66,7 @@ export async function scheduleMorning(tasks: Task[], cfg: MorningConfig) {
   const goalOf = (d: string) => (stepsSet ? goalFor(stepsSet, isTrainingDay(d, logDates, plans)) : 8000);
   const today = ymd(now);
   const stepsFor = (day: string, friday: boolean): string[] => {
-    const days = stepsNow?.permission && stepsNow.started ? stepsNow.days : null;
+    const days = stepsNow?.permission && stepsNow.started ? sureDays(stepsNow, stepsSet ?? {}) : null;
     const y = addDays(day, -1);
     if (!days || y >= today || !days[y]) return [];
     const n = daySum(days[y]);
@@ -99,14 +100,14 @@ export async function scheduleMorning(tasks: Task[], cfg: MorningConfig) {
     const cleanLines = await morningCleanLines(freeNow, firstMorning, at.getDay() === weeklyDay).catch(() => [] as string[]);
     firstMorning = false;
     const day = ymd(at);
-    const open = tasks.filter((t) => !t.done && t.due && t.due <= day);
+    const open = tasks.map((t) => rollDaily(t, day)).filter((t) => !t.done && t.due && t.due <= day);
     // documents whose expiry is within DOC_DAYS days of that morning (or passed in the last week)
     const expiring = docs
       .map((d) => ({ name: d.name.replace(/\.[^.]+$/, ''), left: daysBetween(day, d.expiry!) }))
       .filter((d) => d.left <= DOC_DAYS && d.left >= -7)
       .sort((a, b) => a.left - b.left);
     const dayMeetings = meetings.filter((e) => eventYmd(e) === day);
-    const weekly = at.getDay() === weeklyDay ? weeklyLines(day, tasks, workouts, docs) : [];
+    const weekly = at.getDay() === weeklyDay ? weeklyLines(day, tasks.map((t) => rollDaily(t, day)), workouts, docs) : [];
     const gym = plannedInAll(day, plans).map((x) => `🏋️ היום: ${x.day.name}${plans.length > 1 ? ` (${x.plan.name})` : ''}`);
     const stepLines = stepsFor(day, at.getDay() === 5);
     // 💳 bills to pay within 3 days of that morning (or late) – 1.51.0
@@ -210,7 +211,7 @@ export function saveAgenda(tasks: Task[]) {
     const now = new Date();
     for (let i = 0; i < 14; i++) {
       const day = ymd(new Date(now.getFullYear(), now.getMonth(), now.getDate() + i, 12));
-      const open = tasks.filter((t) => !t.done && t.due && t.due <= day);
+      const open = tasks.map((t) => rollDaily(t, day)).filter((t) => !t.done && t.due && t.due <= day);
       const sorted = [...open].sort((a, b) => Number(!!b.star) - Number(!!a.star) || (a.due! < b.due! ? -1 : 1));
       out[day] = {
         count: open.length,

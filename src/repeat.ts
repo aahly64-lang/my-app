@@ -150,26 +150,54 @@ async function scheduleRepeatReminder(t: Task) {
   });
 }
 
+/** Every day, or nearly (א–ה, א–ו): meals, medicine… */
+export const isDaily = (t: RepeatFields) => t.repeatEvery === 1 || (t.repeatDays?.length ?? 0) >= 5;
+
+/**
+ * 1.68.0: a daily task that wasn't checked off starts afresh on the next day instead of staying "overdue"
+ * (yesterday's lunch can't be done today). Weekly, monthly and yearly tasks do stay overdue.
+ */
+export function rollDaily(t: Task, day: string): Task {
+  if (t.done || !t.due || t.due >= day || !isDaily(t)) return t;
+  return { ...t, due: nextRepeatDue(t, day, true), subtasks: (t.subtasks ?? []).map((s) => ({ ...s, done: false })) };
+}
+
 /**
  * Applies "✓ בוצע הפעם" pressed on reminders while the app was closed. Only when the task is still on
- * that occurrence (not already checked in the app). Returns true when tasks changed.
+ * that occurrence (not already checked in the app). Then daily tasks move on to today (see rollDaily).
+ * Returns true when tasks changed.
  */
 export async function applyRemindersDone(): Promise<boolean> {
   const marks = GeoAlarm.takeDoneTasks();
-  if (!marks.length) return false;
   const tasks = await loadTasks();
+  const today = localDateString();
+  const marked = new Set<string>();
   let changed = false;
   const next = tasks.map((t) => {
     const m = marks.find((x) => x.taskId === t.id);
+    let out = t;
     // 1.50.1: also from a later occurrence's reminder while the task is still on an older (missed) date
-    if (!m || t.done || !hasRepeat(t) || !t.due || t.due > m.due) return t;
-    changed = true;
-    return doneThisTime(t, localDateString());
+    if (m && !t.done && hasRepeat(t) && t.due && t.due <= m.due) {
+      marked.add(t.id);
+      // 1.68.0: counted for the day of that reminder – pressed yesterday, today's occurrence still rings
+      out = doneThisTime(t, m.due < today ? m.due : today);
+    }
+    out = rollDaily(out, today);
+    if (out !== t) changed = true;
+    return out;
   });
   if (!changed) return false;
   await saveTasks(next);
-  for (const t of next) if (t.onceDone?.day === localDateString() && marks.some((m) => m.taskId === t.id)) await scheduleTaskReminder(t);
+  for (const t of next) if (marked.has(t.id)) await scheduleTaskReminder(t);
   return true;
+}
+
+/** After a restore (1.68.0): every reminder is set again; a one-time reminder whose hour passed stays silent. */
+export async function restoreTaskReminders(tasks: Task[]) {
+  for (const t of tasks) {
+    if (t.done || !t.reminder || !t.due) continue;
+    if (hasRepeat(t) || reminderAt(t, t.due) > Date.now()) await scheduleTaskReminder(t).catch(() => {});
+  }
 }
 
 /**

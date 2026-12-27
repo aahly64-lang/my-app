@@ -39,7 +39,7 @@ import { displayYMD } from './pickers';
 import { doneThisTime, hasRepeat, nextRepeatDue, repeatSummary, scheduleTaskReminder } from './repeat';
 import { WorkoutPlan, loadPlans, saveActivePlanId, savePlans } from './workoutPlan';
 import { refreshMorning } from './morning';
-import { activeMinutes, daySum, goalFor, isTrainingDay, loadStepsSettings, stepsKcal, stepsKm, stepsMinutes, strideCm, walksOf } from './steps';
+import { activeMinutes, daySum, goalFor, isTrainingDay, loadStepsSettings, stepsKcal, stepsKm, stepsMinutes, strideCm, sureDays, walksOf } from './steps';
 import { loadCoachSets } from './coach/store';
 import { profileOf } from './coach/profiles';
 import { loadTransit } from './transitStore';
@@ -270,6 +270,7 @@ async function snapshot(cfg: AiLinkConfig) {
   const walkRecs = GeoAlarm.walkHistory();
   const logDates = new Set((await loadWorkoutLog()).map((w) => w.date));
   const allPlans = await loadPlans();
+  const sure = sureDays(st, ss); // what the app's screen shows: without steps during rides (1.68.0)
   const recent = localDateString(new Date(Date.now() - 14 * 86400000));
   const step = st?.started
     ? Object.entries(st.days)
@@ -277,6 +278,7 @@ async function snapshot(cfg: AiLinkConfig) {
         .slice(0, 800)
         .map(([date, hours]) => {
           const steps = daySum(hours);
+          const walked = daySum(sure[date]);
           const dw = walksOf(walkRecs, date);
           const floors = dw.reduce((a, w) => a + Math.max(0, w.floors ?? 0), 0);
           const training = isTrainingDay(date, logDates, allPlans);
@@ -287,11 +289,11 @@ async function snapshot(cfg: AiLinkConfig) {
             goal: goalFor(ss, training),
             training_day: training,
             hours: date >= recent ? hours : undefined,
-            in_ride: daySum(st.unsure?.[date]) || undefined,
-            km: Math.round(stepsKm(steps, ss) * 100) / 100,
-            active_kcal: stepsKcal(steps, ss),
-            active_min: activeMinutes(hours, dw),
-            walk_min: stepsMinutes(steps),
+            in_ride: steps - walked || undefined,
+            km: Math.round(stepsKm(walked, ss) * 100) / 100,
+            active_kcal: stepsKcal(walked, ss),
+            active_min: activeMinutes(sure[date], dw),
+            walk_min: stepsMinutes(walked),
             floors: floors > 0 ? floors : undefined,
           };
         })

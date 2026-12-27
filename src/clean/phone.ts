@@ -2,7 +2,7 @@
 // phone, cached), and grouping: similar photos, exact duplicates, blurry / dark, screenshots, big videos.
 import { PermissionsAndroid, Platform } from 'react-native';
 import { CleanAnalysis, CleanMedia, GeoAlarm } from '../../modules/geo-alarm';
-import { readJson, writeJson } from '../storage';
+import { readBig, readJson, writeBig, writeJson } from '../storage';
 
 const CACHE_KEY = '@avi_clean_analysis_v1';
 const IGNORE_KEY = '@avi_clean_keep_v1'; // photos the user chose to keep (not offered again)
@@ -26,7 +26,7 @@ export async function askMediaPermission(): Promise<'all' | 'partial' | 'denied'
 
 type Cached = [number, string, number, number]; // modified, hash, sharpness, brightness
 let cache: Record<string, Cached> | null = null;
-const loadCache = async () => (cache ??= (await readJson<Record<string, Cached>>(CACHE_KEY)) ?? {});
+const loadCache = async () => (cache ??= (await readBig<Record<string, Cached>>(CACHE_KEY)) ?? {});
 
 export async function loadKept(): Promise<Set<string>> {
   return new Set((await readJson<string[]>(IGNORE_KEY)) ?? []);
@@ -63,12 +63,12 @@ export async function analysePhotos(
     }
     done += part.length;
     onProgress(done, todo.length);
-    if ((k / 40) % 10 === 9) await writeJson(CACHE_KEY, c);
+    if ((k / 40) % 10 === 9) await writeBig(CACHE_KEY, c);
   }
   // forget photos that are gone
   const alive = new Set(photos.map((p) => p.u));
   for (const u of Object.keys(c)) if (!alive.has(u)) delete c[u];
-  await writeJson(CACHE_KEY, c);
+  await writeBig(CACHE_KEY, c);
   return photos.map((p) => {
     const x = c[p.u];
     return x ? { ...p, hash: x[1], sharp: x[2], bright: x[3] } : p;

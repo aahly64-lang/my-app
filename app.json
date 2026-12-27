@@ -2,7 +2,7 @@
   "expo": {
     "name": "יומן ושולחן עבודה",
     "slug": "my-personal-board-apk",
-    "version": "1.67.0",
+    "version": "1.68.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "splash": {
@@ -16,7 +16,7 @@
     },
     "android": {
       "package": "com.avi.personalboard",
-      "versionCode": 126,
+      "versionCode": 127,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#0F172A"
@@ -91,6 +91,8 @@
     },
     "plugins": [
       "./plugins/with-min-sdk",
+      "./plugins/with-storage-size",
+      "./plugins/with-abi-filters",
       "./transit/preview/withUpdates.js",
       [
         "expo-font",

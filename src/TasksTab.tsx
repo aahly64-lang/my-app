@@ -7,7 +7,7 @@ import * as Location from 'expo-location';
 import * as Clipboard from 'expo-clipboard';
 import MapPicker, { MapSelection } from './MapPicker';
 import { GeoAlarm } from '../modules/geo-alarm';
-import { normalizeSpokenTime, parseQuickTask } from './taskParse';
+import { Parsed, normalizeSpokenTime, parseQuickTask } from './taskParse';
 import { AI_SETUP_MSG, AiTask, aiAvailable, aiSubtasks, aiTasks, aiToday } from './aiTools';
 import {
   applyRemindersDone,
@@ -221,7 +221,7 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
 
   // ---------- actions ----------
   const parsed = useMemo(() => (smartOff || !quick.trim() ? null : parseQuickTask(quick)), [quick, smartOff]);
-  const smartFound = !!parsed && (!!parsed.due || !!parsed.time || !!parsed.repeat);
+  const smartFound = !!parsed && (!!parsed.due || !!parsed.time || !!parsed.repeat || !!parsed.lead);
 
   // 🎤 voice: the spoken text goes into the add field (with the smart preview), then "הוסף".
   const dictate = async () => {
@@ -311,9 +311,35 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
       .join('  ');
   };
 
-  const addQuick = async () => {
+  /** What was understood, in words: "🔁 א, ב, ג  🔔 13:00". */
+  const parsedLine = (p: Parsed) =>
+    [
+      p.due ? `📅 ${p.due === today ? 'היום' : displayYMD(p.due)}` : '',
+      p.time ? `🔔 ${p.time}` : '',
+      p.repeat
+        ? `🔁 ${repeatSummary({ repeatDays: p.repeat.days, repeatMonthDay: p.repeat.monthDay, repeatEvery: p.repeat.every, repeatYearDate: p.repeat.yearDate })}`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('  ');
+
+  const addQuick = async (sure?: unknown) => {
     if (!quick.trim()) return;
-    const p = smartFound && parsed ? parsed : { title: quick.trim(), due: undefined, time: undefined, repeat: undefined };
+    // read again now: "בעוד שעה" counts from the moment it is added
+    const fresh = smartFound ? parseQuickTask(quick) : null;
+    // 1.68.0: days that weren't understood for sure are asked about, not guessed
+    if (fresh?.unsure && sure !== true) {
+      Alert.alert(
+        'רגע, לא בטוח שהבנתי את הימים',
+        `כתבת: "${fresh.unsure}"\nהבנתי: ${parsedLine(fresh) || 'בלי תאריך'}\n\nלשמור ככה?`,
+        [
+          { text: 'אתקן', style: 'cancel' },
+          { text: 'כן, שמור', onPress: () => addQuick(true) },
+        ]
+      );
+      return;
+    }
+    const p = fresh ?? { title: quick.trim(), due: undefined, time: undefined, repeat: undefined };
     const minOrder = tasks.reduce((m, t) => Math.min(m, t.order), 0);
     const rep = {
       repeatDays: p.repeat?.days,
@@ -961,12 +987,7 @@ function TasksTab({ dataVersion, onCountChange, onConvertToNote, openTaskId, onO
               {smartFound && parsed ? (
                 <View style={[styles.row, { marginBottom: 6 }]}>
                   <Text style={[styles.itemSub, styles.flex1]}>
-                    ✨ זוהה: {parsed.due ? `📅 ${parsed.due === today ? 'היום' : displayYMD(parsed.due)}` : ''}
-                    {parsed.time ? `  🔔 ${parsed.time}` : ''}
-                    {parsed.repeat
-                      ? `  🔁 ${repeatSummary({ repeatDays: parsed.repeat.days, repeatMonthDay: parsed.repeat.monthDay, repeatEvery: parsed.repeat.every, repeatYearDate: parsed.repeat.yearDate })}`
-                      : ''}{' '}
-                    · "{parsed.title}"
+                    {parsed.unsure ? '❔ לא בטוח' : '✨ זוהה'}: {parsedLine(parsed)} · "{parsed.title}"
                   </Text>
                   <TouchableOpacity onPress={() => setSmartOff(true)} hitSlop={8}>
                     <Text style={styles.linkText}>✕ בלי זיהוי</Text>

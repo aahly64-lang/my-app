@@ -44,7 +44,8 @@ export async function aiTasks(text: string, listNames: string[]): Promise<AiTask
     '"due": "YYYY-MM-DD" או null, "time": "HH:MM" (שעת תזכורת) או null, ' +
     '"repeat": null או {"days": [0-6, 0=ראשון]} או {"monthDay": 1-31} או {"every": מספר ימים} או {"yearly": true} (כל שנה, בתאריך של due), ' +
     `"list": ${listNames.length ? `אחד מהשמות ${JSON.stringify(listNames)} אם מתאים בבירור, אחרת null` : 'null'}}. ` +
-    'כמה דברים שונים במשפט = כמה משימות. "מחר", "ביום שלישי", "בעוד שבוע" – חשב תאריך אמיתי. ' +
+    'כמה דברים שונים במשפט = כמה משימות. "מחר", "ביום שלישי", "בעוד שבוע" – חשב תאריך אמיתי. "בעוד שעה", "בעוד 20 דקות" – חשב גם שעה. ' +
+    '"כל יום חוץ משבת" = {"days":[0,1,2,3,4,5]}, "ימי חול" = {"days":[0,1,2,3,4]}: ימים שנאמר "חוץ מ" אף פעם לא ברשימה. ' +
     '"בבוקר" בלי שעה = 09:00, "בערב" = 19:00, "בצהריים" = 12:00. אם יש שעה בלי יום – היום אם השעה עוד לא עברה, אחרת מחר.';
   const out = parseJson<any>(await askAi(text, { json: true, system }));
   const arr: any[] = Array.isArray(out) ? out : Array.isArray(out?.tasks) ? out.tasks : out && typeof out === 'object' ? [out] : [];

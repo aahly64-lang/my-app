@@ -66,15 +66,18 @@ object StepsExtras {
   private fun dayKey(c: Calendar): String =
     String.format(Locale.US, "%04d-%02d-%02d", c.get(Calendar.YEAR), c.get(Calendar.MONTH) + 1, c.get(Calendar.DAY_OF_MONTH))
 
+  /** Today's steps without those counted during a ride (1.68.0), the same number the app's screen shows. */
   fun todaySteps(ctx: Context): Int {
-    val days = try {
-      JSONObject(prefs(ctx).getString("days", "{}") ?: "{}")
+    val today = dayKey(Calendar.getInstance())
+    fun hours(name: String) = try {
+      JSONObject(prefs(ctx).getString(name, "{}") ?: "{}").optJSONArray(today)
     } catch (_: Exception) {
-      return 0
+      null
     }
-    val arr = days.optJSONArray(dayKey(Calendar.getInstance())) ?: return 0
+    val all = hours("days") ?: return 0
+    val ride = if (VehicleWatch.isOn(ctx)) hours("unsure") else null
     var n = 0
-    for (i in 0 until arr.length()) n += arr.optInt(i, 0)
+    for (i in 0 until all.length()) n += maxOf(0, all.optInt(i, 0) - (ride?.optInt(i, 0) ?: 0))
     return n
   }
 

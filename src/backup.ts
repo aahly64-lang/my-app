@@ -21,6 +21,7 @@ import {
   Exercise,
   WorkoutEntry,
   NutritionState,
+  MorningConfig,
 } from './storage';
 
 export interface BackupData {
@@ -56,6 +57,14 @@ export interface BackupData {
   coachRehab?: import('./coach/rehabStore').RehabData; // 1.50.0: injury, stage, pain log
   transit?: import('./transitStore').TransitData; // 🚌 1.65.0: home, work, saved stops and trips
   timers?: Pick<import('./timers').TimersData, 'favorites' | 'settings' | 'history'>; // ⏱️ 1.53.0
+  // 1.68.0
+  deletedNotes?: StickyNote[]; // 🗑 the notes' recycle bin
+  morning?: MorningConfig; // ☀️ morning summary settings
+  docOrder?: Record<string, string[]>; // the order documents were dragged to
+  activePlan?: string; // the workout plan tab that was open
+  cleanRules?: import('./clean/aiClean').CleanRule[]; // 🧹 fixed rules (✨)
+  mailRules?: import('./clean/gmail').MailRule[]; // 🧹 ⏰ rules per sender
+  cleanProtected?: string[]; // 🛡️ folders the cleaner never touches
 }
 
 const BACKUP_APP_ID = 'avi-personal-board';
@@ -136,9 +145,42 @@ export function parseBackup(raw: string): BackupData | null {
       walks: Array.isArray(parsed.walks) ? parsed.walks : undefined,
       transit: parsed.transit && typeof parsed.transit === 'object' ? parsed.transit : undefined,
       timers: parsed.timers && typeof parsed.timers === 'object' ? parsed.timers : undefined,
+      deletedNotes: Array.isArray(parsed.deletedNotes) ? parsed.deletedNotes : undefined,
+      morning: parsed.morning && typeof parsed.morning.time === 'string' ? parsed.morning : undefined,
+      docOrder: parsed.docOrder && typeof parsed.docOrder === 'object' ? parsed.docOrder : undefined,
+      activePlan: typeof parsed.activePlan === 'string' ? parsed.activePlan : undefined,
+      cleanRules: Array.isArray(parsed.cleanRules) ? parsed.cleanRules : undefined,
+      mailRules: Array.isArray(parsed.mailRules) ? parsed.mailRules : undefined,
+      cleanProtected: Array.isArray(parsed.cleanProtected) ? parsed.cleanProtected : undefined,
     };
   } catch {
     Alert.alert('השחזור נכשל', 'לא הצלחתי לקרוא את קובץ הגיבוי.');
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------- the way back from a restore (1.68.0)
+
+const BEFORE_RESTORE = `${FileSystem.documentDirectory}before-restore.json`;
+
+/** Keeps everything as it is now, on the phone, just before a restore replaces it. */
+export const keepBeforeRestore = (data: BackupData) => FileSystem.writeAsStringAsync(BEFORE_RESTORE, JSON.stringify(buildPayload(data)));
+
+/** When the copy was made (epoch ms), 0 = there is none. */
+export async function beforeRestoreAt(): Promise<number> {
+  try {
+    const i = await FileSystem.getInfoAsync(BEFORE_RESTORE);
+    return i.exists ? i.modificationTime * 1000 : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export async function readBeforeRestore(): Promise<BackupData | null> {
+  try {
+    return parseBackup(await FileSystem.readAsStringAsync(BEFORE_RESTORE));
+  } catch {
+    Alert.alert('שחזור', 'לא מצאתי את המידע שלפני השחזור.');
     return null;
   }
 }
@@ -219,6 +261,14 @@ export async function runAutoBackup(getData: () => Promise<BackupData>, force = 
   if (!cfg.folderUri) return cfg;
   const today = localDateString();
   if (!force && cfg.lastAt && localDateString(new Date(cfg.lastAt)) === today && !cfg.lastError) return cfg;
+  let data: string;
+  try {
+    data = JSON.stringify(buildPayload(await getData())); // before touching today's file
+  } catch (e: any) {
+    const next = { ...cfg, lastError: e?.message ?? 'לא הצלחתי להכין את הגיבוי.' };
+    await saveAutoBackup(next);
+    return next;
+  }
   try {
     const files = await SAF.readDirectoryAsync(cfg.folderUri);
     // Replace today's file, if any.
@@ -226,7 +276,7 @@ export async function runAutoBackup(getData: () => Promise<BackupData>, force = 
       if (fileName(f).startsWith(PREFIX + today)) await SAF.deleteAsync(f, { idempotent: true }).catch(() => {});
     }
     const uri = await SAF.createFileAsync(cfg.folderUri, PREFIX + today, 'application/json');
-    await SAF.writeAsStringAsync(uri, JSON.stringify(buildPayload(await getData())));
+    await SAF.writeAsStringAsync(uri, data);
     // Keep only the newest KEEP backups.
     const ours = (await SAF.readDirectoryAsync(cfg.folderUri))
       .filter((f) => fileName(f).startsWith(PREFIX))

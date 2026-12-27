@@ -1,6 +1,7 @@
 // Speed helpers for the main screen (1.16.2): keep hidden parts from re-drawing, and measure tab switches.
 import React, { createContext, useContext, useEffect, useRef } from 'react';
 import { Modal, ModalProps, View } from 'react-native';
+import { ErrorGuard } from './ErrorGuard';
 
 /**
  * Is the page this sits in shown? (1.47.1) A popup (RN Modal) inside a hidden tab used to stay on screen
@@ -37,7 +38,9 @@ export const Pane = React.memo(
     }, [active]);
     return (
       <View style={active ? { flex: 1 } : { display: 'none' }}>
-        <ShownScope shown={active}>{children}</ShownScope>
+        <ShownScope shown={active}>
+          <ErrorGuard where={name}>{children}</ErrorGuard>
+        </ShownScope>
       </View>
     );
   },
@@ -46,8 +49,12 @@ export const Pane = React.memo(
 
 /** Something that is closed (a popup / full screen) is not re-drawn while it stays closed. */
 export const WhenOpen = React.memo(
-  function WhenOpen({ children }: { open: boolean; children: React.ReactNode }) {
-    return <>{children}</>;
+  function WhenOpen({ open, close, children }: { open: boolean; close?: () => void; children: React.ReactNode }) {
+    return (
+      <ErrorGuard where="חלון" window={{ open, close }}>
+        {children}
+      </ErrorGuard>
+    );
   },
   (a, b) => !a.open && !b.open
 );

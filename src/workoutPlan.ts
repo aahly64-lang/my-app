@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { AiPlanDay } from './aiTools';
+import { reportSaveFailure } from './storageAlert';
 
 /**
  * Workout plans (built by ✨ or by Claude/ChatGPT), each shown as a tab, each with its own place in the
@@ -53,7 +54,9 @@ export async function loadPlans(): Promise<WorkoutPlan[]> {
 export async function savePlans(list: WorkoutPlan[]) {
   try {
     await AsyncStorage.setItem(WORKOUT_PLANS_KEY, JSON.stringify(list.filter(okPlan)));
-  } catch {}
+  } catch (e) {
+    reportSaveFailure(e);
+  }
 }
 
 /** The tab that was open last (or that Claude/ChatGPT just saved). */
