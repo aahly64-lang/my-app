@@ -12,6 +12,7 @@ export const SETUP_SEEN_KEY = '@avi_setup_seen_v1';
 export interface StickyNote {
   id: string;
   title: string;
+  autoTitle?: boolean; // the title was made from the text (1.69.0); a typed title clears it
   body: string;
   updatedAt: string; // ISO timestamp
   done?: boolean;

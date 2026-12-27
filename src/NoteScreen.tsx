@@ -20,6 +20,7 @@ export default function NoteScreen({
   isNew,
   editorKey,
   title,
+  autoTitle,
   onTitle,
   initialHtml,
   onHtml,
@@ -37,6 +38,7 @@ export default function NoteScreen({
   isNew: boolean;
   editorKey: string;
   title: string;
+  autoTitle: string; // what the note will be called when no title is typed ('' = nothing yet)
   onTitle: (t: string) => void;
   initialHtml: string;
   onHtml: (h: string) => void;
@@ -182,7 +184,7 @@ export default function NoteScreen({
           style={styles.titleInput}
           value={title}
           onChangeText={onTitle}
-          placeholder="כותרת"
+          placeholder={autoTitle ? `✨ ${autoTitle}` : 'כותרת (אפשר להשאיר ריק)'}
           placeholderTextColor={c.muted}
         />
 

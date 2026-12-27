@@ -147,6 +147,7 @@ import { loadStepsSettings, saveStepsSettings, stepsBackup, stepsRestore, walksB
 import { RichText, htmlToPlain, noteBg, plainToHtml } from './src/richNote';
 import NoteScreen from './src/NoteScreen';
 import { canLock, ensureUnlocked, relock } from './src/lock';
+import { nameOldNotes, noteTitle, titleFields } from './src/noteTitle';
 import { ErrorGuard } from './src/ErrorGuard';
 import { installCrashLog, showLastCrash } from './src/crashLog';
 
@@ -605,7 +606,7 @@ function AppInner({
     (async () => {
       const board = await loadBoard();
       if (board) {
-        if (Array.isArray(board.notes)) setNotes(board.notes);
+        if (Array.isArray(board.notes)) setNotes(nameOldNotes(board.notes));
         if (Array.isArray(board.deletedNotes)) {
           const cutoff = Date.now() - NOTE_BIN_DAYS * 86400000;
           setDeletedNotes(board.deletedNotes.filter((n) => (n.deletedAt ?? 0) > cutoff));
@@ -868,11 +869,11 @@ function AppInner({
     const id = newId();
     Keyboard.dismiss();
     if (!newReminder.enabled) setCreateVisible(false); // close right away; saving continues behind
-    const ok = await scheduleNoteReminder(id, newTitle.trim(), newBody.trim(), newReminder, null);
+    const ok = await scheduleNoteReminder(id, titleFields(newTitle, newBody).title, newBody.trim(), newReminder, null);
     if (!ok) return;
     const item: StickyNote = {
       id,
-      title: newTitle.trim() || 'פתק צהוב',
+      ...titleFields(newTitle, newBody),
       body: newBody.trim(),
       html: newBody.trim() ? newHtml : undefined,
       color: newColor === 'default' ? undefined : newColor,
@@ -886,7 +887,7 @@ function AppInner({
   const openNote = async (note: StickyNote) => {
     if (note.locked && !(await ensureUnlocked('פתיחת פתק נעול'))) return;
     setSelectedNote(note);
-    setEditTitle(note.title);
+    setEditTitle(note.autoTitle ? '' : note.title); // an automatic title is shown in grey and follows the text
     setEditBody(note.body);
     setEditHtml(note.html ?? plainToHtml(note.body));
     setEditColor(note.color ?? 'default');
@@ -899,7 +900,7 @@ function AppInner({
     Keyboard.dismiss();
     const ok = await scheduleNoteReminder(
       selectedNote.id,
-      editTitle.trim(),
+      titleFields(editTitle, editBody, selectedNote.locked).title,
       editBody.trim(),
       editReminder,
       selectedNote.notificationId
@@ -910,7 +911,7 @@ function AppInner({
         n.id === selectedNote.id
           ? {
               ...n,
-              title: editTitle.trim() || 'פתק צהוב',
+              ...titleFields(editTitle, editBody, n.locked),
               body: editBody.trim(),
               html: editBody.trim() ? editHtml : undefined,
               color: editColor === 'default' ? undefined : editColor,
@@ -939,7 +940,7 @@ function AppInner({
     const n = selectedNote;
     if (!n) return;
     const dirty =
-      editTitle !== n.title ||
+      editTitle !== (n.autoTitle ? '' : n.title) ||
       editBody.trim() !== (n.body ?? '').trim() ||
       (editColor === 'default' ? undefined : editColor) !== n.color ||
       JSON.stringify(editReminder) !== JSON.stringify(reminderFromNote(n));
@@ -1963,6 +1964,7 @@ function AppInner({
         isNew
         editorKey={`new-${editorKey}`}
         title={newTitle}
+        autoTitle={newBody.trim() ? noteTitle(newBody) : ''}
         onTitle={setNewTitle}
         initialHtml=""
         onHtml={(h) => {
@@ -1987,6 +1989,7 @@ function AppInner({
         isNew={false}
         editorKey={`edit-${editorKey}`}
         title={editTitle}
+        autoTitle={editBody.trim() && !selectedNote?.locked ? noteTitle(editBody) : ''}
         onTitle={setEditTitle}
         initialHtml={editHtml}
         onHtml={(h) => {
@@ -2039,7 +2042,7 @@ function AppInner({
                     if (!(await ensureUnlocked('ביטול נעילת פתק'))) return;
                   } else if (!(await canLock())) return;
                   const next = { ...n, locked: !n.locked };
-                  setNotes((prev) => prev.map((x) => (x.id === n.id ? { ...x, locked: next.locked } : x)));
+                  setNotes((prev) => prev.map((x) => (x.id === n.id ? { ...x, locked: next.locked, ...(x.autoTitle ? titleFields('', x.body, next.locked) : {}) } : x)));
                   setSelectedNote(next);
                 }}
               >

@@ -35,6 +35,7 @@ import { alarmNextAt, alarmRingId, cancelRing, scheduleAlarmClock, scheduleRemin
 import { GeoAlarm } from '../modules/geo-alarm';
 import { DOC_META_KEY, DocMeta, loadDocFolders, loadDocMeta, saveDocMeta, newId } from './storage';
 import { loadDocText } from './docText';
+import { titleFields } from './noteTitle';
 import { displayYMD } from './pickers';
 import { doneThisTime, hasRepeat, nextRepeatDue, repeatSummary, scheduleTaskReminder } from './repeat';
 import { WorkoutPlan, loadPlans, saveActivePlanId, savePlans } from './workoutPlan';
@@ -565,7 +566,7 @@ async function applyCommands(cmds: Command[]): Promise<{ results: { id: number; 
         line = `✓ בוצעה: ${t.title}`;
       } else if (c.action === 'create_note') {
         if (notes.some((x) => x.id === a.id)) throw new Error('כבר קיים');
-        const note: StickyNote = { id: a.id, title: a.title ?? '', body: String(a.text ?? ''), updatedAt: new Date().toISOString(), pinned: !!a.pinned };
+        const note: StickyNote = { id: a.id, ...titleFields(String(a.title ?? ''), String(a.text ?? '')), body: String(a.text ?? ''), updatedAt: new Date().toISOString(), pinned: !!a.pinned };
         notes = [note, ...notes];
         n.undo.push({ kind: 'note', id: note.id, before: null });
         changed.notes = true;
